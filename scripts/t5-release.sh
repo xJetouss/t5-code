@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# T5 Code: build the Windows installer and publish it as a GitHub release, which is the feed
+# installed copies update from. Usage: bash scripts/t5-release.sh <version> [notes]
+set -euo pipefail
+
+version="${1:?usage: t5-release.sh <version> [notes]}"
+notes="${2:-T5 Code ${version}}"
+repo="${T5_RELEASE_REPOSITORY:-xJetouss/t5-code}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="${T5_RELEASE_OUTPUT_DIR:-${root}/../release}"
+
+cd "$root"
+T3CODE_DESKTOP_VERSION="$version" \
+T3CODE_DESKTOP_OUTPUT_DIR="$out" \
+T3CODE_DESKTOP_UPDATE_REPOSITORY="$repo" \
+  node scripts/build-desktop-artifact.ts --platform win --target nsis
+
+exe="$out/T5-Code-${version}-x64.exe"
+for file in "$exe" "$exe.blockmap" "$out/latest.yml"; do
+  [[ -f "$file" ]] || { echo "missing $file" >&2; exit 1; }
+done
+
+gh release create "v${version}" --repo "$repo" --title "T5 Code ${version}" --notes "$notes" \
+  "$exe" "$exe.blockmap" "$out/latest.yml"

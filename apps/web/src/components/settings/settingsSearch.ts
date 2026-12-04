@@ -782,6 +782,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "thinking-animation",
+    title: msg("Thinking animation"),
+    to: "/settings/general",
+    searchTerms: [msg("thinking animation spinner loading working indicator spark orbit")],
+  },
+  {
+    id: "thinking-words",
+    title: msg("Changing thinking words"),
+    to: "/settings/general",
+    searchTerms: [msg("thinking words pondering brewing verbs status text")],
+  },
+  {
     id: "upstream-t3-update-alert",
     title: msg("T3 Code update alert"),
     to: "/settings/general",

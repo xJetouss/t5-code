@@ -16,9 +16,13 @@ T3CODE_DESKTOP_UPDATE_REPOSITORY="$repo" \
   node scripts/build-desktop-artifact.ts --platform win --target nsis
 
 exe="$out/T5-Code-${version}-x64.exe"
-for file in "$exe" "$exe.blockmap" "$out/latest.yml"; do
+# The Android app; Settings → Connections links to it by this fixed name.
+apk="$out/T5-Code-android.apk"
+[[ "${T5_SKIP_ANDROID:-0}" == "1" ]] || bash "$root/scripts/t5-android.sh" "$version"
+
+for file in "$exe" "$exe.blockmap" "$out/latest.yml" "$apk"; do
   [[ -f "$file" ]] || { echo "missing $file" >&2; exit 1; }
 done
 
 gh release create "v${version}" --repo "$repo" --title "T5 Code ${version}" --notes "$notes" \
-  "$exe" "$exe.blockmap" "$out/latest.yml"
+  "$exe" "$exe.blockmap" "$out/latest.yml" "$apk"

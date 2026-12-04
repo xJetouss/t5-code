@@ -156,6 +156,7 @@ import {
   type ConnectDeviceRevokeRequest,
   RevokeConnectDeviceDialog,
 } from "./RevokeConnectDeviceDialog";
+import { AndroidAppSection } from "./AndroidAppSection";
 
 // Sessions T3 Connect minted for a device signed in to the linked account.
 const CLOUD_CONNECT_SESSION_SUBJECT = "cloud-connect";
@@ -1447,6 +1448,8 @@ function ConnectionsSettingsContent({
               </details>
             ) : null}
           </SettingsSection>
+
+          <AndroidAppSection />
 
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection

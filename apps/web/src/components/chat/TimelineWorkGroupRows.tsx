@@ -63,6 +63,7 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import { ThinkingMarkIcon, useThinkingMark, useThinkingWord } from "./ThinkingIndicator";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -354,6 +355,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
   const shimmer = isPreparingWorktree || compacting;
+  const mark = useThinkingMark();
   const label = isPreparingWorktree ? (
     <T>Setting up worktree…</T>
   ) : compacting ? (
@@ -368,6 +370,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   return (
     <div className="border-b border-border/60 pb-2 pt-1">
       <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
+        {shimmer ? null : <ThinkingMarkIcon mark={mark} className="self-center" />}
         <span
           ref={shimmer ? observeVisibleAnimation : undefined}
           className="relative shrink-0 overflow-hidden whitespace-nowrap"
@@ -451,6 +454,8 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
     providerStartingLabel,
     providerStarting,
   } = use(TimelineRowActivityCtx);
+  const mark = useThinkingMark();
+  const thinkingWord = useThinkingWord(gt("Thinking"));
   if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
   const live = ctx.pendingApprovals.size === 0;
@@ -460,11 +465,13 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
         (providerStartingLabel === null ? null : m(providerStartingLabel)) ??
         row.label ??
         liveAnswerPreview ??
-        gt("Thinking")
+        thinkingWord
       }
       iconName="brain"
       iconNode={
-        providerStarting === null ? undefined : (
+        providerStarting === null ? (
+          <ThinkingMarkIcon mark={mark} />
+        ) : (
           <ProviderStartingIcon
             environmentId={ctx.activeThreadEnvironmentId ?? null}
             instanceId={providerStarting.instanceId}

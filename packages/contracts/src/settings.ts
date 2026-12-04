@@ -349,6 +349,28 @@ export const LoadBalancingWeights = Schema.Record(
 
 export const DiffColorScheme = Schema.Literals(["red-green", "blue-orange"]);
 
+// T5 Code: the animated mark shown while an agent thinks or works.
+export const THINKING_ANIMATIONS = [
+  "random",
+  "spark",
+  "orbit",
+  "pulse",
+  "wave",
+  "dots",
+  "bars",
+  "morph",
+  "ripple",
+  "helix",
+  "bounce",
+  "flip",
+  "comet",
+  "grid",
+  "breathe",
+  "typing",
+] as const;
+export const ThinkingAnimation = Schema.Literals(THINKING_ANIMATIONS);
+export type ThinkingAnimation = typeof ThinkingAnimation.Type;
+
 export const ChatWidth = Schema.Literals(["comfortable", "wide", "full"]);
 export type ChatWidth = typeof ChatWidth.Type;
 
@@ -418,10 +440,15 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  // T5 Code: pop-up when a newer stable T5 Code release exists than the one T5 is based on.
+  // T5 Code: pop-up when a newer stable T3 Code release exists than the one T5 is based on.
   upstreamT3UpdateAlert: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // T5 Code: the graphify checkbox next to Send.
   graphifyEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // T5 Code: thinking animation and the changing words next to it.
+  thinkingAnimation: ThinkingAnimation.pipe(
+    Schema.withDecodingDefault(Effect.succeed("random" as const)),
+  ),
+  thinkingWords: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -2158,6 +2185,8 @@ export const ClientSettingsPatch = Schema.Struct({
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   upstreamT3UpdateAlert: Schema.optionalKey(Schema.Boolean),
   graphifyEnabled: Schema.optionalKey(Schema.Boolean),
+  thinkingAnimation: Schema.optionalKey(ThinkingAnimation),
+  thinkingWords: Schema.optionalKey(Schema.Boolean),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),
   htmlPreviewWidth: Schema.optionalKey(HtmlPreviewWidth),

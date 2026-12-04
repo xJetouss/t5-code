@@ -134,7 +134,16 @@ export const CUSTOM_PROVIDER_PRESETS: ReadonlyArray<CustomProviderPreset> = [
     baseUrl: "http://127.0.0.1:1234/v1",
     websiteUrl: "https://lmstudio.ai",
     local: true,
-    note: "LM Studio or Bionic. T5 starts its server when it is needed.",
+    note: "T5 starts the LM Studio server when it is needed.",
+  },
+  {
+    id: "bionic",
+    logo: logo("bionic"),
+    name: "LM Studio Bionic",
+    baseUrl: "http://127.0.0.1:1234/v1",
+    websiteUrl: "https://lmstudio.ai",
+    local: true,
+    note: "The new LM Studio app. T5 starts Bionic when it is needed.",
   },
 ];
 

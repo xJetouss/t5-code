@@ -18,13 +18,15 @@ export APP_VARIANT=production EXPO_NO_GIT_STATUS=1 T3CODE_MOBILE_VERSION="$versi
 # Over-the-air updates are off in T5, so the runtime version need not be a source fingerprint.
 export MOBILE_VERSION_POLICY=appVersion
 export NODE_OPTIONS="--max-old-space-size=8192"
+# Expo's Gradle steps crashed under Node 26 on Windows; prefer an installed Node 24 when present.
+if [[ -x "/c/Program Files/nodejs/node.exe" ]]; then export PATH="/c/Program Files/nodejs:$PATH"; fi
 
 cd "$root/apps/mobile"
 ./node_modules/.bin/expo prebuild --clean --platform android --no-install
 printf 'sdk.dir=%s\ncmake.dir=%s\n' "${sdk/:/\\:}" "${cmake_dir/:/\\:}" > android/local.properties
 # Native modules that pin an older CMake use the newer one too.
 for gradle in "$root"/node_modules/.pnpm/*/node_modules/*/android/build.gradle; do
-  grep -q 'version "3.22.1"' "$gradle" && sed -i "s/version \"3.22.1\"/version \"${cmake_dir##*/}\"/" "$gradle"
+  if grep -q 'version "3.22.1"' "$gradle"; then sed -i "s/version \"3.22.1\"/version \"${cmake_dir##*/}\"/" "$gradle"; fi
 done
 
 cd android

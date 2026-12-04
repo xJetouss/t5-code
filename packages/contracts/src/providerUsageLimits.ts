@@ -20,6 +20,10 @@ export const ServerProviderUsageWindow = Schema.Struct({
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   resetsAt: Schema.optional(IsoDateTime),
   windowDurationMins: Schema.optional(NonNegativeInt),
+  /** T5 Code: what was used, in words ("18 of 50 used"). */
+  amountText: Schema.optional(TrimmedNonEmptyString),
+  /** T5 Code: a counter with no published limit; it has nothing to fill up. */
+  uncapped: Schema.optional(Schema.Boolean),
 });
 export type ServerProviderUsageWindow = typeof ServerProviderUsageWindow.Type;
 

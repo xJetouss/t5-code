@@ -161,13 +161,16 @@ export function applyProviderInstanceSettings(
 }
 
 function applyProviderInstanceBranding(
-  entry: ProviderInstanceEntry,
+  input: ProviderInstanceEntry,
   settings: Pick<ServerSettings, "providerInstances">,
 ): ProviderInstanceEntry {
-  const explicitInstance = Object.hasOwn(settings.providerInstances, entry.instanceId)
-    ? settings.providerInstances[entry.instanceId]
+  const explicitInstance = Object.hasOwn(settings.providerInstances, input.instanceId)
+    ? settings.providerInstances[input.instanceId]
     : undefined;
-  if (explicitInstance === undefined) return entry;
+  if (explicitInstance === undefined) return input;
+  // T5 Code: the colour badge can be turned off per provider; without a colour no badge is drawn.
+  const entry: ProviderInstanceEntry =
+    explicitInstance.showBadge === false ? { ...input, accentColor: undefined } : input;
   // Fork: a custom logo travels in the icon URL every provider icon already receives.
   const logo = resolveProviderInstanceLogo(explicitInstance);
   if (entry.driverKind !== "acpRegistry") {

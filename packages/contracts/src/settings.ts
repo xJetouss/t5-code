@@ -418,8 +418,10 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  // T5 Code: pop-up when a newer stable T3 Code release exists than the one T5 is based on.
+  // T5 Code: pop-up when a newer stable T5 Code release exists than the one T5 is based on.
   upstreamT3UpdateAlert: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // T5 Code: the graphify checkbox next to Send.
+  graphifyEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -1409,6 +1411,33 @@ export const CloudSpeechCredentials = Schema.Struct({
   openrouter: CloudSpeechCredential,
 });
 
+/** T5 Code: which model handles which kind of task. The "other" route is also the fallback. */
+export const TASK_ROUTING_TASKS = [
+  "coding",
+  "debugging",
+  "reasoning",
+  "planning",
+  "review",
+  "writing",
+  "research",
+  "quick",
+  "other",
+] as const;
+export const TaskRoutingRoute = Schema.Struct({
+  task: TrimmedNonEmptyString,
+  instanceId: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+});
+export type TaskRoutingRoute = typeof TaskRoutingRoute.Type;
+export const TaskRouting = Schema.Struct({
+  /** New chats pick their model from the task the first message describes. */
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** When an API fails (rate limit, outage), custom providers retry on the "other" model. */
+  fallbackEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  routes: Schema.Array(TaskRoutingRoute).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+});
+export type TaskRouting = typeof TaskRouting.Type;
+
 export const ServerSettings = Schema.Struct({
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
@@ -1627,6 +1656,7 @@ export const ServerSettings = Schema.Struct({
   providerInstances: Schema.Record(ProviderInstanceId, ProviderInstanceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  taskRouting: TaskRouting.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   observability: ObservabilitySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   sourceControlHosts: Schema.Record(Schema.String, SourceControlHostSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -2030,6 +2060,7 @@ export const ServerSettingsPatch = Schema.Struct({
   offeredSourceControlProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   // Replace whole maps to avoid half-merged driver configs.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
+  taskRouting: Schema.optionalKey(TaskRouting),
   // Merge per source to avoid racing other edits; null removes an entry.
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),
@@ -2126,6 +2157,7 @@ export const ClientSettingsPatch = Schema.Struct({
   notificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   upstreamT3UpdateAlert: Schema.optionalKey(Schema.Boolean),
+  graphifyEnabled: Schema.optionalKey(Schema.Boolean),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),
   htmlPreviewWidth: Schema.optionalKey(HtmlPreviewWidth),

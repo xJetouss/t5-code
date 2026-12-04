@@ -40,7 +40,7 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const names = input.isDevelopment
-      ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
+      ? { current: "t3code-dev", legacy: "T5 Code (Dev)" }
       : // Fork: own Chromium profile; the official profile is only read once for its Local State.
         { current: "t3code-fork", legacy: "t3code-v2" };
     const destinationPath = path.join(input.appDataDirectory, names.current);

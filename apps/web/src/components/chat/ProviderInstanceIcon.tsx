@@ -18,7 +18,7 @@ import {
 } from "../Icons";
 
 import { cn } from "~/lib/utils";
-import { isCustomProviderLogo } from "~/providerLogo";
+import { isCustomProviderLogo, providerLogoCandidates } from "~/providerLogo";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ProviderPackageIcon } from "./ProviderPackageIcon";
 import {
@@ -119,8 +119,12 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   const customLogo = isCustomProviderLogo(props.acpRegistryIconUrl)
     ? props.acpRegistryIconUrl
     : null;
-  const [customLogoFailed, setCustomLogoFailed] = useState<string | null>(null);
-  const showCustomLogo = customLogo !== null && customLogoFailed !== customLogo;
+  // T5 Code: a favicon that fails falls back to the touch icon, the parent site, then a search engine's copy.
+  const [logoAttempt, setLogoAttempt] = useState<{ logo: string; index: number } | null>(null);
+  const logoCandidates = customLogo !== null ? providerLogoCandidates(customLogo) : [];
+  const logoIndex = logoAttempt !== null && logoAttempt.logo === customLogo ? logoAttempt.index : 0;
+  const logoSrc = logoCandidates[logoIndex];
+  const showCustomLogo = customLogo !== null && logoSrc !== undefined;
   const acpRegistryIconUrl = resolveProviderInstanceAcpRegistryIconUrl({
     driverKind: props.driverKind,
     agentId: props.acpRegistryAgentId,
@@ -143,8 +147,8 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
           className={cn("size-5 shrink-0 rounded-sm object-contain", iconClassName)}
           decoding="async"
           referrerPolicy="no-referrer"
-          src={customLogo}
-          onError={() => setCustomLogoFailed(customLogo)}
+          src={logoSrc}
+          onError={() => setLogoAttempt({ logo: customLogo ?? "", index: logoIndex + 1 })}
         />
       ) : isAcpRegistry ? (
         <AcpRegistryAgentIcon
@@ -188,7 +192,9 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
           {providerInstanceInitials(props.displayName)}
         </span>
       )}
-      {isCustomEndpoint && !showCustomLogo ? null : props.showBadge ? (
+      {/* T5 Code: a provider with its own logo and the colour badge turned off shows the logo alone. */}
+      {(isCustomEndpoint && !showCustomLogo) ||
+      (showCustomLogo && !accentColor) ? null : props.showBadge ? (
         <span
           className={cn(
             "pointer-events-none absolute right-0 bottom-0 z-10 flex h-3.5 min-w-3.5 items-center justify-center rounded-full border px-0.5 text-4xs font-semibold leading-none shadow-sm",

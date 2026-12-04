@@ -29,6 +29,7 @@ import {
 
 import { ensureLocalApi } from "../../localApi";
 import { usePrimarySettings } from "../../hooks/useSettings";
+import { resolveProviderInstanceLogo } from "../../providerLogo";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -405,18 +406,24 @@ function SegmentTriggers({
             type="button"
             style={{ gridColumn: index, gridRow: 1, ...paceMark?.gappedTrack }}
             aria-label={segmentLabel}
-            className="relative h-5 min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @2xl/pool:h-8"
+            className={cn(
+              "relative h-5 min-w-0 cursor-pointer rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @2xl/pool:h-8",
+              // T5 Code: a counter without a limit has nothing to fill up.
+              window.uncapped ? "border border-dashed border-border" : "bg-muted",
+            )}
           />
         }
       >
         <div aria-hidden className="absolute inset-0 overflow-hidden rounded-md">
           {/* Clipped inside the rounded clip so the bar's own corners keep their antialiasing. */}
           <div className="absolute inset-0" style={paceMark?.gap}>
-            <div
-              aria-hidden
-              className="absolute inset-y-0 left-0 rounded-md opacity-35"
-              style={{ width: `${remaining}%`, backgroundColor: color }}
-            />
+            {window.uncapped ? null : (
+              <div
+                aria-hidden
+                className="absolute inset-y-0 left-0 rounded-md opacity-35"
+                style={{ width: `${remaining}%`, backgroundColor: color }}
+              />
+            )}
             {remaining < 100 && reset && refillPercent > 0 ? (
               <div
                 aria-hidden
@@ -608,23 +615,36 @@ function PoolWindowCard({
 }) {
   const m = useMessages();
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
+  // T5 Code: one account's window carries the amount in words and whether it has a limit at all.
+  const single = pool.columns.length === 1 ? pool.columns[0]?.window : null;
+  const amountText = single?.amountText;
+  const uncapped = single?.uncapped === true;
   return (
     <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex flex-col gap-1">
         {label !== null ? (
           <span className="text-sm font-medium text-foreground">{label ?? pool.label}</span>
         ) : null}
-        <span className="flex items-baseline gap-2">
-          <span className="text-3xl font-semibold text-foreground tabular-nums">
-            {pool.remainingPercent}%
+        {uncapped ? (
+          <span className="text-sm text-muted-foreground">
+            <T>No limit</T>
           </span>
-          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
-            <span>
-              <T context="remaining usage percentage">left</T>
+        ) : (
+          <span className="flex items-baseline gap-2">
+            <span className="text-3xl font-semibold text-foreground tabular-nums">
+              {pool.remainingPercent}%
             </span>
-            {pool.pace ? <PaceIcon pace={pool.pace} /> : null}
+            <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+              <span>
+                <T context="remaining usage percentage">left</T>
+              </span>
+              {pool.pace ? <PaceIcon pace={pool.pace} /> : null}
+            </span>
           </span>
-        </span>
+        )}
+        {amountText ? (
+          <span className="text-xs text-foreground/80 tabular-nums">{amountText}</span>
+        ) : null}
         {nextRefill && pool.columns.length > 1 ? (
           <span className="text-xs text-muted-foreground tabular-nums">
             <T context="usage limit refill">
@@ -645,15 +665,28 @@ function PoolWindowCard({
 }
 
 function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: number }) {
-  const color = barColor(pool.driver);
-  const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
+  const account = pool.title !== undefined ? pool.accounts[0] : undefined;
+  const color = normalizeProviderAccentColor(account?.accentColor) ?? barColor(pool.driver);
+  const label = pool.title ?? providerClients.get(pool.driver)?.label ?? String(pool.driver);
   const windows = displayLimitWindows(pool);
   const m = useMessages();
+  // T5 Code: a custom API's own section shows its own logo.
+  const instances = usePrimarySettings((settings) => settings.providerInstances);
+  const instanceId =
+    account?.redeem && "instanceId" in account.redeem.input
+      ? String(account.redeem.input.instanceId)
+      : undefined;
+  const instance =
+    instanceId !== undefined && Object.hasOwn(instances, instanceId)
+      ? instances[instanceId as keyof typeof instances]
+      : undefined;
+  const logo = instance ? (resolveProviderInstanceLogo(instance) ?? undefined) : undefined;
   return (
     <section className="flex flex-col gap-3">
       <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
         <ProviderInstanceIcon
           driverKind={pool.driver}
+          acpRegistryIconUrl={logo}
           displayName={label}
           indicatorBackground="var(--background)"
           className="size-5"
@@ -706,7 +739,7 @@ export function UsageLimitsPooled({
       ) : null}
       <SegmentPopoverContext value={segmentPopover}>
         {pools.map((pool) => (
-          <Fragment key={pool.driver}>
+          <Fragment key={pool.key}>
             <PoolSection pool={pool} now={now} />
           </Fragment>
         ))}

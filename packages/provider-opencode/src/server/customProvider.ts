@@ -4,6 +4,8 @@
 // the API's models this key can actually use and reads the API's own limits.
 import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
 
+import { ensureLocalService } from "./localServices.ts";
+
 /** OpenCode provider id the generated config registers. */
 export const CUSTOM_PROVIDER_ID = "t3custom";
 /** Environment variable the generated config reads the key from (never written into the config). */
@@ -30,6 +32,8 @@ export interface CustomModel {
   readonly name: string;
   readonly state: CustomModelState;
   readonly contextLength?: number | undefined;
+  /** Accepts a reasoning effort; only these models get the effort picker. */
+  readonly reasoning?: boolean | undefined;
 }
 
 export interface CustomCredits {
@@ -50,6 +54,8 @@ export interface CustomProviderCheck {
   readonly usage: unknown;
   /** Rate-limit headers the model listing carried (Cohere sends its monthly call limit). */
   readonly limitHeaders?: Readonly<Record<string, string>>;
+  /** Prepaid balance (DeepSeek `/user/balance`). */
+  readonly balance?: { readonly amount: number; readonly currency: string } | null;
   readonly error?: string | undefined;
 }
 
@@ -153,7 +159,31 @@ const NON_CHAT_ID_PARTS = [
   "-tts",
   "veo-",
   "lyria",
+  "orpheus",
+  "prompt-guard",
+  "llama-guard",
+  "nemoguard",
+  "content-safety",
+  "safety-guard",
+  "qwen3guard",
+  "shieldgemma",
+  "sea-guard",
+  "parse-v",
 ];
+
+/** Models known to take a reasoning effort, for listings that don't say. */
+const REASONING_ID =
+  /gpt-oss|(^|\/)o[134](-mini|-pro)?($|-)|gpt-5|qwq|qwen3(?!.*instruct)|deepseek-(r1|reasoner)|thinking|reasoning|magistral|glm-(4\.[5-9]|5)|kimi-k[23]|gemini-(2\.5|3)|grok-(3-mini|4)|claude-(opus|sonnet|fable)|nemotron.*(super|ultra|reason)|phi-4-reason|minimax-m|step-[3-9]/i;
+
+/** OpenRouter lists `supported_parameters`; elsewhere the model id decides. */
+function modelReasons(id: string, model: Json): boolean {
+  if (Array.isArray(model.supported_parameters)) {
+    return model.supported_parameters.some(
+      (parameter) => parameter === "reasoning" || parameter === "include_reasoning",
+    );
+  }
+  return REASONING_ID.test(id);
+}
 
 /** Whether a listed model can chat: output modalities when listed, else well-known non-chat ids. */
 function modelCanChat(id: string, model: Json): boolean | undefined {
@@ -194,7 +224,7 @@ export function parseModels(body: unknown, freeOnly: boolean): ReadonlyArray<Cus
     let state: CustomModelState = routerState(entry) ?? "ready";
     if (state === "ready" && modelCanChat(id, entry) === false) state = "notChat";
     if (state === "ready" && freeOnly && modelIsFree(id, entry) === false) state = "paid";
-    models.push({ id, name, state, contextLength });
+    models.push({ id, name, state, contextLength, reasoning: modelReasons(id, entry) });
   }
   return models;
 }
@@ -230,6 +260,8 @@ export async function checkCustomProvider(
   input: CustomProviderInput,
 ): Promise<CustomProviderCheck> {
   const base = normalizeBaseUrl(input.baseUrl);
+  // T5 Code: FreeLLMAPI, Ollama and LM Studio start on their own when they are not running.
+  await ensureLocalService(base);
   const checkedAt = new Date().toISOString();
   let limitHeaders: Record<string, string> = {};
   const [modelsResult, usageResult] = await Promise.allSettled([
@@ -260,6 +292,13 @@ export async function checkCustomProvider(
     credits = await getJson(`${base}/key`, input.apiKey).then(parseCredits, () => null);
   }
   const freeOnly = creditsFreeOnly(credits);
+  let balance: { amount: number; currency: string } | null = null;
+  if (input.apiKey && /api\.deepseek\.com/i.test(base)) {
+    balance = await getJson(`${new URL(base).origin}/user/balance`, input.apiKey).then(
+      parseBalance,
+      () => null,
+    );
+  }
   const usage =
     usageResult.status === "fulfilled" &&
     isObject(usageResult.value) &&
@@ -273,7 +312,18 @@ export async function checkCustomProvider(
     credits,
     usage,
     limitHeaders,
+    balance,
   };
+}
+
+function parseBalance(body: unknown): { amount: number; currency: string } | null {
+  if (!isObject(body) || !Array.isArray(body.balance_infos)) return null;
+  const info = body.balance_infos.find(isObject);
+  if (!info) return null;
+  const amount = Number.parseFloat(String(info.total_balance ?? ""));
+  return Number.isFinite(amount)
+    ? { amount, currency: typeof info.currency === "string" ? info.currency : "USD" }
+    : null;
 }
 
 export function usableModels(
@@ -306,6 +356,8 @@ export function customProviderConfigContent(input: {
     models[model.id] = {
       name: model.name,
       ...(model.contextLength ? { limit: { context: model.contextLength, output: 8192 } } : {}),
+      // Without reasoning OpenCode offers no effort levels, so the picker only shows where it works.
+      reasoning: model.reasoning === true,
     };
   }
   const providers = isObject(base.provider) ? base.provider : {};
@@ -406,89 +458,190 @@ function nextUtcMonth(now: Date): string {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
 }
 
-/** Bars from rate-limit headers: Groq, OpenRouter, Cohere and other OpenAI-style APIs. */
+type Period = "minute" | "hour" | "day" | "month";
+
+const PERIOD_WORD: Record<Period, string> = {
+  minute: "per minute",
+  hour: "per hour",
+  day: "per day",
+  month: "per month",
+};
+
+const PERIOD_KIND: Record<Period, ServerProviderUsageWindow["kind"]> = {
+  minute: "session",
+  hour: "session",
+  day: "session",
+  month: "monthly",
+};
+
+function periodFromSuffix(value: string | undefined): Period | undefined {
+  if (!value) return undefined;
+  if (/^(minute|min|m)$/i.test(value)) return "minute";
+  if (/^(hour|h)$/i.test(value)) return "hour";
+  if (/^(day|d)$/i.test(value)) return "day";
+  if (/^(month|mo)$/i.test(value)) return "month";
+  return undefined;
+}
+
+/** Without a suffix, the time until the reset tells the window's length. */
+function periodFromReset(resetsAt: Date | undefined, seenAt: Date): Period {
+  if (!resetsAt) return "minute";
+  const seconds = (resetsAt.getTime() - seenAt.getTime()) / 1000;
+  if (seconds <= 61) return "minute";
+  if (seconds <= 3_601) return "hour";
+  return "day";
+}
+
+const formatCount = (value: number) => Math.round(value).toLocaleString("en-US");
+
+/**
+ * Bars from the rate-limit headers APIs send with their answers:
+ * - OpenAI, Groq, Together, Mistral, Cerebras, Cohere, OpenRouter: `x-ratelimit-{limit,remaining,reset}[-requests|-tokens][-minute|-day|...]`
+ * - Anthropic: `anthropic-ratelimit-{requests,tokens,input-tokens,output-tokens}-{limit,remaining,reset}`
+ * - Cohere trial keys: `x-endpoint-monthly-call-limit` and `x-trial-endpoint-call-{limit,remaining}`
+ */
 function headerWindows(
   headers: Readonly<Record<string, string>>,
   seenAt: Date,
   now: Date,
   relay: CustomRelayUsage | undefined,
+  host: string,
 ): ServerProviderUsageWindow[] {
   const windows: ServerProviderUsageWindow[] = [];
   const number = (name: string) => {
     const value = headers[name];
     return value !== undefined && /^\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : undefined;
   };
-  const push = (
-    id: string,
-    label: string,
-    limit: number | undefined,
-    remaining: number | undefined,
-    resetsAt: Date | undefined,
-    kind: ServerProviderUsageWindow["kind"],
-  ) => {
+  const seen = new Set<string>();
+  const push = (input: {
+    readonly what: "Requests" | "Tokens" | "Input tokens" | "Output tokens";
+    readonly limit: number | undefined;
+    readonly remaining: number | undefined;
+    readonly reset: string | undefined;
+    readonly period: Period | undefined;
+  }) => {
+    const { limit, remaining } = input;
     if (limit === undefined || limit <= 0 || remaining === undefined) return;
+    const resetsAt = resetFromHeader(input.reset, seenAt);
+    const period = input.period ?? periodFromReset(resetsAt, seenAt);
+    const label = `${input.what} ${PERIOD_WORD[period]}`;
+    if (seen.has(label)) return;
+    seen.add(label);
     // A window that has reset since the headers were seen is full again.
     const expired = resetsAt !== undefined && resetsAt.getTime() <= now.getTime();
     const used = expired ? 0 : Math.max(0, limit - remaining);
     windows.push({
-      id,
-      kind,
-      label: `${label}: ${used}/${limit}`,
+      id: `custom-rl-${label.toLowerCase().replace(/\s+/g, "-")}`,
+      kind: PERIOD_KIND[period],
+      label,
+      amountText: `${formatCount(used)} of ${formatCount(limit)} used`,
       usedPercent: clampPercent((used / limit) * 100),
       ...(resetsAt && !expired ? { resetsAt: resetsAt.toISOString() } : {}),
     });
   };
-  // Groq: requests per day and tokens per minute.
-  push(
-    "custom-rl-requests",
-    "Requests per day",
-    number("x-ratelimit-limit-requests"),
-    number("x-ratelimit-remaining-requests"),
-    resetFromHeader(headers["x-ratelimit-reset-requests"], seenAt),
-    "session",
-  );
-  push(
-    "custom-rl-tokens",
-    "Tokens per minute",
-    number("x-ratelimit-limit-tokens"),
-    number("x-ratelimit-remaining-tokens"),
-    resetFromHeader(headers["x-ratelimit-reset-tokens"], seenAt),
-    "session",
-  );
-  // OpenRouter and other single-bucket APIs.
-  push(
-    "custom-rl",
-    "Requests (rate limit)",
-    number("x-ratelimit-limit"),
-    number("x-ratelimit-remaining"),
-    resetFromHeader(headers["x-ratelimit-reset"], seenAt),
-    "session",
-  );
-  // Cohere trial keys: a monthly call limit; the relay counts this month's calls.
+  // Groq documents its plain request headers as a daily allowance and tokens per minute.
+  const groq = /groq\.com/i.test(host);
+  for (const name of Object.keys(headers)) {
+    const match =
+      /^x-ratelimit-limit(?:-(requests|tokens|req))?(?:-(minute|min|hour|day|month))?$/.exec(name);
+    if (!match) continue;
+    const unit = match[1];
+    const suffix = match[2];
+    const rest = `${unit ? `-${unit}` : ""}${suffix ? `-${suffix}` : ""}`;
+    const what = unit === "tokens" ? "Tokens" : "Requests";
+    push({
+      what,
+      limit: number(name),
+      remaining: number(`x-ratelimit-remaining${rest}`),
+      reset: headers[`x-ratelimit-reset${rest}`],
+      period:
+        periodFromSuffix(suffix) ??
+        (groq && !suffix ? (what === "Requests" ? "day" : "minute") : undefined),
+    });
+  }
+  for (const [kind, what] of [
+    ["requests", "Requests"],
+    ["tokens", "Tokens"],
+    ["input-tokens", "Input tokens"],
+    ["output-tokens", "Output tokens"],
+  ] as const) {
+    push({
+      what,
+      limit: number(`anthropic-ratelimit-${kind}-limit`),
+      remaining: number(`anthropic-ratelimit-${kind}-remaining`),
+      reset: headers[`anthropic-ratelimit-${kind}-reset`],
+      period: "minute",
+    });
+  }
   const monthly = number("x-endpoint-monthly-call-limit");
   if (monthly !== undefined && monthly > 0 && relay !== undefined) {
     windows.push({
       id: "custom-monthly-calls",
       kind: "monthly",
-      label: `Calls this month: ${relay.requestsMonth}/${monthly}`,
+      label: "Requests this month",
+      amountText: `${formatCount(relay.requestsMonth)} of ${formatCount(monthly)} used`,
       usedPercent: clampPercent((relay.requestsMonth / monthly) * 100),
       resetsAt: nextUtcMonth(now),
     });
   }
-  push(
-    "custom-trial-minute",
-    "Calls per minute",
-    number("x-trial-endpoint-call-limit"),
-    number("x-trial-endpoint-call-remaining"),
-    undefined,
-    "session",
-  );
+  push({
+    what: "Requests",
+    limit: number("x-trial-endpoint-call-limit"),
+    remaining: number("x-trial-endpoint-call-remaining"),
+    reset: undefined,
+    period: "minute",
+  });
   return windows;
 }
 
+/** FreeLLMAPI names the services it routes to by short ids. */
+const FREELLM_SERVICE_NAMES: Record<string, string> = {
+  kilo: "Kilo Code",
+  ovh: "OVHcloud",
+  groq: "Groq",
+  cerebras: "Cerebras",
+  gemini: "Google Gemini",
+  google: "Google Gemini",
+  mistral: "Mistral",
+  cohere: "Cohere",
+  nvidia: "NVIDIA",
+  nim: "NVIDIA",
+  openrouter: "OpenRouter",
+  github: "GitHub Models",
+  cloudflare: "Cloudflare",
+  huggingface: "Hugging Face",
+  hf: "Hugging Face",
+  sambanova: "SambaNova",
+  chutes: "Chutes",
+  zai: "Z.ai",
+  zhipu: "Zhipu AI",
+  together: "Together AI",
+  deepinfra: "DeepInfra",
+  llm7: "LLM7",
+  pollinations: "Pollinations",
+  scaleway: "Scaleway",
+  alibaba: "Alibaba Cloud",
+  dashscope: "Alibaba Cloud",
+  siliconflow: "SiliconFlow",
+  modelscope: "ModelScope",
+  hyperbolic: "Hyperbolic",
+  novita: "Novita",
+  nebius: "Nebius",
+  vercel: "Vercel AI Gateway",
+  opencode: "OpenCode Zen",
+};
+
+function serviceName(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  const base = key.split(/[\s:/#._-]/)[0] ?? key;
+  return FREELLM_SERVICE_NAMES[key] ?? FREELLM_SERVICE_NAMES[base] ?? raw.trim();
+}
+
+/** Usage bars for a custom provider, in plain words. */
 export function customProviderUsageLimits(
   check: CustomProviderCheck,
   relay?: CustomRelayUsage,
+  baseUrl = "",
 ): ServerProviderUsageLimits {
   const windows: ServerProviderUsageWindow[] = [];
   const now = new Date(check.checkedAt);
@@ -498,7 +651,8 @@ export function customProviderUsageLimits(
     windows.push({
       id: "custom-free-daily",
       kind: "session",
-      label: `Free model requests today: ${used}/${limit}`,
+      label: "Free requests today",
+      amountText: `${formatCount(used)} of ${formatCount(limit)} used`,
       usedPercent: clampPercent((used / limit) * 100),
       resetsAt: nextUtcMidnight(now),
     });
@@ -514,9 +668,20 @@ export function customProviderUsageLimits(
           : credits.limitReset === "weekly"
             ? "weekly"
             : "other",
-      label: `Credits ($${used.toFixed(2)} of $${credits.limit.toFixed(2)})`,
+      label: "Credit",
+      amountText: `$${used.toFixed(2)} of $${credits.limit.toFixed(2)} used`,
       usedPercent: clampPercent((used / credits.limit) * 100),
       ...(resetsAt ? { resetsAt } : {}),
+    });
+  }
+  if (check.balance) {
+    windows.push({
+      id: "custom-balance",
+      kind: "other",
+      label: "Balance",
+      amountText: `${check.balance.amount.toFixed(2)} ${check.balance.currency} left`,
+      usedPercent: check.balance.amount > 0 ? 0 : 100,
+      uncapped: true,
     });
   }
   const usage = isObject(check.usage) ? check.usage : null;
@@ -535,7 +700,7 @@ export function customProviderUsageLimits(
     ];
     rows.forEach((row, index) => {
       if (!isObject(row) || row.enabled === false) return;
-      const label =
+      const raw =
         (typeof row.label === "string" && row.label.trim()) ||
         (typeof row.platform === "string" && row.platform.trim()) ||
         `Key ${index + 1}`;
@@ -546,28 +711,43 @@ export function customProviderUsageLimits(
       const percents: number[] = [];
       if (requestCap > 0) percents.push((requests / requestCap) * 100);
       if (tokenCap > 0) percents.push((tokens / tokenCap) * 100);
-      const requestText = `${requests}${requestCap > 0 ? `/${requestCap}` : ""} requests`;
-      const tokenText = `${humanTokens(tokens)}${tokenCap > 0 ? `/${humanTokens(tokenCap)}` : ""} tokens`;
+      const requestText =
+        requestCap > 0
+          ? `${formatCount(requests)} of ${formatCount(requestCap)} requests`
+          : `${formatCount(requests)} requests`;
+      const tokenText =
+        tokenCap > 0
+          ? `${humanTokens(tokens)} of ${humanTokens(tokenCap)} tokens`
+          : `${humanTokens(tokens)} tokens`;
       windows.push({
-        id: `custom-usage-${index}-${label}`.slice(0, 120),
+        id: `custom-usage-${index}-${raw}`.slice(0, 120),
         kind: "monthly",
-        // Without a cap there is nothing to fill up; the bar stays empty and says so.
-        label: `${label}: ${requestText} · ${tokenText}${percents.length === 0 ? " (no cap)" : ""}`,
+        label: `${serviceName(raw)} this month`,
+        amountText: `${requestText} · ${tokenText}`,
         usedPercent: percents.length === 0 ? 0 : clampPercent(Math.max(...percents)),
+        ...(percents.length === 0 ? { uncapped: true } : {}),
         ...(resetsAt ? { resetsAt } : {}),
       });
     });
   }
   const headers = { ...check.limitHeaders, ...relay?.headers };
   const seenAt = relay?.headersAt ? new Date(relay.headersAt) : now;
-  windows.push(...headerWindows(headers, seenAt, now, relay));
+  let host = "";
+  try {
+    host = baseUrl ? new URL(baseUrl).host : "";
+  } catch {
+    host = "";
+  }
+  windows.push(...headerWindows(headers, seenAt, now, relay, host));
   // Every custom provider shows at least what went through it today.
   if (relay !== undefined && !windows.some((window) => window.kind === "session")) {
     windows.push({
       id: "custom-relay-today",
       kind: "session",
-      label: `Today: ${relay.requestsToday} requests · ${humanTokens(relay.tokensToday)} tokens (no published cap)`,
+      label: "Used today",
+      amountText: `${formatCount(relay.requestsToday)} requests · ${humanTokens(relay.tokensToday)} tokens`,
       usedPercent: 0,
+      uncapped: true,
       resetsAt: nextUtcMidnight(now),
     });
   }

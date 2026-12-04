@@ -9,7 +9,7 @@ export function PhoneTailscaleSettings() {
     <div className="flex flex-col gap-4">
       <section className="mx-auto w-full max-w-3xl rounded-xl border bg-card p-4 text-sm">
         <h2 className="mb-2 text-base font-semibold text-foreground">
-          <T>Use T3 Code on your phone with Tailscale</T>
+          <T>Use T5 Code on your phone with Tailscale</T>
         </h2>
         <ol className="list-decimal space-y-1.5 pl-5 text-muted-foreground">
           <li>

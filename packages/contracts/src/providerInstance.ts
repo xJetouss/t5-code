@@ -76,6 +76,8 @@ export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
+  // T5 Code: false hides the coloured initials badge next to the provider's icon.
+  showBadge: Schema.optional(Schema.Boolean),
   // Fork: custom logo, an image URL or a data:image URI. Unset falls back to `websiteUrl`'s favicon.
   logoUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(400_000))),
   // Fork: the service's website, whose favicon is the default logo.

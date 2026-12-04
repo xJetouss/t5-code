@@ -1415,6 +1415,25 @@ export function ProviderInstanceCard({
           }
         />
         <SettingsRow
+          title={gt("Colour badge")}
+          description={gt("Show the coloured short name (like OR or GR) on this provider's icon.")}
+          control={
+            <Switch
+              checked={instance.showBadge !== false}
+              disabled={readOnly}
+              aria-label={gt("Colour badge")}
+              onCheckedChange={(checked) => {
+                const { showBadge: _omit, ...rest } = instance;
+                onUpdate(
+                  checked
+                    ? (rest as ProviderInstanceConfig)
+                    : ({ ...rest, showBadge: false } as ProviderInstanceConfig),
+                );
+              }}
+            />
+          }
+        />
+        <SettingsRow
           title={gt("Logo")}
           description={gt("Image URL or uploaded image. Empty uses the website's favicon.")}
           control={

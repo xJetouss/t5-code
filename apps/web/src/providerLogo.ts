@@ -42,24 +42,46 @@ export function faviconUrlForWebsite(
   }
 }
 
-/** Logo shown for an instance: its own logo, else its website's favicon, else the API's site. */
+/** Logo shown for an instance: its own logo, else a known service's bundled logo, else a favicon. */
 export function resolveProviderInstanceLogo(
   instance: Pick<ProviderInstanceConfig, "logoUrl" | "websiteUrl" | "config">,
 ): string | null {
   const own = sanitizeProviderLogoUrl(instance.logoUrl);
   if (own) return own;
-  const fromWebsite = faviconUrlForWebsite(instance.websiteUrl);
-  if (fromWebsite) return fromWebsite;
   const config =
     instance.config !== null && typeof instance.config === "object"
       ? (instance.config as Readonly<Record<string, unknown>>)
       : null;
-  const apiUrl = config?.customProviderBaseUrl;
-  if (typeof apiUrl !== "string") return null;
+  const apiUrl =
+    typeof config?.customProviderBaseUrl === "string" ? config.customProviderBaseUrl : null;
   const preset = customProviderPresetForUrl(apiUrl);
   if (preset?.logo) return preset.logo;
+  const fromWebsite = faviconUrlForWebsite(instance.websiteUrl);
+  if (fromWebsite) return fromWebsite;
   if (preset?.websiteUrl) return faviconUrlForWebsite(preset.websiteUrl);
-  return faviconUrlForWebsite(apiUrl, { fromApiUrl: true });
+  return apiUrl ? faviconUrlForWebsite(apiUrl, { fromApiUrl: true }) : null;
+}
+
+/**
+ * What to try, in order, when a favicon does not load: the site's touch icon, then the parent
+ * site's favicon (`docs.example.com` → `example.com`), then the icon a search engine found for it.
+ */
+export function providerLogoCandidates(url: string): ReadonlyArray<string> {
+  if (!/^https?:\/\//i.test(url) || !/\/favicon\.ico$/i.test(url)) return [url];
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname;
+    const labels = host.split(".");
+    const parent = labels.length > 2 ? labels.slice(-2).join(".") : null;
+    return [
+      url,
+      `${parsed.protocol}//${parsed.host}/apple-touch-icon.png`,
+      ...(parent ? [`https://${parent}/favicon.ico`] : []),
+      `https://www.google.com/s2/favicons?domain=${encodeURIComponent(parent ?? host)}&sz=64`,
+    ];
+  } catch {
+    return [url];
+  }
 }
 
 /** True for a logo set by the user rather than an official ACP registry icon. */

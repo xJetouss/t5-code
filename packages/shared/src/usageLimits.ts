@@ -110,7 +110,7 @@ export const CHATGPT_WORKSPACE_USAGE_LIMIT_CODE =
   "subscription_sharing_workplace_individual_usage_limit_exceeded";
 /** OpenAI's partner guidelines fix this wording; the user sends it to their admin themselves. */
 export const CHATGPT_WORKSPACE_ADMIN_REQUEST =
-  "I've reached the limit for using my ChatGPT plan in T3 Code. Could you increase our workspace's usage limits so I can continue?\n\nGo to admin.openai.com → Workspace → Usage limits. Thank you!";
+  "I've reached the limit for using my ChatGPT plan in T5 Code. Could you increase our workspace's usage limits so I can continue?\n\nGo to admin.openai.com → Workspace → Usage limits. Thank you!";
 
 export function usesChatGptSharing(provider: ServerProvider | null | undefined): boolean {
   return provider?.auth.status === "authenticated" && provider.auth.subscriptionSharing === true;
@@ -516,6 +516,10 @@ export interface LimitPoolWindow {
 }
 
 export interface LimitPool {
+  /** Unique per pool: the driver, or one provider instance for custom APIs. */
+  readonly key: string;
+  /** T5 Code: custom APIs get their own section, named after the instance. */
+  readonly title?: string | undefined;
   readonly driver: ServerProvider["driver"];
   readonly accounts: readonly LimitAccount[];
   readonly windows: readonly LimitPoolWindow[];
@@ -562,13 +566,21 @@ export function collectLimitPools(
   accounts: readonly LimitAccount[],
   now: number,
 ): readonly LimitPool[] {
-  const byDriver = new Map<ServerProvider["driver"], LimitAccount[]>();
+  const byDriver = new Map<string, LimitAccount[]>();
   for (const account of accounts) {
-    const list = byDriver.get(account.driver);
+    // T5 Code: each custom API (an OpenCode or OpenAI-compatible instance) is its own provider.
+    const groupKey = PER_INSTANCE_DRIVERS.has(String(account.driver))
+      ? `${account.driver}:${account.key}`
+      : String(account.driver);
+    const list = byDriver.get(groupKey);
     if (list) list.push(account);
-    else byDriver.set(account.driver, [account]);
+    else byDriver.set(groupKey, [account]);
   }
-  return [...byDriver].map(([driver, members]) => {
+  return [...byDriver].map(([key, members]) => {
+    const driver = members[0]!.driver;
+    const title = PER_INSTANCE_DRIVERS.has(String(driver))
+      ? (members[0]!.displayName ?? undefined)
+      : undefined;
     const orderWindow = members
       .flatMap((account) => account.limits.windows)
       .sort((left, right) => WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind])[0];
@@ -587,9 +599,11 @@ export function collectLimitPools(
         accountSortName(left).localeCompare(accountSortName(right)) ||
         left.key.localeCompare(right.key),
     );
-    return { driver, accounts: sorted, windows: poolWindows(sorted, now) };
+    return { key, title, driver, accounts: sorted, windows: poolWindows(sorted, now) };
   });
 }
+
+const PER_INSTANCE_DRIVERS = new Set(["opencode", "openaiCompatible"]);
 
 function accountSortName(account: LimitAccount): string {
   return (account.displayName ?? account.email ?? account.key).toLowerCase();

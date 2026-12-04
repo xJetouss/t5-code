@@ -3,6 +3,13 @@
   // Exported types are part of our contracts even before they have consumers.
   "rules": { "types": "off", "nsTypes": "off" },
   // These executables are supplied by the OS or installed separately from npm.
+  // T5 Code: upstream release/CI helpers kept for merges; their workflows are not in this fork.
+  "ignore": [
+    ".github/scripts/mirror-play-apk.cjs",
+    "apps/web/scripts/verify-built-boot.ts",
+    "scripts/resolve-nightly-release.ts",
+    "scripts/smoke-cli-archive.ts",
+  ],
   "ignoreBinaries": ["eas", "file", "mkfifo", "pkill", "pkg-config", "plutil", "sips"],
   "workspaces": {
     ".": {

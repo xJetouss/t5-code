@@ -49,6 +49,7 @@ import {
   type CustomProviderCheck,
 } from "./customProvider.ts";
 import { registerRelayRoute, relayStats } from "./usageRelay.ts";
+import { ensureGraphifySetup } from "./graphifySetup.ts";
 import { loadOpenCode2Catalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
 import {
   checkOpenCodeProviderStatus,
@@ -309,6 +310,8 @@ export const OpenCodeDriver: ProviderDriver<
     const digest = yield* Digest.Digest;
     const host = yield* ProviderHost.ProviderHost;
     const baseProcessEnv = yield* mergeProviderInstanceEnvironment(environment);
+    // T5 Code: the graphify skill for every agent, set up once in the background.
+    ensureGraphifySetup();
     // Fork: a custom provider instance runs its own OpenCode server whose only provider is the API.
     const customBaseUrl = config.customProviderBaseUrl.trim();
     const customApiKey = settingsSecretLiteral(config.customProviderApiKey) || undefined;
@@ -323,7 +326,7 @@ export const OpenCodeDriver: ProviderDriver<
     // Traffic goes through the loopback relay, which counts it and keeps the rate-limit headers.
     const relayBaseUrl =
       customBaseUrl.length > 0
-        ? yield* Effect.promise(() => registerRelayRoute(instanceId, customBaseUrl))
+        ? yield* Effect.promise(() => registerRelayRoute(instanceId, customBaseUrl, customApiKey))
         : customBaseUrl;
     const processEnv: NodeJS.ProcessEnv =
       customBaseUrl.length > 0
@@ -630,7 +633,7 @@ export const OpenCodeDriver: ProviderDriver<
       if (customBaseUrl.length > 0) {
         const check = yield* runCustomCheck;
         customCheck = check;
-        return customProviderUsageLimits(check, relayStats(instanceId));
+        return customProviderUsageLimits(check, relayStats(instanceId), customBaseUrl);
       }
       if (!effectiveConfig.enabled) return yield* legacyUsageLimits;
       const runtime = yield* runtimeProbe.get;

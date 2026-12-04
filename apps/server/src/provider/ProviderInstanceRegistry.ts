@@ -75,6 +75,7 @@ const withoutPresentation = ({
   accentColor: _accentColor,
   logoUrl: _logoUrl,
   websiteUrl: _websiteUrl,
+  showBadge: _showBadge,
   ...runtime
 }: ProviderInstanceConfig) => runtime;
 

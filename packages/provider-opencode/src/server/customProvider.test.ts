@@ -72,9 +72,11 @@ describe("custom provider", () => {
         byKey: [{ label: "groq", requests: 50, requestCap: 100, tokens: 10, tokenCap: 1000 }],
       },
     });
-    expect(limits.windows.map((window) => [window.label, window.usedPercent])).toEqual([
-      ["Credits ($2.50 of $10.00)", 25],
-      ["groq: 50/100 requests · 10/1k tokens", 50],
+    expect(
+      limits.windows.map((window) => [window.label, window.amountText, window.usedPercent]),
+    ).toEqual([
+      ["Credit", "$2.50 of $10.00 used", 25],
+      ["Groq this month", "50 of 100 requests · 10 of 1k tokens", 50],
     ]);
     expect(limits.windows[0]?.resetsAt).toBe("2027-01-01T00:00:00.000Z");
   });
@@ -100,14 +102,51 @@ describe("custom provider", () => {
         "x-ratelimit-reset-requests": "2m30s",
       },
     };
-    const labels = customProviderUsageLimits(check, relay).windows.map((window) => [
+    const labels = customProviderUsageLimits(
+      check,
+      relay,
+      "https://api.groq.com/openai/v1",
+    ).windows.map((window) => [
       window.label,
+      window.amountText,
       window.usedPercent,
       window.resetsAt,
     ]);
     expect(labels).toEqual([
-      ["Requests per day: 100/1000", 10, "2026-12-04T12:01:30.000Z"],
-      ["Calls this month: 250/1000", 25, "2027-01-01T00:00:00.000Z"],
+      ["Requests per day", "100 of 1,000 used", 10, "2026-12-04T12:01:30.000Z"],
+      ["Requests this month", "250 of 1,000 used", 25, "2027-01-01T00:00:00.000Z"],
+    ]);
+    // Anthropic counts its request headers per minute.
+    const anthropic = customProviderUsageLimits(
+      { ...check, limitHeaders: {} },
+      {
+        ...relay,
+        headers: {
+          "anthropic-ratelimit-requests-limit": "50",
+          "anthropic-ratelimit-requests-remaining": "49",
+        },
+      },
+    ).windows.map((window) => [window.label, window.amountText]);
+    expect(anthropic).toEqual([["Requests per minute", "1 of 50 used"]]);
+  });
+
+  it("marks the effort picker only for reasoning models and hides guard models", () => {
+    const models = parseModels(
+      {
+        data: [
+          { id: "openai/gpt-oss-120b" },
+          { id: "allam-2-7b" },
+          { id: "meta-llama/llama-prompt-guard-2-22m" },
+          { id: "x/y", supported_parameters: ["tools", "reasoning"] },
+        ],
+      },
+      false,
+    );
+    expect(models.map((model) => [model.id, model.state, model.reasoning])).toEqual([
+      ["openai/gpt-oss-120b", "ready", true],
+      ["allam-2-7b", "ready", false],
+      ["meta-llama/llama-prompt-guard-2-22m", "notChat", false],
+      ["x/y", "ready", true],
     ]);
   });
 });

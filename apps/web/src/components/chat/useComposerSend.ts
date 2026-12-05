@@ -310,7 +310,9 @@ interface ComposerSendInput {
  */
 export function useComposerSend(input: ComposerSendInput) {
   // T5 Code: the graphify checkbox next to Send.
-  const graphifyEnabled = useClientSettings((settings) => settings.graphifyEnabled);
+  const graphifyEnabled = useClientSettings(
+    (settings) => settings.graphifyEnabled && settings.showGraphifyButton,
+  );
   const {
     environmentId,
     routeThreadKey,

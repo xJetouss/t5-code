@@ -102,8 +102,9 @@ export default defineConfig({
     cache: taskCacheConfig,
     tasks: {
       ...cachedTestTasks(process.env.T3_CACHED_TESTS),
-      // The two knip passes read the same files and write nothing, so they run side by side.
-      // The `knip:check` script runs this task, so `vp run knip:check` and `pnpm run knip:check` both use it.
+      // The two knip passes read the same files and write nothing, so they can run side by side.
+      // T5 Code: the `knip:check` script runs them one after the other instead; side by side
+      // their parser buffers ran out of memory on a 16 GB machine.
       "knip:check:all": {
         command: 'node -e ""',
         dependsOn: ["knip:check:files", "knip:check:exports"],

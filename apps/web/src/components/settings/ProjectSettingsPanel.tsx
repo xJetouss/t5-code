@@ -15,7 +15,8 @@ import {
   type ProjectGroupUpdate,
 } from "../../hooks/useProjectGroupUpdate";
 import { Navigate, useLocation, useNavigate } from "@tanstack/react-router";
-import { InfoIcon, Trash2Icon } from "lucide-react";
+import { InfoIcon, Trash2Icon, ScanSearchIcon } from "lucide-react";
+import { autoProjectIcon } from "../../projectIconOptions";
 import { lazy, Suspense, useRef, useState, type ReactNode } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -638,6 +639,33 @@ function ProjectDetail({
                   onClick={() => setFaviconPickerOpen(true)}
                 >
                   <T>Choose file</T>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  type="button"
+                  aria-label={gt("Pick a project icon automatically")}
+                  title={gt(
+                    "Picks an icon from the project's name and folder, else its own favicon",
+                  )}
+                  disabled={isSavingFavicon || !canEditGroup}
+                  onClick={() => {
+                    const auto = autoProjectIcon(
+                      group.displayName,
+                      group.memberProjects[0]?.workspaceRoot ?? "",
+                    );
+                    void setProjectIcon(
+                      auto === null
+                        ? defaultProjectIcon
+                        : {
+                            faviconPath: null,
+                            projectIcon: { kind: "lucide", name: auto.name, color: auto.color },
+                          },
+                    );
+                  }}
+                >
+                  <ScanSearchIcon aria-hidden />
+                  <T>Auto</T>
                 </Button>
               </div>
             }

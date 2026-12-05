@@ -193,8 +193,8 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
         </span>
       )}
       {/* T5 Code: a provider with its own logo and the colour badge turned off shows the logo alone. */}
-      {(isCustomEndpoint && !showCustomLogo) ||
-      (showCustomLogo && !accentColor) ? null : props.showBadge ? (
+      {/* Badges only for providers whose colour badge is turned on. */}
+      {(isCustomEndpoint && !showCustomLogo) || !accentColor ? null : props.showBadge ? (
         <span
           className={cn(
             "pointer-events-none absolute right-0 bottom-0 z-10 flex h-3.5 min-w-3.5 items-center justify-center rounded-full border px-0.5 text-4xs font-semibold leading-none shadow-sm",

@@ -1027,7 +1027,7 @@ export function ProviderInstanceCard({
           ? undefined
           : (readConfigString(instance.config, "registryIconUrl") ?? undefined))
       }
-      showBadge={Boolean(accentColor)}
+      showBadge={Boolean(accentColor) && instance.showBadge === true}
       className="size-5"
       iconClassName="size-4 text-foreground/80"
       badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
@@ -1419,15 +1419,15 @@ export function ProviderInstanceCard({
           description={gt("Show the coloured short name (like OR or GR) on this provider's icon.")}
           control={
             <Switch
-              checked={instance.showBadge !== false}
+              checked={instance.showBadge === true}
               disabled={readOnly}
               aria-label={gt("Colour badge")}
               onCheckedChange={(checked) => {
                 const { showBadge: _omit, ...rest } = instance;
                 onUpdate(
                   checked
-                    ? (rest as ProviderInstanceConfig)
-                    : ({ ...rest, showBadge: false } as ProviderInstanceConfig),
+                    ? ({ ...rest, showBadge: true } as ProviderInstanceConfig)
+                    : (rest as ProviderInstanceConfig),
                 );
               }}
             />

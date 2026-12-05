@@ -449,6 +449,10 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("random" as const)),
   ),
   thinkingWords: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // T5 Code: which extra buttons the composer shows.
+  showGraphifyButton: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  showVoiceButton: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  showProviderLimit: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -2187,6 +2191,9 @@ export const ClientSettingsPatch = Schema.Struct({
   graphifyEnabled: Schema.optionalKey(Schema.Boolean),
   thinkingAnimation: Schema.optionalKey(ThinkingAnimation),
   thinkingWords: Schema.optionalKey(Schema.Boolean),
+  showGraphifyButton: Schema.optionalKey(Schema.Boolean),
+  showVoiceButton: Schema.optionalKey(Schema.Boolean),
+  showProviderLimit: Schema.optionalKey(Schema.Boolean),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),
   htmlPreviewWidth: Schema.optionalKey(HtmlPreviewWidth),

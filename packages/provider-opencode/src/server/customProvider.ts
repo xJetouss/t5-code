@@ -32,6 +32,8 @@ export interface CustomModel {
   readonly name: string;
   readonly state: CustomModelState;
   readonly contextLength?: number | undefined;
+  /** Longest answer the API allows, when its listing says. */
+  readonly maxOutput?: number | undefined;
   /** Accepts a reasoning effort; only these models get the effort picker. */
   readonly reasoning?: boolean | undefined;
 }
@@ -224,7 +226,21 @@ export function parseModels(body: unknown, freeOnly: boolean): ReadonlyArray<Cus
     let state: CustomModelState = routerState(entry) ?? "ready";
     if (state === "ready" && modelCanChat(id, entry) === false) state = "notChat";
     if (state === "ready" && freeOnly && modelIsFree(id, entry) === false) state = "paid";
-    models.push({ id, name, state, contextLength, reasoning: modelReasons(id, entry) });
+    const topProvider = isObject(entry.top_provider) ? entry.top_provider : {};
+    const maxOutputValue = [
+      entry.max_output_tokens,
+      entry.max_completion_tokens,
+      topProvider.max_completion_tokens,
+    ].find((value) => typeof value === "number" && value > 0);
+    const maxOutput = typeof maxOutputValue === "number" ? maxOutputValue : undefined;
+    models.push({
+      id,
+      name,
+      state,
+      contextLength,
+      maxOutput,
+      reasoning: modelReasons(id, entry),
+    });
   }
   return models;
 }
@@ -330,9 +346,12 @@ export function usableModels(
   check: CustomProviderCheck,
   onlyUsable: boolean,
 ): ReadonlyArray<CustomModel> {
-  return onlyUsable
-    ? check.models.filter((model) => model.state === "ready")
-    : check.models.filter((model) => model.state !== "notChat");
+  const chat = check.models.filter((model) => model.state !== "notChat");
+  if (!onlyUsable) return chat;
+  const ready = chat.filter((model) => model.state === "ready");
+  // A router whose models all cool down at once (FreeLLMAPI right after it starts) still gets
+  // its models listed; they become usable again on their own.
+  return ready.length > 0 ? ready : chat.filter((model) => model.state !== "needsKey");
 }
 
 /** OpenCode config that registers the API as the only provider of this instance. */
@@ -355,7 +374,12 @@ export function customProviderConfigContent(input: {
   for (const model of input.models) {
     models[model.id] = {
       name: model.name,
-      ...(model.contextLength ? { limit: { context: model.contextLength, output: 8192 } } : {}),
+      // OpenCode asks for 32000 output tokens when no limit is set, which many APIs refuse
+      // (Cohere: at most 4096), so every model gets a limit the API accepts.
+      limit: {
+        context: model.contextLength ?? UNKNOWN_CONTEXT,
+        output: model.maxOutput ?? (model.contextLength ? 8192 : UNKNOWN_OUTPUT),
+      },
       // Without reasoning OpenCode offers no effort levels, so the picker only shows where it works.
       reasoning: model.reasoning === true,
     };
@@ -379,6 +403,10 @@ export function customProviderConfigContent(input: {
     ...(input.models[0] ? { model: `${CUSTOM_PROVIDER_ID}/${input.models[0].id}` } : {}),
   });
 }
+
+/** Limits for models whose listing names none: small enough for every API seen so far. */
+const UNKNOWN_CONTEXT = 32_768;
+const UNKNOWN_OUTPUT = 4096;
 
 const clampPercent = (value: number) => Math.max(0, Math.min(100, value));
 
@@ -506,6 +534,7 @@ function headerWindows(
   now: Date,
   relay: CustomRelayUsage | undefined,
   host: string,
+  ownListingCall: boolean,
 ): ServerProviderUsageWindow[] {
   const windows: ServerProviderUsageWindow[] = [];
   const number = (name: string) => {
@@ -529,7 +558,9 @@ function headerWindows(
     seen.add(label);
     // A window that has reset since the headers were seen is full again.
     const expired = resetsAt !== undefined && resetsAt.getTime() <= now.getTime();
-    const used = expired ? 0 : Math.max(0, limit - remaining);
+    // Headers from T5's own model listing count that listing call; it is not the user's request.
+    const own = ownListingCall && input.what === "Requests" ? 1 : 0;
+    const used = expired ? 0 : Math.max(0, limit - remaining - own);
     windows.push({
       id: `custom-rl-${label.toLowerCase().replace(/\s+/g, "-")}`,
       kind: PERIOD_KIND[period],
@@ -738,7 +769,8 @@ export function customProviderUsageLimits(
   } catch {
     host = "";
   }
-  windows.push(...headerWindows(headers, seenAt, now, relay, host));
+  const ownListingCall = relay?.headers === undefined || Object.keys(relay.headers).length === 0;
+  windows.push(...headerWindows(headers, seenAt, now, relay, host, ownListingCall));
   // Every custom provider shows at least what went through it today.
   if (relay !== undefined && !windows.some((window) => window.kind === "session")) {
     windows.push({

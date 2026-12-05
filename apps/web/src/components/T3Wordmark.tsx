@@ -1,11 +1,11 @@
 import type { SVGProps } from "react";
 
-// T5 Code wordmark.
+// T5 Code wordmark, upright.
 export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
   return (
-    <svg {...props} viewBox="0 0 122.24 56" xmlns="http://www.w3.org/2000/svg">
+    <svg {...props} viewBox="0 0 114 56" xmlns="http://www.w3.org/2000/svg">
       <path
-        d="M 5.46 0.00 H 65.56 L 61.33 11.88 H 38.65 L 24.45 56.00 H 9.83 L 24.18 11.88 H 0.00 Z M 72.66 0.00 H 122.24 L 116.92 11.88 H 82.36 L 79.77 19.80 H 106.26 C 113.78 19.80 118.56 25.81 118.15 34.01 C 117.60 46.30 108.31 56.00 96.02 56.00 H 54.91 L 59.55 41.39 H 97.80 C 101.48 41.39 103.53 38.79 103.40 35.92 C 103.26 33.19 101.62 31.28 98.89 31.28 H 62.01 Z"
+        d="M 0 0 H 56 V 12 H 35 V 56 H 21 V 12 H 0 Z M 64 0 H 114 V 12 H 78 V 20 H 98 C 108 20 114 27 114 38 C 114 49 107 56 97 56 H 62 V 44 H 96 C 99 44 100 42 100 38 C 100 34 99 32 96 32 H 64 Z"
         fill="currentColor"
       />
     </svg>

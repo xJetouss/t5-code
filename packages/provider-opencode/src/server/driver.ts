@@ -323,6 +323,18 @@ export const OpenCodeDriver: ProviderDriver<
     const runCustomCheck = Effect.promise(() => checkCustomProvider(customInput));
     let customCheck: CustomProviderCheck | undefined =
       customBaseUrl.length > 0 && enabled ? yield* runCustomCheck : undefined;
+    // A local router that was just started may answer before it lists its models; the server
+    // config is written once, so wait briefly for a list instead of starting with none.
+    for (
+      let attempt = 0;
+      attempt < 6 &&
+      customCheck !== undefined &&
+      usableModels(customCheck, config.onlyUsableModels).length === 0;
+      attempt++
+    ) {
+      yield* Effect.sleep("3 seconds");
+      customCheck = yield* runCustomCheck;
+    }
     // Traffic goes through the loopback relay, which counts it and keeps the rate-limit headers.
     const relayBaseUrl =
       customBaseUrl.length > 0
@@ -633,6 +645,19 @@ export const OpenCodeDriver: ProviderDriver<
       if (customBaseUrl.length > 0) {
         const check = yield* runCustomCheck;
         customCheck = check;
+        // The server spawned next lists the models that showed up after the first check.
+        if (
+          processEnv.OPENCODE_CONFIG_CONTENT !== undefined &&
+          usableModels(check, config.onlyUsableModels).length > 0 &&
+          !processEnv.OPENCODE_CONFIG_CONTENT.includes('"models":{"')
+        ) {
+          processEnv.OPENCODE_CONFIG_CONTENT = customProviderConfigContent({
+            name: displayName ?? "Custom provider",
+            baseUrl: relayBaseUrl,
+            models: usableModels(check, config.onlyUsableModels),
+            inherited: baseProcessEnv.OPENCODE_CONFIG_CONTENT,
+          });
+        }
         return customProviderUsageLimits(check, relayStats(instanceId), customBaseUrl);
       }
       if (!effectiveConfig.enabled) return yield* legacyUsageLimits;

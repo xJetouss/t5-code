@@ -1,6 +1,7 @@
 // T5 Code: Settings → General rows for the thinking animation and the changing words.
 import { THINKING_ANIMATIONS, type ThinkingAnimation } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
+import type { ReactNode } from "react";
 
 import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { ThinkingMarkIcon } from "../chat/ThinkingIndicator";
@@ -83,6 +84,54 @@ export function ThinkingAnimationSettingsRows() {
           />
         }
       />
+      <ComposerToggleRow
+        id="voice-button"
+        settingKey="showVoiceButton"
+        description={
+          <T>Show the microphone button next to Send. The voice shortcut works either way.</T>
+        }
+      />
+      <ComposerToggleRow
+        id="graphify-button"
+        settingKey="showGraphifyButton"
+        description={
+          <T>Show the Graphify checkbox next to Send. Off also stops the graphify hint.</T>
+        }
+      />
+      <ComposerToggleRow
+        id="provider-limit"
+        settingKey="showProviderLimit"
+        description={
+          <T>Show the selected provider's fullest limit on the right of the composer.</T>
+        }
+      />
     </>
+  );
+}
+
+function ComposerToggleRow({
+  id,
+  settingKey,
+  description,
+}: {
+  readonly id: "voice-button" | "graphify-button" | "provider-limit";
+  readonly settingKey: "showVoiceButton" | "showGraphifyButton" | "showProviderLimit";
+  readonly description: ReactNode;
+}) {
+  const setting = useSearchableSetting();
+  const row = setting(id);
+  const checked = useClientSettings((settings) => settings[settingKey]);
+  return (
+    <SettingsRow
+      {...row}
+      description={description}
+      control={
+        <Switch
+          checked={checked}
+          onCheckedChange={(next) => void updateClientSettings({ [settingKey]: next })}
+          aria-label={row.title}
+        />
+      }
+    />
   );
 }

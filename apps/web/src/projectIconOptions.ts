@@ -91,3 +91,49 @@ export function firstEmoji(value: string): string | null {
   }
   return segment;
 }
+
+/** T5 Code: words in a project's name or folder that suggest an icon. First match wins. */
+const AUTO_ICON_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(agent|ai|llm|bot|gpt|claude|model|ml)\b/, "bot"],
+  [/\b(android|ios|mobile|phone|expo|flutter)\b/, "smartphone"],
+  [/\b(api|server|backend|service|worker|daemon)\b/, "server"],
+  [/\b(db|data|sql|postgres|sqlite|etl|warehouse)\b/, "database"],
+  [/\b(game|gaming|engine|bevy|godot|unity)\b/, "gamepad-2"],
+  [/\b(cli|tool|tools|script|scripts|shell)\b/, "terminal"],
+  [/\b(docs?|blog|book|wiki|notes)\b/, "book-open"],
+  [/\b(web|site|website|frontend|landing|www|app)\b/, "globe-2"],
+  [/\b(desktop|electron|tauri|gui)\b/, "monitor"],
+  [/\b(infra|deploy|cloud|k8s|docker|ops)\b/, "cloud-cog"],
+  [/\b(lib|sdk|package|crate|plugin)\b/, "package"],
+  [/\b(test|tests|lab|research|experiment)\b/, "flask-conical"],
+  [/\b(auth|security|secure|vault)\b/, "shield-check"],
+  [/\b(music|audio|sound)\b/, "music"],
+  [/\b(shop|store|commerce)\b/, "shopping-bag"],
+];
+
+const AUTO_ICON_COLORS = [
+  "sky",
+  "violet",
+  "emerald",
+  "amber",
+  "rose",
+  "cyan",
+  "indigo",
+  "teal",
+] as const;
+
+/** An icon and colour picked from the project's name and folder, or null when nothing fits. */
+export function autoProjectIcon(
+  name: string,
+  folder: string,
+): { readonly name: string; readonly color: (typeof AUTO_ICON_COLORS)[number] } | null {
+  const words = `${name} ${folder.replaceAll("\\", "/").split("/").at(-1) ?? ""}`
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ");
+  const icon = AUTO_ICON_RULES.find(([pattern]) => pattern.test(words))?.[1];
+  if (icon === undefined) return null;
+  let hash = 0;
+  for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+  return { name: icon, color: AUTO_ICON_COLORS[Math.abs(hash) % AUTO_ICON_COLORS.length]! };
+}

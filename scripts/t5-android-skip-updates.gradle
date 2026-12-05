@@ -1,0 +1,5 @@
+// T5 Code: scripts/t5-android.sh writes expo-updates' app.manifest before Gradle runs, because
+// the same Node step crashed inside Gradle. This turns the task off so Gradle keeps that file.
+allprojects { project ->
+  project.tasks.matching { it.name == "createReleaseUpdatesResources" }.configureEach { it.enabled = false }
+}

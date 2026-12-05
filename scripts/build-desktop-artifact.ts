@@ -3014,6 +3014,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.nsis = {
       differentialPackage: true,
       include: "apps/desktop/resources/installer.nsh",
+      // T5 Code: listed as plain "T5 Code" under Settings → Apps → Installed apps.
+      uninstallDisplayName: "T5 Code",
     };
     const winConfig: Record<string, unknown> = {
       target: [target],
@@ -3975,10 +3977,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     private: true,
     packageManager: rootPackageJson.packageManager,
     description:
-      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+      "T5 Code, an unofficial fork of T3 Code: a desktop app for coding agents. Work with your existing agent subscriptions and any OpenAI-compatible API, review code changes, and run commands in your projects.",
     license: "MIT",
-    homepage: "https://t3.codes",
-    author: "T3 Tools",
+    // T5 Code: Windows → Settings → Apps lists the installer under this publisher and links.
+    homepage: "https://github.com/xJetouss/t5-code",
+    author: "T5 Code (unofficial T3 Code fork)",
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,

@@ -794,6 +794,24 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("thinking words pondering brewing verbs status text")],
   },
   {
+    id: "voice-button",
+    title: msg("Voice input button"),
+    to: "/settings/general",
+    searchTerms: [msg("voice microphone dictation speech button composer")],
+  },
+  {
+    id: "graphify-button",
+    title: msg("Graphify button"),
+    to: "/settings/general",
+    searchTerms: [msg("graphify knowledge graph tokens button composer")],
+  },
+  {
+    id: "provider-limit",
+    title: msg("Provider limit in the composer"),
+    to: "/settings/general",
+    searchTerms: [msg("usage limit rate quota percent composer bar")],
+  },
+  {
     id: "upstream-t3-update-alert",
     title: msg("T3 Code update alert"),
     to: "/settings/general",

@@ -48,15 +48,17 @@ const THINKING_WORDS = [
 
 const WORD_INTERVAL_MS = 2600;
 
-function randomMark(): ThinkingMark {
-  return MARKS[Math.floor(Math.random() * MARKS.length)] ?? "spark";
+/** One animation per chat: a random pick is fixed by the chat's key, so every row agrees. */
+function markForKey(key: string): ThinkingMark {
+  let hash = 0;
+  for (const char of key) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+  return MARKS[Math.abs(hash) % MARKS.length] ?? "spark";
 }
 
-/** The animation this run shows: the chosen one, or one picked at random when the row mounts. */
-export function useThinkingMark(): ThinkingMark {
+/** The animation this chat shows: the chosen one, or one picked for the chat at random. */
+export function useThinkingMark(chatKey: string): ThinkingMark {
   const chosen = useClientSettings((settings) => settings.thinkingAnimation);
-  const [random] = useState(randomMark);
-  return chosen === "random" ? random : chosen;
+  return chosen === "random" ? markForKey(chatKey) : chosen;
 }
 
 export function ThinkingMarkIcon({
@@ -69,7 +71,7 @@ export function ThinkingMarkIcon({
   return (
     <span
       aria-hidden="true"
-      className={cn("t5-think relative inline-flex size-4 shrink-0 text-primary", className)}
+      className={cn("t5-think relative inline-flex size-4 shrink-0 text-foreground", className)}
       data-mark={kind}
     >
       {renderMark(kind)}

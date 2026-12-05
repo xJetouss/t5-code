@@ -1,5 +1,6 @@
 import { copySnapshot } from "./copySnapshot";
 import { routeForPrompt } from "../../taskRouting";
+import { ComposerProviderLimit } from "./ComposerProviderLimit";
 import { GraphifyToggle } from "./GraphifyToggle";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -282,6 +283,7 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Kbd } from "../ui/kbd";
 import { useSoftwareKeyboardOpen } from "../../hooks/useSoftwareKeyboardOpen";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { useClientSettings } from "../../hooks/useSettings";
 import { usePanelAnimationSettings } from "../../panelAnimations";
 import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
@@ -998,6 +1000,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const noProviderAvailable =
     selectedProviderEntry === undefined && multipleModelSelections === null;
+  // T5 Code: the voice button is off unless turned on; the shortcut still records.
+  const showVoiceButton = useClientSettings((settings) => settings.showVoiceButton);
+  const showGraphifyButton = useClientSettings((settings) => settings.showGraphifyButton);
   const providerCatalogPending = noProviderAvailable && !providerCatalogKnown;
   const showProviderUnavailable = noProviderAvailable && !providerCatalogPending;
   const providerSetupInstanceId = noProviderAvailable
@@ -4109,7 +4114,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {composerControls}
                   </div>
-                  {dictationTakesFooter ? null : <GraphifyToggle />}
+                  {dictationTakesFooter ? null : (
+                    <ComposerProviderLimit
+                      usageLimits={selectedProviderEntry?.snapshot.usageLimits}
+                    />
+                  )}
+                  {dictationTakesFooter || !showGraphifyButton ? null : <GraphifyToggle />}
                   <ComposerFooterPrimaryActions
                     // Stop state belongs to one thread; the composer stays mounted across threads.
                     key={`${environmentId}:${activeThreadId ?? "new"}`}
@@ -4170,12 +4180,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           onCancel={() => speechInput.cancel()}
                           onSkipPostProcessing={() => speechInput.skipPostProcessing()}
                         />
-                        <ComposerSpeechButton
-                          state={speechInput.state}
-                          shortcutLabel={dictationShortcutLabel}
-                          disabled={dictationDisabled}
-                          onStart={() => void speechInput.start()}
-                        />
+                        {showVoiceButton ? (
+                          <ComposerSpeechButton
+                            state={speechInput.state}
+                            shortcutLabel={dictationShortcutLabel}
+                            disabled={dictationDisabled}
+                            onStart={() => void speechInput.start()}
+                          />
+                        ) : null}
                       </>
                     ) : null}
                     <VoiceInputSetup

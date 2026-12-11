@@ -19,6 +19,14 @@
       "types": "./src/testing.ts",
       "import": "./src/testing.ts"
     },
+    "./server/usageRelay": {
+      "types": "./src/server/usageRelay.ts",
+      "import": "./src/server/usageRelay.ts"
+    },
+    "./server/localServices": {
+      "types": "./src/server/localServices.ts",
+      "import": "./src/server/localServices.ts"
+    },
     "./server/OpenCodeRuntime": {
       "types": "./src/server/OpenCodeRuntime.ts",
       "import": "./src/server/OpenCodeRuntime.ts"

@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/t5-android",
+  "crates/t5-auth",
+  "crates/t5-client",
+  "crates/t5-config",
+  "crates/t5-core",
+  "crates/t5-providers",
+  "crates/t5-rpc",
+  "crates/t5-schema",
+  "crates/t5-server",
+  "crates/t5-settings",
+  "crates/t5-setup",
+  "crates/t5-shell",
+  "crates/t5-store",
+  "crates/t5-theme",
+  "crates/t5-ui",
+]
+# Built on its own by the desktop build (`--manifest-path`, its own Cargo.lock).
+exclude = ["resource-monitor"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/xJetouss/t5-code"
+
+# Small, fast release binaries: one codegen unit, thin LTO, no debug info, panics abort.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = true
+panic = "abort"

@@ -22,7 +22,7 @@ describe("custom provider", () => {
     ],
   };
 
-  it("keeps only usable chat models, and only free ones on free accounts", () => {
+  it("keeps only usable models (image models too, for image generation), and only free ones on free accounts", () => {
     const ids = (freeOnly: boolean) =>
       usableModels(
         {
@@ -34,8 +34,8 @@ describe("custom provider", () => {
         },
         true,
       ).map((model) => model.id);
-    expect(ids(true)).toEqual(["meta/llama:free", "z"]);
-    expect(ids(false)).toEqual(["meta/llama:free", "openai/gpt-5", "z"]);
+    expect(ids(true)).toEqual(["meta/llama:free", "img", "z"]);
+    expect(ids(false)).toEqual(["meta/llama:free", "openai/gpt-5", "img", "z"]);
   });
 
   it("reads OpenRouter credits", () => {
@@ -127,7 +127,8 @@ describe("custom provider", () => {
         },
       },
     ).windows.map((window) => [window.label, window.amountText]);
-    expect(anthropic).toEqual([["Requests per minute", "1 of 50 used"]]);
+    // Seen a minute ago with no reset header: the minute is over, so the bar is empty again.
+    expect(anthropic).toEqual([["Requests per minute", "0 of 50 used"]]);
   });
 
   it("marks the effort picker only for reasoning models and hides guard models", () => {

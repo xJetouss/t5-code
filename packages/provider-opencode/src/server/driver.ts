@@ -38,17 +38,22 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
+import { withUsageAccess } from "@t3tools/provider-core/server/usageLimits";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
 import {
   CUSTOM_PROVIDER_ID,
   CUSTOM_PROVIDER_KEY_ENV,
+  cachedCustomProviderCheck,
   checkCustomProvider,
   customProviderConfigContent,
   customProviderUsageLimits,
+  customImageModelSlugs,
   usableModels,
   type CustomProviderCheck,
 } from "./customProvider.ts";
-import { registerRelayRoute, relayStats } from "./usageRelay.ts";
+import { isGoogleAiStudio } from "./googleAiStudio.ts";
+import { registerRelayRoute, relayGoogleUsage, relayStats } from "./usageRelay.ts";
+import { startLocalServiceInBackground } from "./localServices.ts";
 import { ensureGraphifySetup } from "./graphifySetup.ts";
 import { loadOpenCode2Catalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
 import {
@@ -107,7 +112,7 @@ const DRIVER_KIND = ProviderDriverKind.make("opencode");
 
 // A loopback server runs on this environment, but can outlive its CLI installation.
 // Its reported version may therefore differ from the installed executable after an update.
-export function isLocalOpenCodeServerUrl(serverUrl: string): boolean {
+function isLocalOpenCodeServerUrl(serverUrl: string): boolean {
   const url = URL.parse(serverUrl.trim());
   if (url?.protocol !== "http:" && url?.protocol !== "https:") return false;
   return (
@@ -279,6 +284,16 @@ function onlyUsableCustomModels(
   return filtered.length > 0 ? filtered : models;
 }
 
+/** Image models make pictures for the generate_image tool; they are not chat models. */
+function withoutImageModels(
+  models: ReadonlyArray<ServerProviderModel>,
+  check: CustomProviderCheck | undefined,
+): ReadonlyArray<ServerProviderModel> {
+  if (check === undefined) return models;
+  const images = customImageModelSlugs(check);
+  return images.size === 0 ? models : models.filter((model) => !images.has(model.slug));
+}
+
 export const OpenCodeDriver: ProviderDriver<
   OpenCodeSettings,
   OpenCodeDriverEnv,
@@ -298,6 +313,7 @@ export const OpenCodeDriver: ProviderDriver<
     accentColor,
     environment,
     enabled,
+    usageAccess = Effect.succeed(false),
     config,
   }) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -321,20 +337,20 @@ export const OpenCodeDriver: ProviderDriver<
       onlyUsableModels: config.onlyUsableModels,
     };
     const runCustomCheck = Effect.promise(() => checkCustomProvider(customInput));
+    // T5 Code: startup never waits on the network or starts a local server. The models listed
+    // last time come first; the background usage check fetches fresh ones and updates the config.
     let customCheck: CustomProviderCheck | undefined =
-      customBaseUrl.length > 0 && enabled ? yield* runCustomCheck : undefined;
-    // A local router that was just started may answer before it lists its models; the server
-    // config is written once, so wait briefly for a list instead of starting with none.
-    for (
-      let attempt = 0;
-      attempt < 6 &&
-      customCheck !== undefined &&
-      usableModels(customCheck, config.onlyUsableModels).length === 0;
-      attempt++
-    ) {
-      yield* Effect.sleep("3 seconds");
-      customCheck = yield* runCustomCheck;
-    }
+      customBaseUrl.length > 0 && enabled
+        ? (cachedCustomProviderCheck(customBaseUrl) ?? (yield* runCustomCheck))
+        : undefined;
+    // T5 Code: a local server behind this provider (Bionic / LM Studio, FreeLLMAPI) starts with
+    // T5, in parallel and without a window; nothing waits for it.
+    if (customBaseUrl.length > 0 && enabled) startLocalServiceInBackground(customBaseUrl);
+    let configModelsKey = customCheck
+      ? usableModels(customCheck, config.onlyUsableModels)
+          .map((model) => model.id)
+          .join(",")
+      : "";
     // Traffic goes through the loopback relay, which counts it and keeps the rate-limit headers.
     const relayBaseUrl =
       customBaseUrl.length > 0
@@ -349,6 +365,7 @@ export const OpenCodeDriver: ProviderDriver<
               baseUrl: relayBaseUrl,
               models: customCheck ? usableModels(customCheck, config.onlyUsableModels) : [],
               inherited: baseProcessEnv.OPENCODE_CONFIG_CONTENT,
+              google: isGoogleAiStudio(customBaseUrl),
             }),
             ...(customApiKey ? { [CUSTOM_PROVIDER_KEY_ENV]: customApiKey } : {}),
           }
@@ -512,23 +529,24 @@ export const OpenCodeDriver: ProviderDriver<
       // Resubscribing to the same server keeps the scans it already announced.
       if (scans.url !== connection.url) scans = { url: connection.url, scanned: new Set() };
       const { scanned } = scans;
-      const noteSkillUpdate = (event: {
+      const noteSkillUpdate = Effect.fn("OpenCodeDriver.noteSkillUpdate")(function* (event: {
         readonly type: string;
         readonly location?: { readonly directory?: string } | undefined;
-      }) => {
+      }) {
         const directory = event.location?.directory;
         // The skill.updated that ends a scan is covered by the read that waits for that scan.
-        if (
-          event.type !== "skill.updated" ||
-          directory === undefined ||
-          !(scanned.has(directory) || listed.has(directory))
-        ) {
-          return Effect.void;
+        if (event.type !== "skill.updated" || directory === undefined) {
+          return;
         }
-        skillUpdates.set(directory, (skillUpdates.get(directory) ?? 0) + 1);
-        const cwd = listed.get(directory);
-        return cwd === undefined ? Effect.void : Queue.offer(skillRescans, cwd);
-      };
+        const key = pathService.resolve(directory);
+        if (!(scanned.has(directory) || scanned.has(key) || listed.has(key))) {
+          return;
+        }
+        skillUpdates.set(key, (skillUpdates.get(key) ?? 0) + 1);
+        const cwd = listed.get(key);
+        if (cwd === undefined) return;
+        yield* Queue.offer(skillRescans, cwd);
+      });
       // Subscribe before the caller reads: OpenCode sends no events from before a subscription.
       const scope = yield* Scope.fork(driverScope);
       const release = stopFollowing.pipe(Effect.andThen(Scope.close(scope, Exit.void)));
@@ -630,11 +648,15 @@ export const OpenCodeDriver: ProviderDriver<
       ),
     );
 
-    const legacyUsageLimits = readOpenCodeGoUsageLimits({
-      enabled: effectiveConfig.enabled,
-      serverUrl: effectiveConfig.serverUrl,
-      environment: processEnv,
-    }).pipe(
+    // Reads OpenCode's auth.json and credential table for the Go key.
+    const legacyUsageLimits = withUsageAccess(
+      usageAccess,
+      readOpenCodeGoUsageLimits({
+        enabled: effectiveConfig.enabled,
+        serverUrl: effectiveConfig.serverUrl,
+        environment: processEnv,
+      }),
+    ).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, pathService),
       Effect.provideService(HttpClient.HttpClient, httpClient),
@@ -645,20 +667,30 @@ export const OpenCodeDriver: ProviderDriver<
       if (customBaseUrl.length > 0) {
         const check = yield* runCustomCheck;
         customCheck = check;
-        // The server spawned next lists the models that showed up after the first check.
+        // The server spawned next lists the models as they are now (the saved list may be old).
+        const fresh = usableModels(check, config.onlyUsableModels);
+        const freshKey = fresh.map((model) => model.id).join(",");
         if (
           processEnv.OPENCODE_CONFIG_CONTENT !== undefined &&
-          usableModels(check, config.onlyUsableModels).length > 0 &&
-          !processEnv.OPENCODE_CONFIG_CONTENT.includes('"models":{"')
+          check.sleeping !== true &&
+          fresh.length > 0 &&
+          freshKey !== configModelsKey
         ) {
+          configModelsKey = freshKey;
           processEnv.OPENCODE_CONFIG_CONTENT = customProviderConfigContent({
             name: displayName ?? "Custom provider",
             baseUrl: relayBaseUrl,
-            models: usableModels(check, config.onlyUsableModels),
+            models: fresh,
             inherited: baseProcessEnv.OPENCODE_CONFIG_CONTENT,
+            google: isGoogleAiStudio(customBaseUrl),
           });
         }
-        return customProviderUsageLimits(check, relayStats(instanceId), customBaseUrl);
+        return customProviderUsageLimits(
+          check,
+          relayStats(instanceId),
+          customBaseUrl,
+          isGoogleAiStudio(customBaseUrl) ? relayGoogleUsage(instanceId) : undefined,
+        );
       }
       if (!effectiveConfig.enabled) return yield* legacyUsageLimits;
       const runtime = yield* runtimeProbe.get;
@@ -673,7 +705,8 @@ export const OpenCodeDriver: ProviderDriver<
       const legacy = yield* legacyUsageLimits;
       return limits !== undefined && legacy.unavailable?.reason === "unsupported" ? limits : legacy;
     }).pipe(
-      Effect.timeout("10 seconds"),
+      // Each inner stage (version probe, server startup/verify, usage HTTP reads) bounds itself,
+      // so cold starts and T3CODE_OPENCODE_PROBE_TIMEOUT_MS overrides are not cut off at 10s.
       Effect.catch(() =>
         Effect.map(DateTime.now, (now) => ({
           checkedAt: DateTime.formatIso(now),
@@ -717,12 +750,15 @@ export const OpenCodeDriver: ProviderDriver<
     ).pipe(
       Effect.map(({ provider, usageLimits, installedVersion }) => ({
         ...provider,
-        ...(customBaseUrl.length > 0 &&
-        config.onlyUsableModels &&
-        customCheck !== undefined &&
-        !customCheck.error
-          ? { models: onlyUsableCustomModels(provider.models, customCheck) }
-          : {}),
+        models: withoutImageModels(
+          customBaseUrl.length > 0 &&
+            config.onlyUsableModels &&
+            customCheck !== undefined &&
+            !customCheck.error
+            ? onlyUsableCustomModels(provider.models, customCheck)
+            : provider.models,
+          customCheck,
+        ),
         usageLimits,
         ...(installedVersion === undefined ? {} : { installedVersion }),
       })),
@@ -849,9 +885,17 @@ export const OpenCodeDriver: ProviderDriver<
         makePendingOpenCodeProvider(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
       checkUsageLimits,
-      enrichSnapshot: ({ settings, snapshot, publishSnapshot }) => {
+      recoverUsageOnInterval: true,
+      awaitEnrichmentOnRefresh: true,
+      enrichSnapshot: Effect.fn("enrichSnapshot")(function ({
+        settings,
+        snapshot,
+        publishSnapshot,
+        signalEnriched,
+      }) {
         let enriched = snapshot;
         let catalog: ReadonlyArray<OpenCode2Model> | undefined;
+        let advisoryReady = false;
         // Each publication replaces the whole snapshot, so both sources publish their combination.
         const publishing = Semaphore.makeUnsafe(1);
         const publish = publishing.withPermit(
@@ -875,17 +919,29 @@ export const OpenCodeDriver: ProviderDriver<
               Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
               Effect.flatMap((enrichedSnapshot) => {
                 enriched = enrichedSnapshot;
+                advisoryReady = true;
                 return publish;
               }),
+              Effect.onExit((exit) =>
+                Exit.hasInterrupts(exit)
+                  ? Effect.void
+                  : Effect.suspend(() => {
+                      const shouldPublishCatalog = !advisoryReady && catalog !== undefined;
+                      advisoryReady = true;
+                      return shouldPublishCatalog
+                        ? publish.pipe(Effect.andThen(signalEnriched))
+                        : signalEnriched;
+                    }),
+              ),
             ),
             Stream.runForEach(catalogWatch.changes, (listed) => {
               catalog = listed;
-              return publish;
+              return advisoryReady ? publish : Effect.void;
             }),
           ],
           { concurrency: "unbounded", discard: true },
         );
-      },
+      }),
     }).pipe(
       Effect.mapError(
         (cause) =>
@@ -1011,6 +1067,11 @@ export const OpenCodeDriver: ProviderDriver<
             ),
       workspaceRescans: Stream.merge(catalogWatch.rescans, Stream.fromQueue(skillRescans)),
       invalidateCaches: openCode2Server.forget,
+      // On Windows a running server locks the executable the installer must replace.
+      beforeUpdate: Effect.all([serverOwner.closeIdle, openCode2Server.closeIdle], {
+        concurrency: "unbounded",
+        discard: true,
+      }),
       afterUpdate,
       orchestrationAdapter,
       textGeneration,

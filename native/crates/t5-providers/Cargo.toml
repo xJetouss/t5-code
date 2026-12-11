@@ -1,0 +1,14 @@
+[package]
+name = "t5-providers"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "T5's provider registry in Rust: which provider instances exist, their saved status snapshots, and the order clients see them in, as the Node server decides them."
+
+[dependencies]
+t5-schema = { path = "../t5-schema" }
+t5-settings = { path = "../t5-settings" }
+regex = "1"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

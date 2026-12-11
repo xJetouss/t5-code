@@ -4,9 +4,8 @@
 import { useGT } from "gt-react";
 import { NetworkIcon } from "lucide-react";
 
-import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
-import { cn } from "../../lib/utils";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { setThreadComposerToggle, useThreadComposerToggle } from "../../threadComposerToggles";
+import { ComposerIconToggle } from "./ComposerIconToggle";
 
 /** The instruction added in front of a message when graphify is on. */
 const GRAPHIFY_PROMPT_PREFIX =
@@ -19,51 +18,16 @@ export function withGraphifyPrefix(text: string, enabled: boolean): string {
   return `${GRAPHIFY_PROMPT_PREFIX}\n\n${text}`;
 }
 
-export function GraphifyToggle() {
+export function GraphifyToggle({ threadKey }: { readonly threadKey: string }) {
   const gt = useGT();
-  const enabled = useClientSettings((settings) => settings.graphifyEnabled);
-  const label = enabled ? gt("Graphify on: fewer tokens") : gt("Graphify off");
+  const enabled = useThreadComposerToggle(threadKey, "graphify");
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={enabled}
-            aria-label={gt("Use graphify")}
-            onClick={() => void updateClientSettings({ graphifyEnabled: !enabled })}
-            className={cn(
-              "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium transition-colors",
-              enabled
-                ? "bg-primary/12 text-primary ring-1 ring-inset ring-primary/30"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          />
-        }
-      >
-        <span
-          aria-hidden
-          className={cn(
-            "grid size-3.5 place-items-center rounded-sm border",
-            enabled ? "border-primary bg-primary text-primary-foreground" : "border-border",
-          )}
-        >
-          {enabled ? (
-            <svg
-              viewBox="0 0 12 12"
-              className="size-2.5"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-            >
-              <path d="M2.5 6.2 5 8.5l4.5-5" />
-            </svg>
-          ) : null}
-        </span>
-        <NetworkIcon className="size-3.5" aria-hidden />
-      </TooltipTrigger>
-      <TooltipPopup>{label}</TooltipPopup>
-    </Tooltip>
+    <ComposerIconToggle
+      checked={enabled}
+      label={gt`Use graphify`}
+      tooltip={enabled ? gt`Graphify on: fewer tokens` : gt`Graphify off`}
+      icon={NetworkIcon}
+      onToggle={() => setThreadComposerToggle(threadKey, "graphify", !enabled)}
+    />
   );
 }

@@ -167,6 +167,44 @@ function renderMark(kind: ThinkingMark): ReactNode {
       );
     case "breathe":
       return <span className="t5-think-breathe" />;
+    case "brain":
+      // A brain outline whose two halves light up in turn, with sparks travelling between them.
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className="t5-think-brain size-4"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path
+            className="t5-brain-left"
+            d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"
+          />
+          <path
+            className="t5-brain-right"
+            d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"
+          />
+          <circle
+            className="t5-brain-spark"
+            cx="12"
+            cy="9"
+            r="1.2"
+            fill="currentColor"
+            stroke="none"
+          />
+          <circle
+            className="t5-brain-spark t5-brain-spark-2"
+            cx="12"
+            cy="14"
+            r="1.2"
+            fill="currentColor"
+            stroke="none"
+          />
+        </svg>
+      );
     case "typing":
       return (
         <span className="t5-think-typing">

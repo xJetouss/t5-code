@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
+import { resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
 import {
   type LimitPace,
   paceOf,
@@ -142,20 +143,11 @@ function WindowBar({
   const summary =
     timeLeft === null
       ? resetsIn
-        ? gt("{label}: {remaining}% left, {resetsIn}", { label, remaining, resetsIn })
-        : gt("{label}: {remaining}% left", { label, remaining })
+        ? gt`${{ label }}: ${{ remaining }}% left, ${{ resetsIn }}`
+        : gt`${{ label }}: ${{ remaining }}% left`
       : resetsIn
-        ? gt("{label}: {remaining}% left, {timeLeft}% of the window left, {resetsIn}", {
-            label,
-            remaining,
-            timeLeft,
-            resetsIn,
-          })
-        : gt("{label}: {remaining}% left, {timeLeft}% of the window left", {
-            label,
-            remaining,
-            timeLeft,
-          });
+        ? gt`${{ label }}: ${{ remaining }}% left, ${{ timeLeft }}% of the window left, ${{ resetsIn }}`
+        : gt`${{ label }}: ${{ remaining }}% left, ${{ timeLeft }}% of the window left`;
 
   return (
     <SharedTooltipTrigger
@@ -173,8 +165,8 @@ function WindowBar({
           <div className="flex flex-col gap-0.5">
             <span className="text-foreground">
               {timeLeft !== null
-                ? gt("{remaining}% left · {timeLeft}% of the window left", { remaining, timeLeft })
-                : gt("{remaining}% left", { remaining })}
+                ? gt`${{ remaining }}% left · ${{ timeLeft }}% of the window left`
+                : gt`${{ remaining }}% left`}
             </span>
             {timeLeft !== null ? (
               <span className="text-muted-foreground">
@@ -184,8 +176,8 @@ function WindowBar({
             {resetsAt ? (
               <span className="text-muted-foreground">
                 {resetsIn
-                  ? gt("Resets {resetsAt} · {resetsIn}", { resetsAt, resetsIn })
-                  : gt("Resets {resetsAt}", { resetsAt })}
+                  ? gt`Resets ${{ resetsAt }} · ${{ resetsIn }}`
+                  : gt`Resets ${{ resetsAt }}`}
               </span>
             ) : null}
           </div>
@@ -237,27 +229,29 @@ export function LimitWindows({
           : "grid grid-cols-[11rem_minmax(0,1fr)_7rem] gap-x-4 gap-y-1"
       }
     >
-      {windows.map((window) => {
-        const pace = paceOf(window, now);
-        const resetsIn = formatResetsIn(window, now, m);
-        return (
-          <Fragment key={window.id}>
-            <span className="flex min-w-0 items-center gap-2 text-xs">
-              <span className="truncate text-muted-foreground">{window.label}</span>
-              <span className="ms-auto shrink-0 font-medium text-foreground tabular-nums">
-                {window.uncapped
-                  ? (window.amountText ?? gt("No limit"))
-                  : gt("{remaining}% left", { remaining: remainingPercent(window) })}
+      {windows
+        .filter((window) => !window.uncapped)
+        .map((window) => {
+          const pace = paceOf(window, now);
+          const resetsIn = formatResetsIn(window, now, m);
+          return (
+            <Fragment key={window.id}>
+              <span className="flex min-w-0 items-center gap-2 text-xs">
+                <span className="truncate text-muted-foreground">{window.label}</span>
+                <span className="ms-auto shrink-0 font-medium text-foreground tabular-nums">
+                  {window.uncapped
+                    ? (window.amountText ?? gt`No limit`)
+                    : gt`${{ remaining: remainingPercent(window) }}% left`}
+                </span>
               </span>
-            </span>
-            <WindowBar color={color} window={window} now={now} />
-            <span className="flex items-center gap-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-              {pace ? <PaceIcon pace={pace} /> : null}
-              <span className="ms-auto shrink-0">{resetsIn ?? ""}</span>
-            </span>
-          </Fragment>
-        );
-      })}
+              <WindowBar color={color} window={window} now={now} />
+              <span className="flex items-center gap-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                {pace ? <PaceIcon pace={pace} /> : null}
+                <span className="ms-auto shrink-0">{resetsIn ?? ""}</span>
+              </span>
+            </Fragment>
+          );
+        })}
     </div>
   );
 }
@@ -290,11 +284,7 @@ export function useResetCredit(environmentId: EnvironmentId) {
       setStatus(result.value.warning ?? m(OUTCOME_TEXT[result.value.outcome]));
       return;
     }
-    setStatus(
-      "error" in result.cause && result.cause.error instanceof Error
-        ? result.cause.error.message
-        : m(msg("Could not use the reset credit.")),
-    );
+    setStatus(resetCreditFailureText(result, m));
   };
 
   const confirm = (next: ResetCreditChoice) => {
@@ -371,7 +361,7 @@ export function ResetCredits({
               disabled={busy || !canManageProviders}
               onClick={() => confirm(choice)}
             >
-              {busy ? gt("Using…") : choice.actionLabel}
+              {busy ? gt`Using…` : choice.actionLabel}
             </Button>
           ) : null}
         </div>

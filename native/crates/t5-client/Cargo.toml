@@ -1,0 +1,13 @@
+[package]
+name = "t5-client"
+version = "0.1.0"
+description = "A T5 Code client without UI: pairing, sign-in, the thread list and chats over the server's WebSocket contract"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+markdown = "1"
+serde_json = "1"
+tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
+ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }

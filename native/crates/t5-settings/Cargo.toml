@@ -1,0 +1,15 @@
+[package]
+name = "t5-settings"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "T5's server settings as `server.getSettings` returns them: read, completed, and redacted for one client the way the Node server does."
+
+[dependencies]
+url = "2"
+gethostname = "1"
+getrandom = "0.3"
+t5-schema = { path = "../t5-schema" }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

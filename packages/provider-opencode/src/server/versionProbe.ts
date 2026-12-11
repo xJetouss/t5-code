@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
@@ -17,8 +18,17 @@ export interface ProbedOpenCode {
   readonly version: string;
 }
 
-// Meant to stop a hung `--version`; wrapped installs can take several seconds to start cold.
-const OPENCODE_VERSION_PROBE_TIMEOUT_MS = 10_000;
+// Meant to stop a hung `--version`; wrapped installs (npm shims on Windows) take seconds cold.
+const OPENCODE_VERSION_PROBE_TIMEOUT_MS = 30_000;
+// Every OpenCode instance (each custom provider is one) probes the same binary at startup. Run
+// one `--version` at a time; callers that waited while it ran take its answer instead of
+// spawning again, so a dozen cold starts don't time out together. Later calls probe afresh.
+const versionProbeLock = Semaphore.makeUnsafe(1);
+let versionProbeStarts = 0;
+const finishedVersionProbes = new Map<
+  string,
+  { readonly started: number; readonly result: ProbedOpenCode }
+>();
 const OPENCODE_SERVER_PROBE_TIMEOUT_MS = 5_000;
 // 2.x's own CLI decodes `{version, pid}` from `/api/info`; requiring both keeps unrelated JSON out.
 const decodeApiInfo = Schema.decodeUnknownOption(
@@ -57,6 +67,27 @@ function classifyOpenCodeProbeResponse(
 }
 
 export const probeOpenCodeBinary = Effect.fn("probeOpenCodeBinary")(function* (
+  binaryPath: string,
+  environment: NodeJS.ProcessEnv | undefined,
+) {
+  const key = `${binaryPath}|${environment?.PATH ?? environment?.Path ?? ""}`;
+  // Probes started after this call was made; one of them answers it.
+  const startsBefore = versionProbeStarts;
+  return yield* versionProbeLock.withPermit(
+    Effect.suspend(() => {
+      const finished = finishedVersionProbes.get(key);
+      if (finished && finished.started > startsBefore) return Effect.succeed(finished.result);
+      const started = ++versionProbeStarts;
+      return runVersionProbe(binaryPath, environment).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => finishedVersionProbes.set(key, { started, result })),
+        ),
+      );
+    }),
+  );
+});
+
+const runVersionProbe = Effect.fn("runOpenCodeVersionProbe")(function* (
   binaryPath: string,
   environment: NodeJS.ProcessEnv | undefined,
 ) {

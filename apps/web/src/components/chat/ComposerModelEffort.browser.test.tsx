@@ -1,7 +1,9 @@
 import {
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderInteractionMode,
   type ProviderOptionSelection,
+  type RuntimeMode,
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
@@ -10,7 +12,9 @@ import { expect, it } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
-import { ComposerEffortColumn, describeComposerEffort } from "./ComposerModelEffort";
+import { ComposerEffortModeMenu, describeComposerEffort } from "./ComposerModelEffort";
+import { markOpenToEffort, markOpenToPermissions } from "./composerEventScope";
+import { resolveRuntimeModeOption, runtimeModeOptions } from "./runtimeModeConfig";
 import type { TraitsSelectionInput } from "./TraitsPicker";
 
 // Shaped like Devin over ACP: its session mode comes first, and its reasoning id is its own.
@@ -74,75 +78,103 @@ function traitsInput(
   };
 }
 
-function Column() {
+const modeOptions = runtimeModeOptions.map((mode) => resolveRuntimeModeOption(mode));
+
+function EffortModeMenu(props: { planModeSupported?: boolean; withTraits?: boolean }) {
   const [options, setOptions] = useState<ReadonlyArray<ProviderOptionSelection>>([]);
+  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>("approval-required");
+  const [interactionMode, setInteractionMode] = useState<ProviderInteractionMode>("default");
   const traits = traitsInput(options, (next) => setOptions(next ?? []));
   return (
     <>
-      <div data-model-picker-effort>
-        <ComposerEffortColumn traits={traits} />
-      </div>
-      <p role="status">{describeComposerEffort(traits, "bars", "sm").suffix}</p>
+      <ComposerEffortModeMenu
+        traits={props.withTraits === false ? null : traits}
+        effortDisplay="label"
+        size="sm"
+        runtimeMode={runtimeMode}
+        runtimeModeOptions={modeOptions}
+        defaultRuntimeMode="approval-required"
+        onRuntimeModeChange={setRuntimeMode}
+        interactionMode={interactionMode}
+        planModeSupported={props.planModeSupported ?? true}
+        onInteractionModeChange={setInteractionMode}
+      />
+      <p role="status">{`${runtimeMode} ${interactionMode}`}</p>
+      <p data-testid="suffix">{describeComposerEffort(traits, "bars", "sm").suffix}</p>
     </>
   );
 }
 
-it("draws an agent's reasoning as bars and keeps its mode out of the levels", async () => {
-  await using screen = await render(<Column />, { router: false }); // no routes involved
-  const status = screen.getByRole("status");
-  expect(status.element().querySelector("[data-composer-effort-glyph]")).not.toBeNull();
-  await expect.element(status).toHaveTextContent("");
-
-  const levels = screen.getByRole("radiogroup", { name: "Thinking" });
-  await expect.element(levels.getByRole("radio")).toHaveLength(3);
-  await expect.element(screen.getByRole("radio", { name: "Plan" })).not.toBeInTheDocument();
-
-  // Up and Down walk from the levels through the option rows without opening their menus.
-  await userEvent.tab();
-  await expect.element(screen.getByRole("radio", { name: "Medium" })).toHaveFocus();
-  await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
-  const speed = screen.getByRole("button", { name: "Speed: Standard" });
-  await expect.element(speed).toHaveFocus();
-  await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
-  await userEvent.keyboard("{ArrowRight}");
-  await expect.element(page.getByRole("menuitemradio", { name: "Standard" })).toHaveFocus();
-  await userEvent.keyboard("{ArrowLeft}");
-  await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
-  await expect.element(speed).toHaveFocus();
-
-  await userEvent.click(screen.getByText("Auto-approve tools"));
-  await expect
-    .element(screen.getByRole("switch", { name: "Auto-approve tools" }))
-    .toHaveAttribute("aria-checked", "true");
-
-  await userEvent.click(screen.getByRole("button", { name: "Session Mode: Bypass Permissions" }));
-  await userEvent.click(page.getByRole("menuitemradio", { name: "Plan" }));
-  await expect
-    .element(screen.getByRole("button", { name: "Session Mode: Plan" }))
-    .toBeInTheDocument();
-  await expect.element(page.getByRole("menuitemradio")).not.toBeInTheDocument();
+it("draws an agent's reasoning as bars in the trigger suffix", async () => {
+  await using screen = await render(<EffortModeMenu />, { router: false }); // no routes involved
+  const suffix = screen.getByTestId("suffix");
+  expect(suffix.element().querySelector("[data-composer-effort-glyph]")).not.toBeNull();
 });
 
-it("focuses a reasoning level by its first letter without selecting it", async () => {
-  await using screen = await render(<Column />, { router: false }); // no routes involved
-  await userEvent.tab();
-  await expect.element(screen.getByRole("radio", { name: "Medium" })).toHaveFocus();
-  await userEvent.keyboard("l");
-  await expect.element(screen.getByRole("radio", { name: "Low" })).toHaveFocus();
+it("lists the model's levels and options, and keeps the agent's mode out of the levels", async () => {
+  await using screen = await render(<EffortModeMenu />, { router: false }); // no routes involved
+  const trigger = screen.getByRole("button", { name: /Mode: Supervised/ });
+  await expect.poll(() => trigger.element().textContent).toContain("Medium");
+  await userEvent.click(trigger);
+
+  const levels = page.getByRole("group", { name: "Thinking" });
+  await expect.element(levels.getByRole("menuitemradio")).toHaveLength(3);
+  await userEvent.click(page.getByRole("menuitemradio", { name: "High" }));
   await expect
-    .element(screen.getByRole("radio", { name: "Medium" }))
+    .element(page.getByRole("menuitemradio", { name: "High" }))
     .toHaveAttribute("aria-checked", "true");
-  for (const key of ["{Control>}h{/Control}", "{Meta>}h{/Meta}", "{Alt>}h{/Alt}", "{Delete}"]) {
-    await userEvent.keyboard(key);
-    await expect.element(screen.getByRole("radio", { name: "Low" })).toHaveFocus();
-  }
-  await userEvent.keyboard("H");
-  await expect.element(screen.getByRole("radio", { name: "High" })).toHaveFocus();
-  // Wraps past the last level back to the first match.
-  await userEvent.keyboard("m");
-  await expect.element(screen.getByRole("radio", { name: "Medium" })).toHaveFocus();
-  await userEvent.keyboard("h{Enter}");
+  await expect.poll(() => trigger.element().textContent).toContain("High");
+
+  // Other selects open beside the menu; a pick there applies it.
+  await userEvent.click(page.getByRole("menuitem", { name: "Session Mode: Bypass Permissions" }));
+  await userEvent.click(page.getByRole("menuitemradio", { name: "Code" }));
+  await userEvent.click(trigger);
   await expect
-    .element(screen.getByRole("radio", { name: "High" }))
+    .element(page.getByRole("menuitem", { name: "Session Mode: Code" }))
+    .toBeInTheDocument();
+
+  await userEvent.click(page.getByRole("menuitemcheckbox", { name: "Auto-approve tools" }));
+  await expect
+    .element(page.getByRole("menuitemcheckbox", { name: "Auto-approve tools" }))
     .toHaveAttribute("aria-checked", "true");
+});
+
+it("switches between Plan and the permission modes", async () => {
+  await using screen = await render(<EffortModeMenu />, { router: false }); // no routes involved
+  const status = screen.getByRole("status");
+  await userEvent.click(screen.getByRole("button", { name: /Mode: Supervised/ }));
+  await userEvent.click(page.getByRole("menuitemradio", { name: /^Plan/ }));
+  await expect.element(status).toHaveTextContent("approval-required plan");
+  const trigger = screen.getByRole("button", { name: /Mode: Plan/ });
+  await expect.poll(() => trigger.element().textContent).toContain("Plan");
+
+  await userEvent.click(trigger);
+  await userEvent.click(page.getByRole("menuitemradio", { name: /^Full access/ }));
+  await expect.element(status).toHaveTextContent("full-access default");
+});
+
+it("leaves Plan out for providers without a plan turn and shows only the mode without traits", async () => {
+  await using screen = await render(
+    <EffortModeMenu planModeSupported={false} withTraits={false} />,
+    { router: false }, // no routes involved
+  );
+  const trigger = screen.getByRole("button", { name: "Mode: Supervised" });
+  await expect.poll(() => trigger.element().textContent).toContain("Supervised");
+  await userEvent.click(trigger);
+  await expect.element(page.getByRole("menuitemradio", { name: /^Supervised/ })).toBeVisible();
+  await expect.element(page.getByRole("menuitemradio", { name: /^Plan/ })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("group", { name: "Thinking" })).not.toBeInTheDocument();
+});
+
+it("opens on the checked level for composer.effort and the checked mode for composer.mode", async () => {
+  await using screen = await render(<EffortModeMenu />, { router: false }); // no routes involved
+  const trigger = screen.getByRole("button", { name: /Mode: Supervised/ });
+  markOpenToEffort(trigger.element() as HTMLElement);
+  await userEvent.click(trigger);
+  await expect.element(page.getByRole("menuitemradio", { name: "Medium" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+
+  markOpenToPermissions(trigger.element() as HTMLElement);
+  await userEvent.click(trigger);
+  await expect.element(page.getByRole("menuitemradio", { name: /^Supervised/ })).toHaveFocus();
 });

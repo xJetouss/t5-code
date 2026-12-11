@@ -41,6 +41,9 @@ function keepWindowsPathEscape(this: EscapeCompileContext) {
   const end = text.value.length - 1;
   if (UNFINISHED_DRIVE_PATH.test(text.value.slice(scan.wordStart, end))) {
     text.value = `${text.value.slice(0, end)}\\${text.value.slice(end)}`;
+  } else if (text.value[end] === ":") {
+    // An escaped colon (`C\:`) opts out of drive-path escaping for later escapes in this word.
+    scan.wordStart = text.value.length;
   }
   scan.scannedTo = text.value.length;
 }
@@ -55,7 +58,8 @@ function keepWindowsProsePathEscape(this: EscapeCompileContext) {
  * destinations themselves. Prose paths end at whitespace: past that, nothing tells a path
  * from a sentence, and `C:\x and \*this\*` must still read `*this*`.
  */
-export function remarkKeepWindowsProsePaths(this: Processor) {
+function remarkKeepWindowsProsePaths(this: Processor): void {
+  // oxlint-disable-next-line oxc/no-this-in-exported-function -- remark plugin API uses `this` as the processor
   (this.data().fromMarkdownExtensions ??= []).push({
     exit: { characterEscape: keepWindowsProsePathEscape },
   });
@@ -66,7 +70,8 @@ export function remarkKeepWindowsProsePaths(this: Processor) {
  * Windows path is a separator, so link, image, and definition destinations that are
  * Windows paths keep the text as written, and so do escapes inside drive paths.
  */
-export function remarkKeepWindowsPaths(this: Processor) {
+function remarkKeepWindowsPaths(this: Processor): void {
+  // oxlint-disable-next-line oxc/no-this-in-exported-function -- remark plugin API uses `this` as the processor
   (this.data().fromMarkdownExtensions ??= []).push({
     exit: {
       resourceDestinationString: keepWindowsPathDestination,
@@ -75,3 +80,5 @@ export function remarkKeepWindowsPaths(this: Processor) {
     },
   });
 }
+
+export { remarkKeepWindowsProsePaths, remarkKeepWindowsPaths };

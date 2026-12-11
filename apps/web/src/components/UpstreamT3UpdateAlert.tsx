@@ -1,7 +1,7 @@
 // @effect-diagnostics globalTimers:off
 // T5 Code: pop-up when T3 Code has a newer stable release than the one T5 Code is based on.
 // Off by default; turned on in Settings → General.
-import { T } from "gt-react";
+import { T, Var } from "gt-react";
 import { useEffect, useState } from "react";
 
 import { useClientSettings } from "../hooks/useSettings";
@@ -78,8 +78,8 @@ export function UpstreamT3UpdateAlert() {
           </AlertDialogTitle>
           <AlertDialogDescription>
             <T>
-              T3 Code {release?.version ?? ""} is out. T5 Code is still based on T3 Code{" "}
-              {T3_BASE_VERSION}.
+              T3 Code <Var>{release?.version ?? ""}</Var> is out. T5 Code is still based on T3 Code{" "}
+              <Var>{T3_BASE_VERSION}</Var>.
             </T>
           </AlertDialogDescription>
         </AlertDialogHeader>

@@ -1,20 +1,31 @@
 // @effect-diagnostics globalDate:off globalTimers:off nodeBuiltinImport:off
-// T5 Code: local model servers (FreeLLMAPI, Ollama, LM Studio / Bionic) start on their own when a
-// custom provider needs them, so nobody has to open them first. Only these known programs, from
-// their usual install folders, are ever started.
+// T5 Code: local model servers (FreeLLMAPI, Ollama, LM Studio / Bionic) run while T5 runs. They
+// start without a window when T5 starts (for each custom provider that uses one), when one of
+// their models is picked, or when a message goes to one. A server T5 started stops when T5 quits;
+// one the user opened themselves is left alone. Only these known programs, from their usual
+// install folders, are ever started.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+interface Command {
+  readonly file: string;
+  readonly args: string[];
+}
+
 interface Launcher {
   readonly name: string;
   readonly port: number;
   /** Candidate commands, first existing one wins. */
-  readonly commands: () => ReadonlyArray<{ readonly file: string; readonly args: string[] }>;
+  readonly commands: () => ReadonlyArray<Command>;
+  /** Run once when the program is up but its server is not (LM Studio keeps it off by default). */
+  readonly serverStart?: () => Command | undefined;
 }
 
+// oxlint-disable-next-line t3code/no-global-process-runtime -- Plain Node module outside Effect; the host decides how to stop a process tree.
+const IS_WINDOWS = NodeOS.platform() === "win32";
 const home = NodeOS.homedir();
 const localAppData = process.env.LOCALAPPDATA ?? NodePath.join(home, "AppData", "Local");
 const programFiles = process.env.ProgramFiles ?? "C:\\Program Files";
@@ -33,8 +44,27 @@ function freeLlmPort(): number {
   }
 }
 
+function lmsCommand(args: string[]): Command | undefined {
+  const candidates = [
+    NodePath.join(home, ".lmstudio", "bin", "lms.exe"),
+    NodePath.join(home, ".lmstudio", "bin", "lms"),
+    NodePath.join(
+      localAppData,
+      "Programs",
+      "Bionic",
+      "resources",
+      "app",
+      ".webpack-bionic",
+      "lms.exe",
+    ),
+  ];
+  const file = candidates.find((candidate) => NodeFS.existsSync(candidate));
+  return file ? { file, args } : undefined;
+}
+
 const LAUNCHERS: ReadonlyArray<Launcher> = [
   {
+    // A tray app: it starts without a window.
     name: "FreeLLMAPI",
     port: freeLlmPort(),
     commands: () => [
@@ -55,16 +85,24 @@ const LAUNCHERS: ReadonlyArray<Launcher> = [
     ],
   },
   {
+    // `--run-as-service` is LM Studio's own background mode: tray only, no window.
     name: "LM Studio",
     port: 1234,
     commands: () => [
-      // `lms server start` brings up the headless server without opening a window.
-      { file: NodePath.join(home, ".lmstudio", "bin", "lms.exe"), args: ["server", "start"] },
-      { file: NodePath.join(home, ".lmstudio", "bin", "lms"), args: ["server", "start"] },
-      { file: NodePath.join(localAppData, "Programs", "Bionic", "Bionic.exe"), args: [] },
-      { file: NodePath.join(localAppData, "Programs", "LM Studio", "LM Studio.exe"), args: [] },
-      { file: NodePath.join(programFiles, "LM Studio", "LM Studio.exe"), args: [] },
+      {
+        file: NodePath.join(localAppData, "Programs", "Bionic", "Bionic.exe"),
+        args: ["--run-as-service"],
+      },
+      {
+        file: NodePath.join(localAppData, "Programs", "LM Studio", "LM Studio.exe"),
+        args: ["--run-as-service"],
+      },
+      {
+        file: NodePath.join(programFiles, "LM Studio", "LM Studio.exe"),
+        args: ["--run-as-service"],
+      },
     ],
+    serverStart: () => lmsCommand(["server", "start"]),
   },
 ];
 
@@ -83,7 +121,23 @@ function portOpen(port: number, host = "127.0.0.1", timeoutMs = 800): Promise<bo
   });
 }
 
+function runHidden(command: Command, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    NodeChildProcess.execFile(
+      command.file,
+      command.args,
+      { windowsHide: true, timeout: timeoutMs },
+      () => resolve(),
+    );
+  });
+}
+
 const starting = new Map<number, Promise<boolean>>();
+/** Servers T5 started itself, by port: only these are stopped when idle. */
+const startedByT5 = new Map<
+  number,
+  { readonly launcher: Launcher; readonly pid: number | undefined }
+>();
 
 /** The launcher for a local API URL, or undefined for remote or unknown servers. */
 function launcherFor(baseUrl: string): Launcher | undefined {
@@ -97,9 +151,18 @@ function launcherFor(baseUrl: string): Launcher | undefined {
   }
 }
 
+async function waitForPort(port: number, ms: number): Promise<boolean> {
+  for (let waited = 0; waited < ms; waited += 750) {
+    if (await portOpen(port)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 750));
+  }
+  return false;
+}
+
 async function start(launcher: Launcher): Promise<boolean> {
   const command = launcher.commands().find((candidate) => NodeFS.existsSync(candidate.file));
   if (!command) return false;
+  let pid: number | undefined;
   try {
     const child = NodeChildProcess.spawn(command.file, command.args, {
       detached: true,
@@ -107,21 +170,33 @@ async function start(launcher: Launcher): Promise<boolean> {
       windowsHide: true,
     });
     child.on("error", () => undefined);
+    pid = child.pid;
     child.unref();
   } catch {
     return false;
   }
+  startedByT5.set(launcher.port, { launcher, pid });
+  if (pid !== undefined) watchForExit(pid);
+  ensureExitHook();
   // Desktop apps take a few seconds to bring their server up.
-  for (let waited = 0; waited < 45_000; waited += 750) {
-    if (await portOpen(launcher.port)) return true;
-    await new Promise((resolve) => setTimeout(resolve, 750));
-  }
-  return false;
+  if (await waitForPort(launcher.port, launcher.serverStart ? 20_000 : 45_000)) return true;
+  const serverStart = launcher.serverStart?.();
+  if (!serverStart) return false;
+  await runHidden(serverStart, 30_000);
+  return waitForPort(launcher.port, 25_000);
+}
+
+/** Whether a URL points at a known local model server, and whether that server is up now. */
+export async function localServiceState(baseUrl: string): Promise<"remote" | "up" | "down"> {
+  const launcher = launcherFor(baseUrl);
+  if (!launcher) return "remote";
+  return (await portOpen(launcher.port)) ? "up" : "down";
 }
 
 /**
- * Makes sure a local model server is running: starts FreeLLMAPI, Ollama or LM Studio when its
- * port is closed. Returns true when the server answers (or the URL is not a known local one).
+ * Makes sure a local model server is running: starts FreeLLMAPI, Ollama or LM Studio, without a
+ * window, when its port is closed. Returns true when the server answers (or the URL is not a
+ * known local one).
  */
 export async function ensureLocalService(baseUrl: string): Promise<boolean> {
   const launcher = launcherFor(baseUrl);
@@ -133,4 +208,83 @@ export async function ensureLocalService(baseUrl: string): Promise<boolean> {
     starting.set(launcher.port, pending);
   }
   return pending;
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let exitHook = false;
+
+/** When the T5 server ends normally, what it started goes too. */
+function stopAllStartedSync(): void {
+  for (const { pid } of startedByT5.values()) {
+    if (pid === undefined || !processAlive(pid)) continue;
+    try {
+      if (IS_WINDOWS) {
+        NodeChildProcess.spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+          windowsHide: true,
+          timeout: 10_000,
+        });
+      } else {
+        process.kill(pid, "SIGTERM");
+      }
+    } catch {
+      // Already gone.
+    }
+  }
+  startedByT5.clear();
+}
+
+function ensureExitHook(): void {
+  if (exitHook) return;
+  exitHook = true;
+  process.once("exit", stopAllStartedSync);
+}
+
+/**
+ * On Windows the desktop app ends this server hard on quit, so no exit handler runs. A hidden
+ * watcher waits for this server process to end and then stops the program T5 started, by its id.
+ */
+function watchForExit(pid: number): void {
+  try {
+    const script = IS_WINDOWS
+      ? {
+          file: "powershell.exe",
+          args: [
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            `Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue; taskkill /PID ${pid} /T /F | Out-Null`,
+          ],
+        }
+      : {
+          file: "/bin/sh",
+          args: [
+            "-c",
+            `while kill -0 ${process.pid} 2>/dev/null; do sleep 2; done; kill -TERM ${pid} 2>/dev/null`,
+          ],
+        };
+    const watcher = NodeChildProcess.spawn(script.file, script.args, {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    watcher.on("error", () => undefined);
+    watcher.unref();
+  } catch {
+    // Without a watcher the program keeps running after T5 quits; nothing else breaks.
+  }
+}
+
+/** Starts the local server behind a custom provider in the background, when T5 starts. */
+export function startLocalServiceInBackground(baseUrl: string): void {
+  void ensureLocalService(baseUrl);
 }

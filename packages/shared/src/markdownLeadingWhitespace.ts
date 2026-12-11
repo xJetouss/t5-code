@@ -365,7 +365,8 @@ const enabledProcessors = new WeakSet<object>();
  * Opts a processor in. User messages use it so the sent bubble shows each line as it was typed
  * and the agent received it; agent replies and files keep CommonMark's reading.
  */
-export function remarkEnableLeadingWhitespace(this: object): undefined {
+function remarkEnableLeadingWhitespace(this: object): undefined {
+  // oxlint-disable-next-line oxc/no-this-in-exported-function -- remark plugin API uses `this` as the processor
   enabledProcessors.add(this);
 }
 
@@ -374,8 +375,12 @@ export function keepsLeadingWhitespace(processor: object): boolean {
 }
 
 /** Sits before plugins that split text without positions, and before list recovery. */
-export function remarkKeepLeadingWhitespace(this: object): Transformer<Root> {
+function remarkKeepLeadingWhitespace(this: object): Transformer<Root> {
+  // oxlint-disable-next-line oxc/no-this-in-exported-function -- remark plugin API uses `this` as the processor
+  const processor = this;
   return (tree, file) => {
-    if (enabledProcessors.has(this)) keepLeadingWhitespace(tree, String(file));
+    if (enabledProcessors.has(processor)) keepLeadingWhitespace(tree, String(file));
   };
 }
+
+export { remarkEnableLeadingWhitespace, remarkKeepLeadingWhitespace };

@@ -124,11 +124,15 @@ function parseDiscoveredModels(
     const slug = `${provider}/${id}`;
     if (seen.has(slug)) continue;
     seen.add(slug);
+    const contextWindow = recordField(model, "contextWindow");
     parsed.push({
       slug,
       name: recordString(model, "name") ?? slug,
       subProvider: provider,
       isCustom: false,
+      ...(typeof contextWindow === "number" && Number.isInteger(contextWindow) && contextWindow > 0
+        ? { contextWindowTokens: contextWindow }
+        : {}),
       capabilities: piModelCapabilities(
         model,
         provider === activeProvider && id === activeModelId

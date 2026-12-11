@@ -3,6 +3,8 @@
 import * as Lucide from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
+import { CUSTOM_PROJECT_ICONS } from "./customProjectIcons";
+
 const iconComponents = new Set<unknown>(Object.values(Lucide.icons));
 const lucideExports: Record<string, unknown> = Lucide;
 
@@ -19,9 +21,14 @@ function toKebabName(pascalName: string): string {
   return (pascalName.match(/[A-Z][a-z]*|[0-9]+[a-z]*/g) ?? []).join("-").toLowerCase();
 }
 
-export const lucideIconNames: ReadonlyArray<string> = Object.keys(Lucide.icons).map(toKebabName);
+export const lucideIconNames: ReadonlyArray<string> = [
+  ...Object.keys(CUSTOM_PROJECT_ICONS),
+  ...Object.keys(Lucide.icons).map(toKebabName),
+];
 
 export function lucideIconByName(name: string): LucideIcon | undefined {
+  const custom = CUSTOM_PROJECT_ICONS[name];
+  if (custom) return custom;
   const icon = lucideExports[toPascalName(name)];
   return iconComponents.has(icon) ? (icon as LucideIcon) : undefined;
 }

@@ -1,106 +1,19 @@
 import type { ModelSelection, ProviderInstanceId, RuntimeMode } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
-import { type ComponentProps, memo, use, useId, useRef, useState } from "react";
+import { type ComponentProps, memo, use, useId, useState } from "react";
 
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
-import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
-import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { resolveModelPickerSelectedModel } from "./ModelPickerContent";
 import { ProviderModelPicker } from "./ProviderModelPicker";
-import { resolveRuntimeModeOption, runtimeModeConfig } from "./runtimeModeConfig";
-import { useComposerMenuState } from "./useComposerMenuState";
+import { resolveRuntimeModeOption } from "./runtimeModeConfig";
 import {
   RuntimeModeLimitsTargetContext,
   useProviderRuntimeModeLimits,
 } from "../../state/runtimeModeLimits";
 
-export type RuntimeModeOption = {
-  mode: RuntimeMode;
-  disabledReason?: string;
-} & (typeof runtimeModeConfig)[RuntimeMode];
-export const ComposerFooterModeControls = memo(function ComposerFooterModeControls(props: {
-  runtimeMode: RuntimeMode;
-  runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
-  size?: "sm" | "xs";
-  hidden?: boolean;
-  /** How the permissions chip shows: hidden while the thread matches the user's default. */
-  accessDisplay?: "label" | "icon" | "hidden";
-  /** Draw the icon in the label color, not muted (the mode differs from the user's default). */
-  emphasized?: boolean;
-  onRuntimeModeChange: (mode: RuntimeMode) => void;
-}) {
-  const gt = useGT();
-  const messages = useMessages();
-  const size = props.size ?? "sm";
-  const accessDisplay = props.accessDisplay ?? "label";
-  const composerFloatingLayerProps = useComposerMenuProps();
-  const [open, setOpen] = useComposerMenuState(props.hidden);
-  const permissionsChipRef = useRef<HTMLButtonElement>(null);
-  const runtimeModeOption =
-    props.runtimeModeOptions.find((option) => option.mode === props.runtimeMode) ??
-    resolveRuntimeModeOption("approval-required", messages);
-  const RuntimeModeIcon = runtimeModeOption.icon;
-  // The chip opens the same Permissions toggle used in the model picker and the overflow menu.
-  const permissionsTooltip = gt("Permissions: {mode}. {description}", {
-    mode: runtimeModeOption.label,
-    description: runtimeModeOption.description,
-  });
-  const permissionsChip = (
-    <Menu
-      open={open}
-      onOpenChange={setOpen}
-      onOpenChangeComplete={(isOpen) =>
-        focusRequestedPermission(isOpen, permissionsChipRef.current)
-      }
-    >
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <MenuTrigger
-              render={
-                <ComposerControl
-                  ref={permissionsChipRef}
-                  data-composer-shortcut="composer.mode"
-                  size={size}
-                  // Mirrors the model trigger's trailing pe-1 so the gaps on both sides of the chip match.
-                  className="ps-1.5"
-                  aria-label={gt("Permissions: {mode}", { mode: runtimeModeOption.label })}
-                />
-              }
-            />
-          }
-        >
-          <ComposerControlIcon
-            icon={RuntimeModeIcon}
-            size={size}
-            // Match the label, not full foreground: the chip's presence already marks the mode.
-            {...(props.emphasized ? { className: "text-current" } : {})}
-          />
-          <span
-            data-composer-control-label
-            className={accessDisplay === "icon" ? "sr-only" : undefined}
-          >
-            {runtimeModeOption.label}
-          </span>
-        </TooltipTrigger>
-        <TooltipPopup side="top">{permissionsTooltip}</TooltipPopup>
-      </Tooltip>
-      <MenuPopup align="start" {...composerFloatingLayerProps}>
-        <ComposerPermissionsSection
-          runtimeMode={props.runtimeMode}
-          runtimeModeOptions={props.runtimeModeOptions}
-          onRuntimeModeChange={props.onRuntimeModeChange}
-        />
-      </MenuPopup>
-    </Menu>
-  );
-
-  return accessDisplay === "hidden" ? null : permissionsChip;
-});
+export type RuntimeModeOption = ReturnType<typeof resolveRuntimeModeOption>;
 
 /**
  * Permission modes as one horizontal toggle, with the shown mode named below.
@@ -130,7 +43,7 @@ export function ComposerPermissionsSection(props: {
         <T>Permissions</T>
       </div>
       <MenuPrimitive.RadioGroup
-        aria-label={gt("Permissions")}
+        aria-label={gt`Permissions`}
         value={props.runtimeMode}
         onValueChange={(value: RuntimeMode) => {
           if (value !== props.runtimeMode) props.onRuntimeModeChange(value);

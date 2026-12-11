@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- T5 Code for Android in Rust: T5Activity is Android's NativeActivity plus a hidden text field
+     for the on-screen keyboard; everything else is libt5_android.so. Its own package, so it
+     installs next to the React Native app. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.xjetouss.t5code.rust">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Only to scan the pairing QR code. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <application
+        android:label="T5 Code"
+        android:icon="@mipmap/ic_launcher"
+        android:hasCode="true"
+        android:extractNativeLibs="true"
+        android:usesCleartextTraffic="true"
+        android:allowBackup="false"
+        android:theme="@style/T5Theme">
+        <activity
+            android:name=".T5Activity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection">
+            <meta-data android:name="android.app.lib_name" android:value="t5_android" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

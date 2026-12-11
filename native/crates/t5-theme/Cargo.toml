@@ -1,0 +1,13 @@
+[package]
+name = "t5-theme"
+version = "0.1.0"
+description = "T5 Code's colours and radii, generated from the web app's index.css so the native app looks the same"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[[bin]]
+name = "t5-theme-gen"
+path = "src/gen.rs"

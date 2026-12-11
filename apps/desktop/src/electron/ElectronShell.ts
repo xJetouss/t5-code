@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off
 import { MAC_PERMISSION_SETTINGS_URLS } from "../permissions/MacPermission.ts";
 import {
   isLocalEditorFileUrl,
@@ -10,7 +11,33 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
+import * as NodeChildProcess from "node:child_process";
+
 import * as Electron from "electron";
+
+/** T5 Code: the sidebar's GPU/CPU and RAM gauges open the system's task manager on click. */
+const TASK_MANAGER_URL = "t5:task-manager";
+const TASK_MANAGER_COMMAND: Partial<Record<NodeJS.Platform, readonly [string, readonly string[]]>> =
+  {
+    win32: ["taskmgr.exe", []],
+    darwin: ["open", ["-a", "Activity Monitor"]],
+    linux: ["gnome-system-monitor", []],
+  };
+
+function openTaskManager(): boolean {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Called from a plain IPC callback.
+  const command = TASK_MANAGER_COMMAND[process.platform];
+  if (!command) return false;
+  try {
+    NodeChildProcess.spawn(command[0], [...command[1]], {
+      detached: true,
+      stdio: "ignore",
+    }).unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // Remote editor deep links and local editor file links must reach the OS handler.
 const SAFE_WEB_PROTOCOLS = new Set(["http:", "https:"]);
@@ -79,12 +106,14 @@ export class ElectronShell extends Context.Service<
     readonly openExternal: (rawUrl: unknown) => Effect.Effect<boolean>;
     readonly openSystemSettings: (pane: SystemSettingsPane) => Effect.Effect<boolean>;
     readonly copyText: (text: string) => Effect.Effect<void>;
+    readonly showItemInFolder: (path: string) => Effect.Effect<void>;
   }
 >()("@t3tools/desktop/electron/ElectronShell") {}
 
 /** @public */
 export const make = ElectronShell.of({
   openExternal: Effect.fn("ElectronShell.openExternal")(function (rawUrl) {
+    if (rawUrl === TASK_MANAGER_URL) return Effect.sync(openTaskManager);
     return Option.match(parseSafeExternalUrl(rawUrl), {
       onNone: () => Effect.succeed(false),
       onSome: (externalUrl) =>
@@ -106,6 +135,9 @@ export const make = ElectronShell.of({
   }),
   copyText: Effect.fn("ElectronShell.copyText")(function (text) {
     return Effect.promise(() => Electron.clipboard.writeText(text).catch(() => undefined));
+  }),
+  showItemInFolder: Effect.fn("ElectronShell.showItemInFolder")(function (path) {
+    return Effect.sync(() => Electron.shell.showItemInFolder(path));
   }),
 });
 

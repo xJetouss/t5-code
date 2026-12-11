@@ -2,7 +2,7 @@
 // T5 Code: which T3 Code release this build is based on, and whether a newer stable one exists.
 
 /** The T3 Code release T5 Code is built from. Bump it when T5 is rebased. */
-export const T3_BASE_VERSION = "0.1.13";
+export const T3_BASE_VERSION = "0.1.15";
 
 const LATEST_RELEASE_URL = "https://api.github.com/repos/pingdotgg/t3code/releases/latest";
 

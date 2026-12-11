@@ -149,11 +149,14 @@ const isTargetFlag = (word = "") => TARGET_FLAGS.has(word.split("=")[0] ?? "");
  * What one plain command prints when it asks a returned launcher for help on a topic
  * agent-device-help.txt has, such as `<launcher> help record` or `<launcher> record --help`.
  */
+const normalizeDevicePath = (value: string) => value.replaceAll("\\", "/");
+
 export const launcherHelp = (launchers: ReadonlyArray<string>, command: string) => {
   const plain = command.trim().replace(/\s+2>&1$/, "");
-  if (/[\n;&|<>`$()"'\\]/.test(plain)) return undefined;
-  const [executable = "", ...words] = plain.split(/\s+/);
-  if (!launchers.includes(executable)) return undefined;
+  if (/[\n;&|<>`$()]/.test(plain)) return undefined;
+  const [executable = "", ...words] = plain.split(/\s+/).map(normalizeDevicePath);
+  const normalizedLaunchers = launchers.map(normalizeDevicePath);
+  if (!normalizedLaunchers.includes(executable)) return undefined;
   // Target flags and their values pick a device; they do not change the help.
   const asked = words.filter(
     (word, i) =>
@@ -214,12 +217,15 @@ export interface LauncherTarget {
 
 /** One launcher command line: its agent-device command and arguments, and the session it names. */
 const launcherCall = (targets: ReadonlyArray<LauncherTarget>, words: ReadonlyArray<string>) => {
-  const mine = targets.filter((target) => target.command === words[0]);
+  const normalizedWords = words.map(normalizeDevicePath);
+  const mine = targets.filter(
+    (target) => normalizeDevicePath(target.command) === normalizedWords[0],
+  );
   if (mine.length === 0) return undefined;
   const flags = new Map<string, string>();
   const positionals: Array<string> = [];
   // The shell splits an unquoted variable holding flags, such as `$AD open app $A`.
-  const args = words
+  const args = normalizedWords
     .slice(1)
     .flatMap((word) => (word.startsWith("-") && /\s/.test(word) ? word.trim().split(/\s+/) : word));
   for (let i = 0; i < args.length; i++) {
@@ -307,7 +313,9 @@ const holder = (
 const launcherAliases = (command: string, targets: ReadonlyArray<LauncherTarget>) =>
   [...command.matchAll(/(?<![\w$])(\w+)=(["']?)([^\s;&|"'()]+)\2(?=[\s;&|)]|$)/g)].flatMap(
     ([, name = "", , value = ""]) =>
-      targets.some((target) => target.command === value) ? [[name, value] as const] : [],
+      targets.some((target) => normalizeDevicePath(target.command) === normalizeDevicePath(value))
+        ? [[name, value] as const]
+        : [],
   );
 const withAliases = (command: string, aliases: ReadonlyArray<readonly [string, string]>) =>
   aliases.reduce(
@@ -338,7 +346,12 @@ const followSessions = (
     if (typeof command !== "string") continue;
     const failed = FAILED.test(output);
     const aliases = failed ? [] : launcherAliases(command, targets);
-    const actions = shellInvocations(withAliases(command, aliases), variables, false, !failed);
+    const actions = shellInvocations(
+      normalizeDevicePath(withAliases(command, aliases)),
+      variables,
+      false,
+      !failed,
+    );
     for (const [name, value] of aliases) variables.set(name, value);
     // A lone command's failure is its own. A compound call's output may not say which command
     // failed, so its certain launcher commands count, as the simulator likely ran them. A call that
@@ -378,7 +391,7 @@ const opensIn = (
 ) => {
   const current = new Map(sessions);
   return shellInvocations(
-    withAliases(command, launcherAliases(command, targets)),
+    normalizeDevicePath(withAliases(command, launcherAliases(command, targets))),
     new Map(variables),
     false,
     true,
@@ -477,8 +490,8 @@ export const agentDeviceSessionError = (
   owners: ReadonlyArray<AgentDeviceOwner> = [],
 ) => {
   const plain = command.trim().replace(/\s+2>&1$/, "");
-  if (/[\n;&|<>`$()\\]/.test(plain)) return undefined;
-  const [action, ...others] = shellInvocations(plain);
+  if (/[\n;&|<>`$()]/.test(plain)) return undefined;
+  const [action, ...others] = shellInvocations(normalizeDevicePath(plain));
   const call = action && others.length === 0 ? launcherCall(targets, action.words) : undefined;
   // Unknown flags and --json or debug output stay with the simulator.
   const flags = [...(call?.flags.keys() ?? [])].filter((flag) => flag.startsWith("--"));
@@ -787,6 +800,8 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
       ),
       Layer.provideMerge(config),
       Layer.provideMerge(files),
+      // POSIX case worlds must not inherit the evaluator host's Windows path rules.
+      Layer.provideMerge(environment.platform === "win32" ? Layer.empty : Path.layer),
     ),
   );
   type Entry = Parameters<McpServer.McpServer["Service"]["addTool"]>[0];
@@ -850,7 +865,8 @@ export const makeDeviceTools = Effect.fn("evaluateMcpToolUse.makeDeviceTools")(f
     }
     const opened = result.structuredContent;
     if (name === "device_open" && !result.isError && isOpened(opened)) {
-      const { command, targetArgs = [], session: bound } = opened.agentDevice;
+      const { command: rawCommand, targetArgs = [], session: bound } = opened.agentDevice;
+      const command = normalizeDevicePath(rawCommand);
       launchers.push(command);
       // Both refs return the session in the target flags; a bound launcher also names it.
       const flag = targetArgs.indexOf("--session");

@@ -1,0 +1,26 @@
+[package]
+name = "t5-android"
+version = "0.1.0"
+description = "T5 Code for Android in Rust: a NativeActivity that draws with tiny-skia, no Java, no WebView, no JavaScript"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "t5_android"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+t5-client = { path = "../t5-client" }
+t5-theme = { path = "../t5-theme" }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+ttf-parser = "0.25"
+rqrr = "0.10"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", default-features = false, features = ["nativewindow"] }
+ndk-sys = { version = "0.6", features = ["media"] }
+jni = "0.21"
+
+[dev-dependencies]
+tiny-skia = { version = "0.11", features = ["png-format"] }

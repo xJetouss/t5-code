@@ -1,22 +1,24 @@
-import type { RuntimeMode } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { memo, useRef } from "react";
 import { EllipsisIcon } from "lucide-react";
 import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
-import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
+import { useComposerMenuProps } from "./composerEventScope";
+import {
+  ComposerEffortModeSections,
+  type EffortModeMenuProps,
+  focusEffortModeTarget,
+} from "./ComposerModelEffort";
 import { useComposerMenuState } from "./useComposerMenuState";
-import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
 
-export const CompactComposerControlsMenu = memo(function CompactComposerControlsMenu(props: {
-  runtimeMode: RuntimeMode;
-  runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
-  showPermissions: boolean;
-  size?: "sm" | "xs";
-  /** Close the portaled popup when its trigger hides. */
-  hidden?: boolean;
-  onRuntimeModeChange: (mode: RuntimeMode) => void;
-}) {
+/** Holds effort and mode while the row is too narrow for their own menu. */
+export const CompactComposerControlsMenu = memo(function CompactComposerControlsMenu(
+  props: EffortModeMenuProps & {
+    size?: "sm" | "xs";
+    /** Close the portaled popup when its trigger hides. */
+    hidden?: boolean;
+  },
+) {
   const gt = useGT();
   const composerFloatingLayerProps = useComposerMenuProps();
   const size = props.size ?? "sm";
@@ -27,7 +29,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
     <Menu
       open={open}
       onOpenChange={setOpen}
-      onOpenChangeComplete={(isOpen) => focusRequestedPermission(isOpen, triggerRef.current)}
+      onOpenChangeComplete={(isOpen) => focusEffortModeTarget(isOpen, triggerRef.current)}
     >
       <MenuTrigger
         render={
@@ -35,21 +37,15 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
             ref={triggerRef}
             size={size}
             className="shrink-0"
-            aria-label={gt("More composer controls")}
-            data-composer-shortcut={props.showPermissions ? "composer.mode" : undefined}
+            aria-label={gt`More composer controls`}
+            data-composer-shortcut={props.hidden ? undefined : "composer.effort composer.mode"}
           />
         }
       >
         <ComposerControlIcon icon={EllipsisIcon} size={size} />
       </MenuTrigger>
-      <MenuPopup align="start" {...composerFloatingLayerProps}>
-        {props.showPermissions ? (
-          <ComposerPermissionsSection
-            runtimeMode={props.runtimeMode}
-            runtimeModeOptions={props.runtimeModeOptions}
-            onRuntimeModeChange={props.onRuntimeModeChange}
-          />
-        ) : null}
+      <MenuPopup side="top" align="start" {...composerFloatingLayerProps}>
+        <ComposerEffortModeSections {...props} />
       </MenuPopup>
     </Menu>
   );

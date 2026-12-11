@@ -27,6 +27,7 @@ const ANIMATION_LABELS: Record<ThinkingAnimation, string> = {
   grid: msg("Grid"),
   breathe: msg("Breathe"),
   typing: msg("Typing"),
+  brain: msg("Brain"),
 };
 
 const isAnimation = (value: unknown): value is ThinkingAnimation =>
@@ -50,7 +51,7 @@ export function ThinkingAnimationSettingsRows() {
               if (isAnimation(value)) void updateClientSettings({ thinkingAnimation: value });
             }}
           >
-            <SelectTrigger size="sm" className="min-w-48" aria-label={gt("Thinking animation")}>
+            <SelectTrigger size="sm" className="min-w-48" aria-label={gt`Thinking animation`}>
               {animation === "random" ? null : <ThinkingMarkIcon mark={animation} />}
               <SelectValue>{m(ANIMATION_LABELS[animation])}</SelectValue>
             </SelectTrigger>
@@ -80,7 +81,7 @@ export function ThinkingAnimationSettingsRows() {
           <Switch
             checked={words}
             onCheckedChange={(checked) => void updateClientSettings({ thinkingWords: checked })}
-            aria-label={gt("Changing thinking words")}
+            aria-label={gt`Changing thinking words`}
           />
         }
       />

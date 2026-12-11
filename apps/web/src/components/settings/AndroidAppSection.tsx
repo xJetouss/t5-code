@@ -15,9 +15,9 @@ const ANDROID_APK_URL =
 export function AndroidAppSection() {
   const gt = useGT();
   return (
-    <SettingsSection id="android-app" title={gt("Phone app")}>
+    <SettingsSection id="android-app" title={gt`Phone app`}>
       <SettingsRow
-        title={gt("T5 Code for Android")}
+        title={gt`T5 Code for Android`}
         description={
           <T>
             1. Scan this QR with your phone and install the app. 2. Under Authorized clients, add a
@@ -39,7 +39,7 @@ export function AndroidAppSection() {
                       size={168}
                       level="M"
                       marginSize={1}
-                      title={gt("Download T5 Code for Android")}
+                      title={gt`Download T5 Code for Android`}
                     />
                   </div>
                   <p className="text-center text-xs text-muted-foreground">

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- System bars in the app's background colour, with icons that stay readable on it. -->
+<resources>
+    <style name="T5Theme" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:statusBarColor">#fcfcfc</item>
+        <item name="android:navigationBarColor">#fcfcfc</item>
+        <item name="android:windowBackground">#fcfcfc</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

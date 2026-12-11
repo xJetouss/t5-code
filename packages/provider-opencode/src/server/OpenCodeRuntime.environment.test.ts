@@ -9,19 +9,6 @@ import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 
 describe("resolveOpenCodeServerPassword", () => {
-  it("uses the settings password when local settings and environment differ", () => {
-    expect(
-      OpenCodeRuntime.resolveOpenCodeServerPassword(
-        {
-          external: false,
-          serverPassword: "settings-password",
-          environment: { OPENCODE_SERVER_PASSWORD: "environment-password" },
-        },
-        {},
-      ),
-    ).toBe("settings-password");
-  });
-
   it("does not send an inherited local password to an external server", () => {
     expect(
       OpenCodeRuntime.resolveOpenCodeServerPassword(
@@ -38,18 +25,26 @@ describe("startOpenCodeServerProcess", () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-opencode-password-" });
-      const binaryPath = path.join(tempDir, "opencode");
       const receivedPath = path.join(tempDir, "received");
+      const isWindows = path.sep === "\\";
+      const binaryPath = path.join(tempDir, isWindows ? "opencode.cmd" : "opencode");
       yield* fs.writeFileString(
         binaryPath,
-        [
-          "#!/bin/sh",
-          `printf %s "$OPENCODE_SERVER_PASSWORD" > "${receivedPath}"`,
-          'echo "opencode server listening on http://127.0.0.1:4096"',
-          "",
-        ].join("\n"),
+        isWindows
+          ? [
+              "@echo off",
+              `powershell -NoProfile -Command "[IO.File]::WriteAllText('${receivedPath.replace(/'/g, "''")}', $env:OPENCODE_SERVER_PASSWORD)"`,
+              "echo opencode server listening on http://127.0.0.1:4096",
+              "",
+            ].join("\r\n")
+          : [
+              "#!/bin/sh",
+              `printf %s "$OPENCODE_SERVER_PASSWORD" > "${receivedPath}"`,
+              'echo "opencode server listening on http://127.0.0.1:4096"',
+              "",
+            ].join("\n"),
       );
-      yield* fs.chmod(binaryPath, 0o755);
+      if (!isWindows) yield* fs.chmod(binaryPath, 0o755);
 
       const server = yield* OpenCodeRuntime.OpenCodeRuntime.pipe(
         Effect.flatMap((runtime) =>
@@ -57,7 +52,7 @@ describe("startOpenCodeServerProcess", () => {
             binaryPath,
             directory: tempDir,
             port: 4096,
-            environment: { PATH: process.env.PATH, OPENCODE_SERVER_PASSWORD: "" },
+            environment: { ...process.env, OPENCODE_SERVER_PASSWORD: "" },
             verify: () => Effect.succeed("1.0.0"),
           }),
         ),

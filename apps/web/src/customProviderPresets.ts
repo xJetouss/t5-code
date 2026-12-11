@@ -1,5 +1,6 @@
-// T5 Code: OpenAI-compatible services that can be added in one step as custom providers.
-// They run through OpenCode, so they get its tools and skills.
+// T5 Code: model APIs that can be added in one step as custom providers. Most are
+// OpenAI-compatible; Google AI Studio uses its own Gemini format. All run through OpenCode, so they
+// get its tools and skills.
 import { PRESET_LOGOS } from "./customProviderLogos";
 
 export interface CustomProviderPreset {
@@ -47,6 +48,30 @@ export const CUSTOM_PROVIDER_PRESETS: ReadonlyArray<CustomProviderPreset> = [
     keyUrl: "https://console.groq.com/keys",
   },
   {
+    id: "nvidia",
+    name: "NVIDIA NIM",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    websiteUrl: "https://build.nvidia.com",
+    keyUrl: "https://build.nvidia.com/settings/api-keys",
+    note: "Free credits for many open models.",
+  },
+  {
+    id: "inception",
+    name: "Inception Labs",
+    baseUrl: "https://api.inceptionlabs.ai/v1",
+    websiteUrl: "https://www.inceptionlabs.ai",
+    keyUrl: "https://platform.inceptionlabs.ai",
+    note: "Mercury diffusion models: very fast code answers.",
+  },
+  {
+    id: "cloudflare",
+    name: "Cloudflare Workers AI",
+    baseUrl: "https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1",
+    websiteUrl: "https://developers.cloudflare.com/workers-ai/",
+    keyUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    note: "Put your account ID in the URL in place of ACCOUNT_ID; the token needs Workers AI read. 10,000 free neurons a day.",
+  },
+  {
     id: "cohere",
     logo: logo("cohere"),
     name: "Cohere",
@@ -57,10 +82,11 @@ export const CUSTOM_PROVIDER_PRESETS: ReadonlyArray<CustomProviderPreset> = [
   {
     id: "gemini",
     logo: logo("gemini"),
-    name: "Google Gemini",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    websiteUrl: "https://gemini.google.com",
+    name: "Google AI Studio",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    websiteUrl: "https://aistudio.google.com",
     keyUrl: "https://aistudio.google.com/apikey",
+    note: "Paste a key from AI Studio. Gemini's own format; T5 shows requests per day and minute, and each limit once Google names it.",
   },
   {
     id: "mistral",
@@ -145,6 +171,22 @@ export const CUSTOM_PROVIDER_PRESETS: ReadonlyArray<CustomProviderPreset> = [
     local: true,
     note: "The new LM Studio app. T5 starts Bionic when it is needed.",
   },
+  {
+    id: "llamacpp",
+    name: "llama.cpp",
+    baseUrl: "http://127.0.0.1:8080/v1",
+    websiteUrl: "https://github.com/ggml-org/llama.cpp",
+    local: true,
+    note: "Any GGUF model: start llama-server -m model.gguf --jinja -c 32768.",
+  },
+  {
+    id: "jan",
+    name: "Jan",
+    baseUrl: "http://127.0.0.1:1337/v1",
+    websiteUrl: "https://jan.ai",
+    local: true,
+    note: "Local models. Turn on Jan's local API server first.",
+  },
 ];
 
 const normalize = (url: string) => url.trim().replace(/\/+$/, "").toLowerCase();
@@ -155,5 +197,9 @@ export function customProviderPresetForUrl(
 ): CustomProviderPreset | undefined {
   if (!baseUrl) return undefined;
   const wanted = normalize(baseUrl).replace("localhost", "127.0.0.1");
+  // Any Gemini API URL (also the older OpenAI-compatible one) is Google AI Studio.
+  if (wanted.startsWith("https://generativelanguage.googleapis.com/")) {
+    return CUSTOM_PROVIDER_PRESETS.find((preset) => preset.id === "gemini");
+  }
   return CUSTOM_PROVIDER_PRESETS.find((preset) => normalize(preset.baseUrl) === wanted);
 }

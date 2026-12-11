@@ -1,0 +1,591 @@
+{
+  "defaultInstanceDrivers": [
+    "codex",
+    "claudeAgent",
+    "cursor",
+    "fx",
+    "opencode",
+    "antigravity",
+    "kiro",
+    "pi",
+    "muse"
+  ],
+  "builtInDriverOrder": ["codex", "claudeAgent", "cursor", "opencode", "antigravity", "fx", "kiro"],
+  "placeholders": {
+    "fx": {
+      "enabled": {
+        "displayName": "fx",
+        "showInteractionModeToggle": false,
+        "supportedRuntimeModes": ["approval-required", "auto"],
+        "enabled": true,
+        "installed": true,
+        "version": null,
+        "status": "warning",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "Checking fx CLI availability...",
+        "models": [
+          {
+            "slug": "default",
+            "name": "Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": [
+                {
+                  "id": "effort",
+                  "label": "Effort",
+                  "type": "select",
+                  "options": [
+                    {
+                      "id": "auto",
+                      "label": "Auto"
+                    },
+                    {
+                      "id": "low",
+                      "label": "Low"
+                    },
+                    {
+                      "id": "medium",
+                      "label": "Medium",
+                      "isDefault": true
+                    },
+                    {
+                      "id": "high",
+                      "label": "High"
+                    },
+                    {
+                      "id": "xhigh",
+                      "label": "Extra High"
+                    },
+                    {
+                      "id": "max",
+                      "label": "Max"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": [],
+        "versionAdvisory": {
+          "status": "unknown",
+          "currentVersion": null,
+          "latestVersion": null,
+          "updateCommand": null,
+          "canUpdate": false,
+          "canInstallVersion": false,
+          "checkedAt": "",
+          "message": null
+        },
+        "supportsTextGeneration": false
+      },
+      "disabled": {
+        "displayName": "fx",
+        "showInteractionModeToggle": false,
+        "supportedRuntimeModes": ["approval-required", "auto"],
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "fx is disabled in T5 Code settings.",
+        "models": [
+          {
+            "slug": "default",
+            "name": "Default",
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": {
+              "optionDescriptors": [
+                {
+                  "id": "effort",
+                  "label": "Effort",
+                  "type": "select",
+                  "options": [
+                    {
+                      "id": "auto",
+                      "label": "Auto"
+                    },
+                    {
+                      "id": "low",
+                      "label": "Low"
+                    },
+                    {
+                      "id": "medium",
+                      "label": "Medium",
+                      "isDefault": true
+                    },
+                    {
+                      "id": "high",
+                      "label": "High"
+                    },
+                    {
+                      "id": "xhigh",
+                      "label": "Extra High"
+                    },
+                    {
+                      "id": "max",
+                      "label": "Max"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": [],
+        "versionAdvisory": {
+          "status": "unknown",
+          "currentVersion": null,
+          "latestVersion": null,
+          "updateCommand": null,
+          "canUpdate": false,
+          "canInstallVersion": false,
+          "checkedAt": "",
+          "message": null
+        },
+        "supportsTextGeneration": false
+      },
+      "customCapabilities": {
+        "optionDescriptors": [
+          {
+            "id": "effort",
+            "label": "Effort",
+            "type": "select",
+            "options": [
+              {
+                "id": "auto",
+                "label": "Auto"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium",
+                "isDefault": true
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "kiro": {
+      "enabled": {
+        "displayName": "Kiro",
+        "showInteractionModeToggle": false,
+        "supportedRuntimeModes": ["approval-required", "full-access"],
+        "enabled": true,
+        "installed": true,
+        "version": null,
+        "status": "warning",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "Checking Kiro CLI availability...",
+        "models": [
+          {
+            "slug": "default",
+            "name": "Kiro default",
+            "isCustom": false,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [
+          {
+            "name": "compact",
+            "description": "Summarize the conversation and reduce context usage"
+          }
+        ],
+        "skills": [],
+        "versionAdvisory": {
+          "status": "unknown",
+          "currentVersion": null,
+          "latestVersion": null,
+          "updateCommand": null,
+          "canUpdate": false,
+          "canInstallVersion": false,
+          "checkedAt": "",
+          "message": null
+        }
+      },
+      "disabled": {
+        "displayName": "Kiro",
+        "showInteractionModeToggle": false,
+        "supportedRuntimeModes": ["approval-required", "full-access"],
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "Kiro is disabled in T5 Code settings.",
+        "models": [
+          {
+            "slug": "default",
+            "name": "Kiro default",
+            "isCustom": false,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [
+          {
+            "name": "compact",
+            "description": "Summarize the conversation and reduce context usage"
+          }
+        ],
+        "skills": [],
+        "versionAdvisory": {
+          "status": "unknown",
+          "currentVersion": null,
+          "latestVersion": null,
+          "updateCommand": null,
+          "canUpdate": false,
+          "canInstallVersion": false,
+          "checkedAt": "",
+          "message": null
+        }
+      },
+      "customCapabilities": {
+        "optionDescriptors": []
+      }
+    },
+    "pi": {
+      "enabled": {
+        "displayName": "Pi",
+        "showInteractionModeToggle": false,
+        "reportsContextWindow": true,
+        "supportedRuntimeModes": ["approval-required", "auto-accept-edits", "full-access"],
+        "enabled": true,
+        "installed": true,
+        "version": null,
+        "status": "warning",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "Checking Pi CLI availability...",
+        "models": [
+          {
+            "slug": "default",
+            "name": "Pi default",
+            "isCustom": false,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      },
+      "disabled": {
+        "displayName": "Pi",
+        "showInteractionModeToggle": false,
+        "reportsContextWindow": true,
+        "supportedRuntimeModes": ["approval-required", "auto-accept-edits", "full-access"],
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "Pi is disabled in T5 Code settings.",
+        "models": [
+          {
+            "slug": "default",
+            "name": "Pi default",
+            "isCustom": false,
+            "capabilities": {
+              "optionDescriptors": []
+            }
+          }
+        ],
+        "slashCommands": [],
+        "skills": []
+      },
+      "customCapabilities": {
+        "optionDescriptors": []
+      }
+    },
+    "cursor": {
+      "enabled": {
+        "displayName": "Grok Build",
+        "supportsConversationRollback": true,
+        "showInteractionModeToggle": true,
+        "enabled": true,
+        "installed": true,
+        "version": null,
+        "status": "warning",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "Checking Cursor SDK availability...",
+        "models": [],
+        "slashCommands": [
+          {
+            "name": "compact",
+            "description": "Summarize the conversation and reduce context usage"
+          }
+        ],
+        "skills": []
+      },
+      "disabled": {
+        "displayName": "Grok Build",
+        "supportsConversationRollback": true,
+        "showInteractionModeToggle": true,
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "Grok Build is disabled in T5 Code settings.",
+        "models": [],
+        "slashCommands": [],
+        "skills": []
+      },
+      "customCapabilities": {
+        "optionDescriptors": []
+      }
+    },
+    "muse": {
+      "enabled": {
+        "displayName": "Muse Code",
+        "showInteractionModeToggle": false,
+        "reportsContextWindow": true,
+        "supportedRuntimeModes": ["approval-required", "auto", "full-access"],
+        "enabled": true,
+        "installed": false,
+        "version": null,
+        "status": "warning",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "Checking Muse Code CLI availability...",
+        "models": [],
+        "slashCommands": [
+          {
+            "name": "compact",
+            "description": "Summarize the conversation and reduce context usage"
+          }
+        ],
+        "skills": []
+      },
+      "disabled": {
+        "displayName": "Muse Code",
+        "showInteractionModeToggle": false,
+        "reportsContextWindow": true,
+        "supportedRuntimeModes": ["approval-required", "auto", "full-access"],
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "Muse Code is disabled in T5 Code settings.",
+        "models": [],
+        "slashCommands": [],
+        "skills": []
+      },
+      "customCapabilities": {
+        "optionDescriptors": [
+          {
+            "id": "reasoningEffort",
+            "label": "Reasoning",
+            "type": "select",
+            "currentValue": "high",
+            "options": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "opencode": {
+      "enabled": {
+        "displayName": "OpenCode",
+        "showInteractionModeToggle": false,
+        "enabled": true,
+        "installed": false,
+        "version": null,
+        "status": "warning",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "OpenCode provider status has not been checked in this session yet.",
+        "models": [],
+        "slashCommands": [],
+        "skills": []
+      },
+      "disabled": {
+        "displayName": "OpenCode",
+        "showInteractionModeToggle": false,
+        "enabled": false,
+        "installed": false,
+        "version": null,
+        "status": "disabled",
+        "auth": {
+          "status": "unknown"
+        },
+        "setup": {
+          "canAuthenticate": false,
+          "canInstall": false
+        },
+        "checkedAt": "",
+        "message": "OpenCode is disabled in T5 Code settings.",
+        "models": [],
+        "slashCommands": [],
+        "skills": []
+      },
+      "customCapabilities": {
+        "optionDescriptors": [
+          {
+            "id": "variant",
+            "label": "Reasoning",
+            "type": "select",
+            "options": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium",
+                "isDefault": true
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              }
+            ],
+            "currentValue": "medium"
+          },
+          {
+            "id": "agent",
+            "label": "Agent",
+            "type": "select",
+            "options": [
+              {
+                "id": "build",
+                "label": "Build",
+                "isDefault": true
+              },
+              {
+                "id": "plan",
+                "label": "Plan"
+              }
+            ],
+            "currentValue": "build"
+          }
+        ]
+      },
+      "disabledWithServerUrl": "OpenCode is disabled in T5 Code settings. A server URL is configured."
+    }
+  }
+}

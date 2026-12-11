@@ -1,0 +1,23 @@
+[package]
+name = "t5-ui"
+version = "0.1.0"
+description = "T5 Code's native interface: GPUI, no WebView, no JavaScript"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "t5-ui"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "=0.2.1"
+unicode-segmentation = "1"
+serde_json = "1"
+tungstenite = "0.29"
+ureq = { version = "2.12", default-features = false, features = ["json"] }
+t5-theme = { path = "../t5-theme" }
+t5-client = { path = "../t5-client" }
+
+[build-dependencies]
+embed-resource = "3.0.12"

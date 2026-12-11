@@ -1,3 +1,4 @@
+import { ReadAloudPreference, ReadAloudSettings } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
   AuthOrchestrationOperateScope,
@@ -10,11 +11,13 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
 import * as Struct from "effect/Struct";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
   EnvironmentId,
   ForwardCompatibleNullable,
+  CliArgsString,
   ForwardCompatibleOptional,
   OmittedWhenNull,
   ProjectId,
@@ -22,11 +25,17 @@ import {
   TrimmedNonEmptyString,
   TrimmedString,
 } from "./baseSchemas.ts";
+import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
-import { EnvironmentMachineKind, ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
+import {
+  EnvironmentMachineKind,
+  EnvironmentName,
+  ThreadEnvMode,
+  WorktreeSubmodules,
+} from "./environment.ts";
 import { KeybindingShortcut } from "./keybindings.ts";
 import {
   CustomModelSetting,
@@ -34,6 +43,7 @@ import {
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
   ProviderOptionSelections,
 } from "./model.ts";
+import { CustomAgent } from "./customAgent.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
@@ -63,6 +73,14 @@ import {
   SpeechModelUnloadTimeout,
   SpeechPostProcessingPromptSettings,
 } from "./speech.ts";
+import {
+  DisabledSkills,
+  DisabledSkillsProjectOverride,
+  McpServerConfig,
+  McpServerName,
+  McpServerProjectOverrides,
+  McpServers,
+} from "./agentTools.ts";
 
 export const TimestampFormat = Schema.Literals(["locale", "12-hour", "24-hour"]);
 export type TimestampFormat = typeof TimestampFormat.Type;
@@ -163,7 +181,8 @@ export const PanelAnimationDurationMs = Schema.Int.check(
   }),
 );
 export type PanelAnimationDurationMs = typeof PanelAnimationDurationMs.Type;
-const DEFAULT_PANEL_ANIMATION_DURATION_MS: PanelAnimationDurationMs = 0;
+// T5 Code: panels and the sidebar slide by default.
+const DEFAULT_PANEL_ANIMATION_DURATION_MS: PanelAnimationDurationMs = 180;
 
 export const MIN_INTERFACE_FONT_SIZE = 12;
 export const MAX_INTERFACE_FONT_SIZE = 20;
@@ -367,6 +386,7 @@ export const THINKING_ANIMATIONS = [
   "grid",
   "breathe",
   "typing",
+  "brain",
 ] as const;
 export const ThinkingAnimation = Schema.Literals(THINKING_ANIMATIONS);
 export type ThinkingAnimation = typeof ThinkingAnimation.Type;
@@ -424,7 +444,7 @@ export const VoiceTranscriptionDestination = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("cloud"),
     environmentId: EnvironmentId,
-    provider: Schema.Literals(["openai", "xai"]),
+    provider: Schema.Literals(["openai", "xai", "elevenlabs"]),
   }),
   Schema.Struct({
     kind: Schema.Literal("cloud"),
@@ -444,6 +464,10 @@ export const ClientSettingsSchema = Schema.Struct({
   upstreamT3UpdateAlert: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // T5 Code: the graphify checkbox next to Send.
   graphifyEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** T5 Code: each message asks the agent to answer in the caveman skill's terse voice. */
+  cavemanEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // T5 Code: the short system prompt toggle next to graphify (small models, low token limits).
+  shortSystemPrompt: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // T5 Code: thinking animation and the changing words next to it.
   thinkingAnimation: ThinkingAnimation.pipe(
     Schema.withDecodingDefault(Effect.succeed("random" as const)),
@@ -453,6 +477,10 @@ export const ClientSettingsSchema = Schema.Struct({
   showGraphifyButton: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   showVoiceButton: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showProviderLimit: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // T5 Code: open threads as tabs above the chat, with a split view.
+  showThreadTabs: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // T5 Code: provider instance ids in the order the user put them; others follow.
+  providerOrder: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -552,6 +580,8 @@ export const ClientSettingsSchema = Schema.Struct({
   onboardingCompletedAt: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  // Mirrors ServerSettings.githubStarPromptDismissed; synced directly rather than via UnifiedSettings.
+  githubStarPromptDismissed: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   persistComposerContextStrip: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -579,10 +609,14 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   proactivePanelsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   showSkillsInSlashMenu: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  boringSidebarEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  boringSidebarEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // T5 Code: the user's own agents (roles with instructions and limits).
+  customAgents: Schema.Array(CustomAgent).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   boringSidebarMultilineRows: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  // T5 Code: "Open in new window" is on by default.
+  threadPopoutWindowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   toolCallVisibility: ToolCallVisibility.pipe(
     Schema.withDecodingDefault(Effect.succeed("showAll" as const)),
   ),
@@ -595,6 +629,16 @@ export const ClientSettingsSchema = Schema.Struct({
   // Sparse show/hide overrides for thread details card items. Missing ids use the client's
   // default, so new items appear for everyone and unknown ids survive a downgrade.
   threadDetailsItems: Schema.Record(Schema.String, Schema.Boolean).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  // Thread details card section ids, top first. Sections missing here take their default place,
+  // so new sections appear and unknown ids survive a downgrade. Empty means the default order.
+  threadDetailsOrder: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  // Sidebar thread row item ids per line ("top", "title", "bottom", "hidden"). Ids missing from
+  // every line use the client's default line, so new items appear and unknown ids survive a downgrade.
+  sidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
   sidebarWorkingShelfEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -621,6 +665,7 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   voiceShortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
+  readAloud: ReadAloudPreference,
   speechLanguage: SpeechLanguage.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechTranslateToEnglish: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   speechCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -799,7 +844,7 @@ export const CodexSettings = makeProviderSettingsSchema(
         },
       }),
     ),
-    launchArgs: TrimmedString.pipe(
+    launchArgs: CliArgsString.pipe(
       Schema.withDecodingDefault(Effect.succeed("")),
       Schema.annotateKey({
         title: "Launch arguments",
@@ -1271,6 +1316,8 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "continueThreadsAfterServerUpdate",
   "responseStreamingMode",
   "speechProjectCustomWords",
+  "mcpServers",
+  "disabledSkills",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1312,6 +1359,9 @@ export const ProjectSettingsOverrides = Schema.Struct({
   providerInstances: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, ProjectProviderInstanceOverride),
   ),
+  // Sparse: merged per name over the environment's value, not a replacement.
+  mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
+  disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1440,6 +1490,7 @@ export const CloudSpeechCredentials = Schema.Struct({
   openai: CloudSpeechCredential,
   xai: CloudSpeechCredential,
   openrouter: CloudSpeechCredential,
+  elevenlabs: CloudSpeechCredential,
 });
 
 /** T5 Code: which model handles which kind of task. The "other" route is also the fallback. */
@@ -1508,7 +1559,9 @@ export const ServerSettings = Schema.Struct({
   /** Lets clients reach this machine's loopback ports over `/api/preview/tunnel`. */
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
-    Schema.withDecodingDefault(Effect.succeed({ openai: "", xai: "", openrouter: "" })),
+    Schema.withDecodingDefault(
+      Effect.succeed({ openai: "", xai: "", openrouter: "", elevenlabs: "" }),
+    ),
   ),
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
@@ -1552,11 +1605,16 @@ export const ServerSettings = Schema.Struct({
   ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Fold once so restarts cannot undo later UI resets. */
   projectSettingsFolded: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Rename old default provider names once so users can choose them again. */
+  providerDisplayNamesMigrated: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
 
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
   enableDeviceSupport: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   deviceOnboardingCompleted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  githubStarPromptDismissed: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   deviceHosts: SshDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   easDeviceHosts: EasDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   simlockDeviceHosts: SimlockDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -1593,6 +1651,11 @@ export const ServerSettings = Schema.Struct({
    * and tasks on another machine; tasks already running there finish.
    */
   linkedEnvironmentsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /**
+   * Beta: thread groups, for this machine's threads on every client and for its agents. Off hides
+   * groups and refuses agent edits; threads keep their group.
+   */
+  threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Skipped top-level runs kept per workflow; older ones are deleted. */
@@ -1601,6 +1664,12 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Beta: Claude and Codex predict the next prompt after completed turns. Codex follows a change at once; open Claude threads after they restart. */
   promptSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Beta: agents reach HTTP MCP servers T3 signed in to through T3, which adds the sign-in. */
+  mcpGatewayEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** MCP servers whose sign-in notice the user turned off; new threads no longer show it. */
+  dismissedMcpSignIns: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   sidebarAutoSettleKeepPullRequests: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
@@ -1634,6 +1703,8 @@ export const ServerSettings = Schema.Struct({
   environmentIcon: ForwardCompatibleNullable(EnvironmentMachineKind).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Empty uses the machine's name. */
+  environmentName: EnvironmentName.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** Null inherits t3.json, then local; omit it on the wire for older clients requiring a literal. */
   defaultThreadEnvMode: OmittedWhenNull(ThreadEnvMode),
   newWorktreesStartFromOrigin: Schema.Boolean.pipe(
@@ -1721,10 +1792,252 @@ export const ServerSettings = Schema.Struct({
 
   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
+  /** MCP servers T3 adds to every provider session, keyed by server name. */
+  mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /** Skill names hidden from every agent on this environment. */
+  disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
 export const DEFAULT_SERVER_SETTINGS: ServerSettings = Schema.decodeSync(ServerSettings)({});
+
+export const SparseServerSettings = Schema.Record(Schema.String, Schema.Unknown);
+export type SparseServerSettings = typeof SparseServerSettings.Type;
+
+export const ServerSettingsWirePatch = Schema.Struct({
+  set: SparseServerSettings,
+  reset: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ServerSettingsWirePatch = typeof ServerSettingsWirePatch.Type;
+
+const ServerSettingsJsonCodec = Schema.toCodecJson(ServerSettings);
+const encodeServerSettingsJson = Schema.encodeSync(ServerSettingsJsonCodec);
+const decodeServerSettingsJson = Schema.decodeUnknownSync(ServerSettingsJsonCodec);
+const ENCODED_DEFAULT_SERVER_SETTINGS = encodeServerSettingsJson(
+  DEFAULT_SERVER_SETTINGS,
+) as Readonly<Record<string, unknown>>;
+
+const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  "storageCleanup",
+  "agentFeedback",
+  "cloudSpeechCredentials",
+  "observability",
+  "sourceControlWritingStyle",
+]);
+
+const LEGACY_PROJECT_OVERRIDE_KEYS = [
+  "projectAgentBrowserAccessOverrides",
+  "projectAutoPullOverrides",
+  "projectScriptOverrides",
+] as const;
+
+/** Compiled defaults digest gating sparse wire settings; mismatches fall back to full settings. */
+export const SERVER_SETTINGS_DEFAULTS_DIGEST = canonicalJsonDigest({
+  defaults: ENCODED_DEFAULT_SERVER_SETTINGS,
+  nested: [...SPARSE_NESTED_SETTINGS_KEYS].sort(),
+  legacy: [...LEGACY_PROJECT_OVERRIDE_KEYS],
+});
+
+function isPlainJsonRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (
+    typeof left !== "object" ||
+    typeof right !== "object" ||
+    left === null ||
+    right === null ||
+    Array.isArray(left) !== Array.isArray(right)
+  ) {
+    return false;
+  }
+  if (Array.isArray(left)) {
+    const rightArray = right as ReadonlyArray<unknown>;
+    if (left.length !== rightArray.length) return false;
+    for (let index = 0; index < left.length; index += 1) {
+      if (!sameJsonValue(left[index], rightArray[index])) return false;
+    }
+    return true;
+  }
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const leftKeys = Object.keys(leftRecord).filter((key) => leftRecord[key] !== undefined);
+  const rightKeys = Object.keys(rightRecord).filter((key) => rightRecord[key] !== undefined);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.hasOwn(rightRecord, key)) return false;
+    if (!sameJsonValue(leftRecord[key], rightRecord[key])) return false;
+  }
+  return true;
+}
+
+function deriveLegacyProjectOverridesEncoded(projectSettingsOverrides: unknown): {
+  readonly projectAgentBrowserAccessOverrides: Record<string, unknown>;
+  readonly projectAutoPullOverrides: Record<string, unknown>;
+  readonly projectScriptOverrides: Record<string, unknown>;
+} {
+  const projectAgentBrowserAccessOverrides: Record<string, unknown> = {};
+  const projectAutoPullOverrides: Record<string, unknown> = {};
+  const projectScriptOverrides: Record<string, unknown> = {};
+  if (isPlainJsonRecord(projectSettingsOverrides)) {
+    for (const [projectId, rawEntry] of Object.entries(projectSettingsOverrides)) {
+      if (!isPlainJsonRecord(rawEntry)) continue;
+      if (rawEntry.enableAgentBrowserAccess !== undefined) {
+        projectAgentBrowserAccessOverrides[projectId] = rawEntry.enableAgentBrowserAccess;
+      }
+      if (rawEntry.defaultAutoPull !== undefined) {
+        projectAutoPullOverrides[projectId] = rawEntry.defaultAutoPull;
+      }
+      if (rawEntry.defaultProjectScripts !== undefined) {
+        projectScriptOverrides[projectId] = rawEntry.defaultProjectScripts;
+      }
+    }
+  }
+  return {
+    projectAgentBrowserAccessOverrides,
+    projectAutoPullOverrides,
+    projectScriptOverrides,
+  };
+}
+
+function stripDefaultEncodedServerSettings(
+  encoded: Readonly<Record<string, unknown>>,
+): SparseServerSettings {
+  const derivedLegacy = deriveLegacyProjectOverridesEncoded(encoded.projectSettingsOverrides);
+  const sparse: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(encoded)) {
+    if (value === undefined) continue;
+    if (
+      key === "projectAgentBrowserAccessOverrides" ||
+      key === "projectAutoPullOverrides" ||
+      key === "projectScriptOverrides"
+    ) {
+      if (!sameJsonValue(value, derivedLegacy[key])) {
+        sparse[key] = value;
+      }
+      continue;
+    }
+    const defaultValue = ENCODED_DEFAULT_SERVER_SETTINGS[key];
+    if (
+      SPARSE_NESTED_SETTINGS_KEYS.has(key) &&
+      isPlainJsonRecord(value) &&
+      isPlainJsonRecord(defaultValue)
+    ) {
+      const nested: Record<string, unknown> = {};
+      for (const [subKey, subValue] of Object.entries(value)) {
+        if (subValue !== undefined && !sameJsonValue(subValue, defaultValue[subKey])) {
+          nested[subKey] = subValue;
+        }
+      }
+      if (Object.keys(nested).length > 0) {
+        sparse[key] = nested;
+      }
+      continue;
+    }
+    if (!sameJsonValue(value, defaultValue)) {
+      sparse[key] = value;
+    }
+  }
+  return sparse;
+}
+
+function hydrateSparseEncodedServerSettings(sparse: SparseServerSettings): Record<string, unknown> {
+  const derivedLegacy = deriveLegacyProjectOverridesEncoded(sparse.projectSettingsOverrides);
+  const hydrated: Record<string, unknown> = { ...sparse };
+  for (const key of LEGACY_PROJECT_OVERRIDE_KEYS) {
+    if (!Object.hasOwn(hydrated, key) && Object.keys(derivedLegacy[key]).length > 0) {
+      hydrated[key] = derivedLegacy[key];
+    }
+  }
+  return hydrated;
+}
+
+export function encodeSparseServerSettings(settings: ServerSettings): SparseServerSettings {
+  return stripDefaultEncodedServerSettings(
+    encodeServerSettingsJson(settings) as Readonly<Record<string, unknown>>,
+  );
+}
+
+export function decodeSparseServerSettings(sparse: SparseServerSettings): ServerSettings {
+  return decodeServerSettingsJson(hydrateSparseEncodedServerSettings(sparse));
+}
+
+export function diffServerSettingsWire(
+  previous: ServerSettings,
+  next: ServerSettings,
+): ServerSettingsWirePatch {
+  const previousSparse = encodeSparseServerSettings(previous);
+  const nextSparse = encodeSparseServerSettings(next);
+  const set: Record<string, unknown> = {};
+  const reset: Array<string> = [];
+  for (const [key, value] of Object.entries(nextSparse)) {
+    if (!Object.hasOwn(previousSparse, key) || !sameJsonValue(previousSparse[key], value)) {
+      set[key] = value;
+    }
+  }
+  for (const key of Object.keys(previousSparse)) {
+    if (!Object.hasOwn(nextSparse, key)) {
+      reset.push(key);
+    }
+  }
+  return reset.length > 0 ? { set, reset } : { set };
+}
+
+export function applyServerSettingsWirePatch(
+  current: ServerSettings,
+  patch: ServerSettingsWirePatch,
+): ServerSettings {
+  const nextSparse: Record<string, unknown> = { ...encodeSparseServerSettings(current) };
+  if (patch.reset !== undefined) {
+    for (const key of patch.reset) {
+      delete nextSparse[key];
+    }
+  }
+  for (const [key, value] of Object.entries(patch.set)) {
+    nextSparse[key] = value;
+  }
+  return decodeSparseServerSettings(nextSparse);
+}
+
+// `toCodecJson` turns `Schema.Unknown` into a recursive JSON check of the whole tree.
+const ParsedJsonSettings = Schema.declare((_: unknown): _ is unknown => true, {
+  toCodecJson: () => undefined,
+});
+
+const ServerSettingsWireSchema = ServerSettings.mapFields((fields) => ({
+  ...fields,
+  sparseWire: Schema.optionalKey(Schema.Literal(true)),
+}));
+const ServerSettingsWireJsonCodec = Schema.toCodecJson(ServerSettingsWireSchema);
+type EncodedServerSettingsWire = typeof ServerSettingsWireJsonCodec.Encoded;
+
+/** Opt-in sparse wire envelope for `server.updateSettings`; decodes transparently to `ServerSettings`. */
+export const ServerSettingsUpdateResult = ParsedJsonSettings.pipe(
+  Schema.decodeTo(ServerSettingsWireJsonCodec, {
+    decode: SchemaGetter.transform((raw: unknown): EncodedServerSettingsWire => {
+      if (
+        isPlainJsonRecord(raw) &&
+        raw._tag === "SparseServerSettings" &&
+        isPlainJsonRecord(raw.settings)
+      ) {
+        return hydrateSparseEncodedServerSettings(raw.settings) as EncodedServerSettingsWire;
+      }
+      return raw as EncodedServerSettingsWire;
+    }),
+    encode: SchemaGetter.transform((encoded: EncodedServerSettingsWire): unknown => {
+      if (isPlainJsonRecord(encoded) && encoded.sparseWire === true) {
+        const { sparseWire: _sparseWire, ...rest } = encoded;
+        return {
+          _tag: "SparseServerSettings" as const,
+          settings: stripDefaultEncodedServerSettings(rest),
+        };
+      }
+      return encoded;
+    }),
+  }),
+);
 
 export const providerInstanceConfigEnabledFlag = (config: unknown): boolean | undefined => {
   if (config === null || typeof config !== "object" || Array.isArray(config)) {
@@ -1736,7 +2049,7 @@ export const providerInstanceConfigEnabledFlag = (config: unknown): boolean | un
 
 // Must match each driver's enabled decoding default.
 const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  ["cursor", "grok", "fx", "kiro", "muse", "pi", "opencode", "antigravity"].map((driver) =>
+  ["cursor", "fx", "kiro", "muse", "pi", "opencode", "antigravity"].map((driver) =>
     ProviderDriverKind.make(driver),
   ),
 );
@@ -1754,6 +2067,7 @@ const defaultEnabledForDriver = (driver: ProviderDriverKind): boolean =>
 export const resolveProviderInstanceEnabled = (
   instance: Pick<ProviderInstanceConfig, "driver" | "enabled" | "config">,
 ): boolean => {
+  if (instance.driver === "grok") return false;
   const configEnabled = providerInstanceConfigEnabledFlag(instance.config);
   if (instance.enabled === false || configEnabled === false) {
     return false;
@@ -1766,14 +2080,15 @@ export const resolveProjectProviderInstanceEnabled = (
   projectId: ProjectId | null,
   instanceId: ProviderInstanceId,
 ): boolean => {
+  const instanceConfig = Object.hasOwn(settings.providerInstances, instanceId)
+    ? settings.providerInstances[instanceId]
+    : undefined;
+  if (instanceConfig?.driver === "grok") return false;
   const override =
     projectId === null
       ? undefined
       : settings.projectSettingsOverrides[projectId]?.providerInstances?.[instanceId]?.enabled;
   if (override !== undefined) return override;
-  const instanceConfig = Object.hasOwn(settings.providerInstances, instanceId)
-    ? settings.providerInstances[instanceId]
-    : undefined;
   return instanceConfig !== undefined
     ? resolveProviderInstanceEnabled(instanceConfig)
     : isUnconfiguredDefaultInstanceEnabled(instanceId);
@@ -1983,6 +2298,7 @@ export const ServerSettingsPatch = Schema.Struct({
       openai: Schema.optionalKey(SettingsSecretValue),
       xai: Schema.optionalKey(SettingsSecretValue),
       openrouter: Schema.optionalKey(SettingsSecretValue),
+      elevenlabs: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),
@@ -2021,6 +2337,7 @@ export const ServerSettingsPatch = Schema.Struct({
   enableAgentDeviceAccess: Schema.optionalKey(Schema.Boolean),
   enableDeviceSupport: Schema.optionalKey(Schema.Boolean),
   deviceOnboardingCompleted: Schema.optionalKey(Schema.Boolean),
+  githubStarPromptDismissed: Schema.optionalKey(Schema.Boolean),
   deviceHosts: Schema.optionalKey(SshDeviceHostConfigs),
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
@@ -2037,9 +2354,12 @@ export const ServerSettingsPatch = Schema.Struct({
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
+  threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
+  mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
+  dismissedMcpSignIns: Schema.optionalKey(Schema.Array(Schema.String)),
   backgroundActivity: Schema.optionalKey(
     Schema.Struct({
       schemaVersion: Schema.optionalKey(Schema.Literal(1)),
@@ -2056,6 +2376,7 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultAppearance: Schema.optionalKey(DefaultAppearancePreference),
   defaultAppearanceSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   environmentIcon: Schema.optionalKey(Schema.NullOr(EnvironmentMachineKind)),
+  environmentName: Schema.optionalKey(EnvironmentName),
   defaultThreadEnvMode: Schema.optionalKey(Schema.NullOr(ThreadEnvMode)),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   worktreeSubmodules: Schema.optionalKey(Schema.NullOr(WorktreeSubmodules)),
@@ -2113,6 +2434,12 @@ export const ServerSettingsPatch = Schema.Struct({
   usageModelAliases: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
+  /**
+   * Each entry replaces one server; `null` removes it. A sensitive variable
+   * sent back with `valueRedacted` and no value keeps its stored secret.
+   */
+  mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
+  disabledSkills: Schema.optionalKey(DisabledSkills),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
@@ -2147,7 +2474,9 @@ export function requiredScopesForServerSettingsPatch(
       key === "providerInstances" ||
       key === "usageLimitSources" ||
       key === "textGenerators" ||
-      key === "secretProviders"
+      key === "secretProviders" ||
+      // A server is a command T3 runs for every agent, like a provider binary.
+      key === "mcpServers"
     ) {
       changesProviders = true;
     } else {
@@ -2159,6 +2488,14 @@ export function requiredScopesForServerSettingsPatch(
   // Removing a secret provider also clears the settings fields that read from it.
   if (Object.values(patch.secretProviders ?? {}).some((entry) => entry === null)) {
     changesSettings = true;
+  }
+  // A project's own server is a command too. Switching an inherited one on or off is a setting.
+  if (
+    Object.values(patch.projectSettingsOverrides ?? {}).some((entry) =>
+      Object.values(entry?.mcpServers ?? {}).some((server) => server.transport !== undefined),
+    )
+  ) {
+    changesProviders = true;
   }
   return [
     ...(changesSettings || (!changesProviders && !changesAccess) ? [AuthSettingsWriteScope] : []),
@@ -2189,11 +2526,15 @@ export const ClientSettingsPatch = Schema.Struct({
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   upstreamT3UpdateAlert: Schema.optionalKey(Schema.Boolean),
   graphifyEnabled: Schema.optionalKey(Schema.Boolean),
+  cavemanEnabled: Schema.optionalKey(Schema.Boolean),
+  shortSystemPrompt: Schema.optionalKey(Schema.Boolean),
   thinkingAnimation: Schema.optionalKey(ThinkingAnimation),
   thinkingWords: Schema.optionalKey(Schema.Boolean),
   showGraphifyButton: Schema.optionalKey(Schema.Boolean),
   showVoiceButton: Schema.optionalKey(Schema.Boolean),
   showProviderLimit: Schema.optionalKey(Schema.Boolean),
+  showThreadTabs: Schema.optionalKey(Schema.Boolean),
+  providerOrder: Schema.optionalKey(Schema.Array(Schema.String)),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),
   htmlPreviewWidth: Schema.optionalKey(HtmlPreviewWidth),
@@ -2225,6 +2566,7 @@ export const ClientSettingsPatch = Schema.Struct({
   environmentIdentificationMode: Schema.optionalKey(EnvironmentIdentificationMode),
   glassOpacity: Schema.optionalKey(GlassOpacity),
   onboardingCompletedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  githubStarPromptDismissed: Schema.optionalKey(Schema.Boolean),
   fontSizeInterface: Schema.optionalKey(InterfaceFontSize),
   fontSizePrompt: Schema.optionalKey(PromptFontSize),
   fontSizeCode: Schema.optionalKey(CodeFontSize),
@@ -2248,12 +2590,16 @@ export const ClientSettingsPatch = Schema.Struct({
   proactivePanelsEnabled: Schema.optionalKey(Schema.Boolean),
   showSkillsInSlashMenu: Schema.optionalKey(Schema.Boolean),
   boringSidebarEnabled: Schema.optionalKey(Schema.Boolean),
+  customAgents: Schema.optionalKey(Schema.Array(CustomAgent)),
   boringSidebarMultilineRows: Schema.optionalKey(Schema.Boolean),
+  threadPopoutWindowsEnabled: Schema.optionalKey(Schema.Boolean),
   toolCallVisibility: Schema.optionalKey(ToolCallVisibility),
   screenReaderAnnouncements: Schema.optionalKey(ScreenReaderAnnouncements),
   screenReaderWindowTitle: Schema.optionalKey(Schema.Boolean),
   threadDetailsUsageEnabled: Schema.optionalKey(Schema.Boolean),
   threadDetailsItems: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
+  threadDetailsOrder: Schema.optionalKey(Schema.Array(Schema.String)),
+  sidebarRowLayout: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   sidebarWorkingShelfEnabled: Schema.optionalKey(Schema.Boolean),
   sidebarProjectGroupingMode: Schema.optionalKey(SidebarProjectGroupingMode),
   sidebarProjectGroupingOverrides: Schema.optionalKey(
@@ -2265,6 +2611,7 @@ export const ClientSettingsPatch = Schema.Struct({
   voiceMicrophone: Schema.optionalKey(Schema.String),
   voiceMicrophones: Schema.optionalKey(Schema.Array(VoiceMicrophoneEntry)),
   voiceShortcutMode: Schema.optionalKey(VoiceShortcutMode),
+  readAloud: Schema.optionalKey(ReadAloudSettings),
   speechLanguage: Schema.optionalKey(SpeechLanguage),
   speechTranslateToEnglish: Schema.optionalKey(Schema.Boolean),
   speechCustomWords: Schema.optionalKey(SpeechCustomWords),

@@ -85,7 +85,7 @@ export function CustomProviderPresetGrid({
           className="flex items-center gap-2 rounded-lg bg-primary/8 px-3 py-2.5 text-left text-sm font-medium text-foreground ring-2 ring-inset ring-primary/40 hover:bg-primary/12 dark:bg-primary/15"
         >
           <PresetLogo preset={BLANK_CUSTOM_PRESET} />
-          <span className="truncate">{gt("Custom API…")}</span>
+          <span className="truncate">{gt`Custom API…`}</span>
         </button>
         {CUSTOM_PROVIDER_PRESETS.map((preset) => (
           <button
@@ -132,11 +132,11 @@ export function CustomProviderQuickAddForm({
   const urlValid = /^https?:\/\/[^\s/]+/i.test(trimmedUrl);
   const keyMissing = !preset.local && apiKey.trim().length === 0;
   const error = !trimmedName
-    ? gt("Give it a name.")
+    ? gt`Give it a name.`
     : !urlValid
-      ? gt("Enter the API URL (http:// or https://).")
+      ? gt`Enter the API URL (http:// or https://).`
       : keyMissing && preset.id !== "custom"
-        ? gt("Paste your API key.")
+        ? gt`Paste your API key.`
         : null;
 
   const save = async () => {
@@ -169,18 +169,18 @@ export function CustomProviderQuickAddForm({
       const failure = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not add {name}", { name: trimmedName }),
+        title: gt`Could not add ${{ name: trimmedName }}`,
         description:
           failure instanceof Error
             ? (thrownErrorMessage(failure, resolveMessage) ?? failure.message)
-            : gt("The settings update failed."),
+            : gt`The settings update failed.`,
       });
       return;
     }
     toastManager.add({
       type: "success",
-      title: gt("{name} added", { name: trimmedName }),
-      description: gt("Its usable models show up in the model picker in a few seconds."),
+      title: gt`${{ name: trimmedName }} added`,
+      description: gt`Its usable models show up in the model picker in a few seconds.`,
     });
     onAdded(brandedId);
   };
@@ -194,7 +194,7 @@ export function CustomProviderQuickAddForm({
             <PresetLogo preset={{ ...preset, name: trimmedName || preset.name }} />
             <div className="min-w-0">
               <div className="text-sm font-semibold text-foreground">
-                {preset.name || gt("Custom API")}
+                {preset.name || gt`Custom API`}
               </div>
               {preset.note ? (
                 <div className="text-xs text-muted-foreground">{preset.note}</div>
@@ -202,17 +202,17 @@ export function CustomProviderQuickAddForm({
             </div>
           </div>
           <label className={field}>
-            {gt("Name")}
+            {gt`Name`}
             <Input size="sm" value={name} onChange={(event) => setName(event.target.value)} />
           </label>
           <label className={field}>
-            {gt("API key")}
+            {gt`API key`}
             <Input
               size="sm"
               type="password"
               autoComplete="off"
               value={apiKey}
-              placeholder={preset.local ? gt("Optional for local services") : "sk-…"}
+              placeholder={preset.local ? gt`Optional for local services` : "sk-…"}
               onChange={(event) => setApiKey(event.target.value)}
             />
             {preset.keyUrl ? (
@@ -222,12 +222,12 @@ export function CustomProviderQuickAddForm({
                 target="_blank"
                 rel="noreferrer"
               >
-                {gt("Get a key")}
+                {gt`Get a key`}
               </a>
             ) : null}
           </label>
           <label className={field}>
-            {gt("API URL (OpenAI-compatible)")}
+            {gt`API URL (OpenAI-compatible)`}
             <Input
               size="sm"
               value={baseUrl}
@@ -237,20 +237,20 @@ export function CustomProviderQuickAddForm({
             />
           </label>
           <label className={field}>
-            {gt("Website (for the logo)")}
+            {gt`Website (for the logo)`}
             <Input
               size="sm"
               value={website}
-              placeholder={gt("Optional, e.g. example.com")}
+              placeholder={gt`Optional, e.g. example.com`}
               spellCheck={false}
               onChange={(event) => setWebsite(event.target.value)}
             />
           </label>
           <label className="flex items-center justify-between gap-3 text-sm text-foreground">
             <span>
-              <span className="font-medium">{gt("Only usable models")}</span>
+              <span className="font-medium">{gt`Only usable models`}</span>
               <span className="block text-xs text-muted-foreground">
-                {gt("Hides paid models on free accounts, used-up limits and non-chat models.")}
+                {gt`Hides paid models on free accounts, used-up limits and non-chat models.`}
               </span>
             </span>
             <Switch checked={onlyUsable} onCheckedChange={setOnlyUsable} />
@@ -260,10 +260,10 @@ export function CustomProviderQuickAddForm({
       </WizardPanel>
       <WizardFooter>
         <Button variant="outline" size="sm" disabled={saving} onClick={onBack}>
-          {gt("Back")}
+          {gt`Back`}
         </Button>
         <Button size="sm" disabled={saving} onClick={() => void save()}>
-          {saving ? gt("Adding...") : gt("Add provider")}
+          {saving ? gt`Adding...` : gt`Add provider`}
         </Button>
       </WizardFooter>
     </>

@@ -34,6 +34,7 @@ const readCatalog = <E>(
       return models.map((model) => {
         const providerName = providerNames.get(model.providerID);
         const baseCost = model.cost.find((cost) => cost.tier === undefined);
+        const contextWindowTokens = model.limit?.input ?? model.limit?.context;
         return {
           providerID: model.providerID,
           id: model.id,
@@ -44,6 +45,11 @@ const readCatalog = <E>(
           released: model.time.released,
           deprecated: model.status === "deprecated",
           ...(baseCost ? { price: openCodePrice(baseCost) } : {}),
+          ...(typeof contextWindowTokens === "number" &&
+          Number.isInteger(contextWindowTokens) &&
+          contextWindowTokens > 0
+            ? { contextWindowTokens }
+            : {}),
         };
       });
     }),

@@ -216,7 +216,7 @@ function inferDefaultVariant(
   return undefined;
 }
 
-/** Without an inferable default, a Default choice lets the user go back to sending no variant. */
+/** The Default choice sends no variant, so a user who picked a level can return to OpenCode's own default. */
 function openCodeVariantDescriptors(
   providerID: string,
   variants: ReadonlyArray<string>,
@@ -233,11 +233,8 @@ function openCodeVariantDescriptors(
       id: "variant",
       label: "Reasoning",
       type: "select",
-      options:
-        inferred === undefined
-          ? [{ id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" }, ...options]
-          : options,
-      currentValue: inferred ?? DEFAULT_VARIANT_CHOICE_ID,
+      options: [{ id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" }, ...options],
+      currentValue: DEFAULT_VARIANT_CHOICE_ID,
     },
   ];
 }
@@ -393,12 +390,18 @@ function flattenOpenCodeModels(
 
       const subProvider = nonEmptyTrimmed(provider.name);
       const released = Date.parse(model.release_date);
+      const contextWindowTokens = model.limit?.input ?? model.limit?.context;
       entries.push({
         model: {
           slug: `${provider.id}/${model.id}`,
           name,
           ...(subProvider ? { subProvider } : {}),
           isCustom: false,
+          ...(typeof contextWindowTokens === "number" &&
+          Number.isInteger(contextWindowTokens) &&
+          contextWindowTokens > 0
+            ? { contextWindowTokens }
+            : {}),
           capabilities: openCodeCapabilitiesForModel({
             providerID: provider.id,
             model,
@@ -531,6 +534,7 @@ export interface OpenCode2Model extends OpenCodeRelease {
   readonly name: string;
   readonly providerName?: string;
   readonly variants: ReadonlyArray<{ readonly id: string }>;
+  readonly contextWindowTokens?: number;
 }
 
 // Sub-provider names distinguish overlapping catalog entries.
@@ -553,6 +557,10 @@ const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>
         model.name,
         model.providerName,
         model.variants.map((variant) => variant.id).toSorted(),
+        model.family,
+        model.released,
+        model.deprecated,
+        model.price,
       ]),
     )
     .toSorted()
@@ -928,6 +936,9 @@ export function openCode2ProviderModels(
             name: model.name,
             ...(subProvider ? { subProvider } : {}),
             isCustom: false,
+            ...(model.contextWindowTokens !== undefined
+              ? { contextWindowTokens: model.contextWindowTokens }
+              : {}),
             capabilities: openCode2ModelCapabilities(model),
           },
           release: model,

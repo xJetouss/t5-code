@@ -1,6 +1,10 @@
 // T5 Code: Settings → Routing. Which model handles which kind of task; "Other" is the fallback
 // when a provider's API fails.
-import type { TaskRouting, TaskRoutingRoute } from "@t3tools/contracts";
+import {
+  IMPROVE_PROMPT_ROUTE_TASK,
+  type TaskRouting,
+  type TaskRoutingRoute,
+} from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
@@ -56,7 +60,7 @@ export function TaskRoutingSettings() {
   const save = (next: Partial<TaskRouting>) =>
     updateSettings({ taskRouting: { ...routing, ...next } });
 
-  const setRoute = (task: RoutingTask, value: string | null) => {
+  const setRoute = (task: RoutingTask | typeof IMPROVE_PROMPT_ROUTE_TASK, value: string | null) => {
     const others = routing.routes.filter((route) => route.task !== task);
     if (!value || value === NONE) {
       save({ routes: others });
@@ -68,28 +72,28 @@ export function TaskRoutingSettings() {
     save({ routes: [...others, route] });
   };
 
-  const valueFor = (task: RoutingTask) => {
+  const valueFor = (task: RoutingTask | typeof IMPROVE_PROMPT_ROUTE_TASK) => {
     const route = routing.routes.find((candidate) => candidate.task === task);
     return route ? `${route.instanceId}${SEPARATOR}${route.model}` : NONE;
   };
 
   const labelFor = (value: string | null) => {
     if (!value || value === NONE) {
-      return gt("Not set");
+      return gt`Not set`;
     }
     const [instanceId, model] = value.split(SEPARATOR);
     const entry = entries.find((candidate) => candidate.instanceId === instanceId);
     const modelName = entry?.models.find((candidate) => candidate.slug === model)?.name ?? model;
     return entry
       ? `${entry.displayName} · ${modelName}`
-      : gt("{model} (unavailable)", { model: model ?? "" });
+      : gt`${{ model: model ?? "" }} (unavailable)`;
   };
 
   return (
     <SettingsPageContainer>
-      <SettingsSection id="routing" title={gt("Routing")}>
+      <SettingsSection id="routing" title={gt`Routing`}>
         <SettingsRow
-          title={gt("Pick the model by task")}
+          title={gt`Pick the model by task`}
           description={
             <T>
               A new chat looks at your first message (coding, debugging, planning, …) and starts on
@@ -100,12 +104,12 @@ export function TaskRoutingSettings() {
             <Switch
               checked={routing.enabled}
               onCheckedChange={(checked) => save({ enabled: checked })}
-              aria-label={gt("Pick the model by task")}
+              aria-label={gt`Pick the model by task`}
             />
           }
         />
         <SettingsRow
-          title={gt("Fallback when an API fails")}
+          title={gt`Fallback when an API fails`}
           description={
             <T>
               When a custom provider's API is down or out of quota, the request goes to the “Other /
@@ -116,13 +120,13 @@ export function TaskRoutingSettings() {
             <Switch
               checked={routing.fallbackEnabled}
               onCheckedChange={(checked) => save({ fallbackEnabled: checked })}
-              aria-label={gt("Fallback when an API fails")}
+              aria-label={gt`Fallback when an API fails`}
             />
           }
         />
       </SettingsSection>
 
-      <SettingsSection id="routing-models" title={gt("Model per task")}>
+      <SettingsSection id="routing-models" title={gt`Model per task`}>
         {TASK_ROUTING_TASKS.map((task) => (
           <SettingsRow
             key={task}
@@ -151,7 +155,32 @@ export function TaskRoutingSettings() {
         ))}
       </SettingsSection>
 
-      <SettingsSection id="routing-test" title={gt("Try it")}>
+      <SettingsSection id="routing-improve-prompt" title={gt`Improve prompt`}>
+        <SettingsRow
+          title={gt`Model that improves prompts`}
+          description={gt`Select text in the composer, right-click and choose Improve prompt: this model rewrites it.`}
+          control={
+            <Select
+              value={valueFor(IMPROVE_PROMPT_ROUTE_TASK)}
+              onValueChange={(value) => setRoute(IMPROVE_PROMPT_ROUTE_TASK, value)}
+            >
+              <SelectTrigger size="sm" className="min-w-56" aria-label={gt`Improve prompt model`}>
+                <SelectValue>{(value: string | null) => labelFor(value)}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem value={NONE}>
+                  <T>Not set (text generation model)</T>
+                </SelectItem>
+                {entries.map((entry) => (
+                  <ProviderModelGroup key={entry.instanceId} entry={entry} />
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection id="routing-test" title={gt`Try it`}>
         <RoutingTester />
       </SettingsSection>
     </SettingsPageContainer>
@@ -189,11 +218,11 @@ function RoutingTester() {
   const task = text.trim() ? classifyTask(text) : null;
   return (
     <SettingsRow
-      title={gt("Which task is this?")}
+      title={gt`Which task is this?`}
       description={
         task ? (
           <span className="font-medium text-foreground">
-            {gt("Task: {task}", { task: m(ROUTING_TASK_LABELS[task].label) })}
+            {gt`Task: ${{ task: m(ROUTING_TASK_LABELS[task].label) }}`}
           </span>
         ) : (
           <T>Type a message to see which task routing would pick.</T>
@@ -204,7 +233,7 @@ function RoutingTester() {
           size="sm"
           className="min-w-56"
           value={text}
-          placeholder={gt("e.g. Why does my build fail?")}
+          placeholder={gt`e.g. Why does my build fail?`}
           onChange={(event) => setText(event.target.value)}
         />
       }

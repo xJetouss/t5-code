@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { WORKFLOW_TEMPLATES } from "./workflowTemplates";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
@@ -1790,6 +1791,34 @@ function ScheduledTaskEditorForm({
             <p className="text-xs text-destructive" role="status">
               <T>This scheduled task no longer exists.</T>
             </p>
+          ) : null}
+          {draft.editingId === null ? (
+            <Field label={gt`Start from a prebuilt agent`} htmlFor="scheduled-task-template">
+              <div id="scheduled-task-template" className="grid gap-1.5 sm:grid-cols-2">
+                {WORKFLOW_TEMPLATES.map((template) => (
+                  <button
+                    key={template.id}
+                    type="button"
+                    className="flex flex-col gap-0.5 rounded-lg border px-2.5 py-1.5 text-start text-xs transition-colors hover:bg-accent"
+                    onClick={() =>
+                      setDraft((current) => ({
+                        ...current,
+                        title: messages(template.title),
+                        prompt: template.prompt,
+                        scheduleMode: template.scheduleMode,
+                        timeOfDay: template.timeOfDay ?? current.timeOfDay,
+                        weekdays: template.weekdays ? new Set(template.weekdays) : current.weekdays,
+                        intervalMinutes: template.intervalMinutes ?? current.intervalMinutes,
+                        interactionMode: template.planOnly ? "plan" : "default",
+                      }))
+                    }
+                  >
+                    <span className="font-medium">{messages(template.title)}</span>
+                    <span className="text-muted-foreground">{messages(template.description)}</span>
+                  </button>
+                ))}
+              </div>
+            </Field>
           ) : null}
           <Field label={gt`Name`} htmlFor="scheduled-task-title">
             <Input

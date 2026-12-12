@@ -30,6 +30,16 @@ export const CustomAgent = Schema.Struct({
   /** The most this agent may do without asking, e.g. read-only for a reviewer. */
   runtimeMode: Schema.optionalKey(RuntimeMode),
   planFirst: Schema.optionalKey(Schema.Boolean),
+  /** How it talks: concise, detailed, friendly, formal, teacher. */
+  tone: Schema.optionalKey(Schema.String),
+  /** The language it answers in; left out: the user's. */
+  language: Schema.optionalKey(Schema.String),
+  /** How answers are shaped: bullets, prose, code only, table. */
+  outputFormat: Schema.optionalKey(Schema.String),
+  /** Files, folders or URLs it reads before it starts. */
+  knowledge: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Checks its own work (tests, build, a re-read) before it says it is done. */
+  verify: Schema.optionalKey(Schema.Boolean),
   /** The store preset it came from, if any. */
   presetId: Schema.optionalKey(Schema.String),
 });

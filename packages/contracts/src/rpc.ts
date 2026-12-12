@@ -445,12 +445,15 @@ import { PromptImproveInput, PromptImproveResult } from "./promptImprover.ts";
 import {
   LocalModelActionResult,
   LocalModelDownloadInput,
+  LocalModelSearchInput,
+  LocalModelSearchResult,
   LocalModelsSnapshot,
   PlainChatPollInput,
   PlainChatPollResult,
   PlainChatStartInput,
   PlainChatStartResult,
 } from "./localModels.ts";
+import { TrainingActionResult, TrainingStartInput, TrainingStatus } from "./training.ts";
 import {
   UsageLimitSourceError,
   ProviderConsumeResetCreditInput,
@@ -698,6 +701,11 @@ export const WS_METHODS = {
   promptImprove: "prompt.improve",
   localModelsSnapshot: "localModels.snapshot",
   localModelsDownload: "localModels.download",
+  localModelsSearch: "localModels.search",
+  trainingStatus: "training.status",
+  trainingSetup: "training.setup",
+  trainingStart: "training.start",
+  trainingStop: "training.stop",
   plainChatStart: "plainChat.start",
   plainChatPoll: "plainChat.poll",
   plainChatStop: "plainChat.stop",
@@ -1359,6 +1367,36 @@ const WsLocalModelsSnapshotRpc = Rpc.make(WS_METHODS.localModelsSnapshot, {
 const WsLocalModelsDownloadRpc = Rpc.make(WS_METHODS.localModelsDownload, {
   payload: LocalModelDownloadInput,
   success: LocalModelActionResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsLocalModelsSearchRpc = Rpc.make(WS_METHODS.localModelsSearch, {
+  payload: LocalModelSearchInput,
+  success: LocalModelSearchResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsTrainingStatusRpc = Rpc.make(WS_METHODS.trainingStatus, {
+  payload: Schema.Struct({}),
+  success: TrainingStatus,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsTrainingSetupRpc = Rpc.make(WS_METHODS.trainingSetup, {
+  payload: Schema.Struct({}),
+  success: TrainingActionResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsTrainingStartRpc = Rpc.make(WS_METHODS.trainingStart, {
+  payload: TrainingStartInput,
+  success: TrainingActionResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsTrainingStopRpc = Rpc.make(WS_METHODS.trainingStop, {
+  payload: Schema.Struct({ id: Schema.String }),
+  success: TrainingActionResult,
   error: EnvironmentAuthorizationError,
 });
 
@@ -2898,6 +2936,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsPromptImproveRpc,
   WsLocalModelsSnapshotRpc,
   WsLocalModelsDownloadRpc,
+  WsLocalModelsSearchRpc,
+  WsTrainingStatusRpc,
+  WsTrainingSetupRpc,
+  WsTrainingStartRpc,
+  WsTrainingStopRpc,
   WsPlainChatStartRpc,
   WsPlainChatPollRpc,
   WsPlainChatStopRpc,

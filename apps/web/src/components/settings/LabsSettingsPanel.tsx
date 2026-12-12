@@ -32,6 +32,7 @@ import {
 import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
+import { useThreadTabsStore } from "~/threadTabsStore";
 
 /** Features still settling in. */
 export function LabsSettingsPanel() {
@@ -41,6 +42,8 @@ export function LabsSettingsPanel() {
       <SettingsSection id="beta" title={gt`Beta`}>
         <BoringSidebarRow />
         <ThreadGroupsRow />
+        <AppTabsRow />
+        <TrainingTabRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         {/* Clerk is only mounted when this build has T3 Connect. */}
         {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
@@ -125,6 +128,50 @@ function BoringSidebarMultilineRow() {
             updateSettings({ boringSidebarMultilineRows: Boolean(checked) })
           }
           aria-label={gt`Two-line folder rows`}
+        />
+      }
+    />
+  );
+}
+
+/** T5 Code: tabs above the main area for threads and pages. */
+function AppTabsRow() {
+  const searchableSetting = useSearchableSetting();
+  const enabled = useThreadTabsStore((state) => state.enabled);
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...searchableSetting("app-tabs")}
+      devicePreference
+      description={gt`Tabs above the main area, like a browser. A tab holds a thread, Chats, Workflows or another page. Middle-click a thread or choose "Open in new tab" to add one; drag tabs to reorder them.`}
+      control={
+        <Switch
+          checked={enabled}
+          onCheckedChange={(checked) => useThreadTabsStore.getState().setEnabled(Boolean(checked))}
+          aria-label={gt`Tabs`}
+        />
+      }
+    />
+  );
+}
+
+/** T5 Code: the optional Training tab for fine-tuning local models. */
+function TrainingTabRow() {
+  const searchableSetting = useSearchableSetting();
+  const shown = useThreadTabsStore((state) => state.showTraining);
+  const gt = useGT();
+  return (
+    <SettingsRow
+      {...searchableSetting("training-tab")}
+      devicePreference
+      description={gt`A fifth tab, Training, beside Threads, Workflows, Agents and Chats: fine-tune local models on your own data with SFT, LoRA, QLoRA, DPO, ORPO, KTO or GRPO.`}
+      control={
+        <Switch
+          checked={shown}
+          onCheckedChange={(checked) =>
+            useThreadTabsStore.getState().setShowTraining(Boolean(checked))
+          }
+          aria-label={gt`Training tab`}
         />
       }
     />

@@ -40,6 +40,21 @@ icons!(
     "shield-alert",
     "square-pen",
     "panel-left",
+    "message-circle",
+    "cpu",
+    "layers",
+    "hard-drive",
+    "download",
+    "star",
+    "check",
+    "trash-2",
+    "send",
+    "external-link",
+    "x",
+    "columns-2",
+    "maximize-2",
+    "eye-off",
+    "gauge",
 );
 
 pub struct Icons;

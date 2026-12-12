@@ -1,0 +1,12 @@
+[package]
+name = "t5-forge"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Git remote parsing, the source control host registry and repository identities, as the Node server's source-control packages."
+
+[dependencies]
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+url = "2"

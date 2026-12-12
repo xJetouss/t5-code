@@ -1,4 +1,5 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
+import { useThreadTabsStore } from "../../threadTabsStore";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -1108,6 +1109,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     event.stopPropagation();
     onSettle(threadRef);
   };
+  // T5 Code: a middle click opens the thread in a new tab, like a link in a browser.
+  const handleMiddleClick = (event: React.MouseEvent) => {
+    if (event.button !== 1) return;
+    event.preventDefault();
+    useThreadTabsStore.getState().requestNewTab();
+    onThreadActivate(threadRef);
+  };
+  const preventMiddleScroll = (event: React.MouseEvent) => {
+    if (event.button === 1) event.preventDefault();
+  };
   const handleActionPointerDown = (event: ReactPointerEvent) => {
     if (!event.isPrimary || event.button !== 0) return;
     event.stopPropagation();
@@ -1855,6 +1866,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 outline ? "ps-3" : inFolder && "ps-9",
               )}
               onClick={handleClick}
+              onMouseDown={preventMiddleScroll}
+              onAuxClick={handleMiddleClick}
               onPointerEnter={intentPrefetch.onPointerEnter}
               onPointerLeave={intentPrefetch.onPointerLeave}
               onPointerDown={intentPrefetch.onPointerDown}
@@ -2109,6 +2122,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-busy={isRegeneratingTitle || undefined}
             className={rowSurfaceClassName}
             onClick={handleClick}
+            onMouseDown={preventMiddleScroll}
+            onAuxClick={handleMiddleClick}
             onPointerEnter={intentPrefetch.onPointerEnter}
             onPointerLeave={intentPrefetch.onPointerLeave}
             onPointerDown={intentPrefetch.onPointerDown}

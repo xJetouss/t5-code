@@ -129,7 +129,7 @@ export const readServerUsageLimits = Effect.fn("OpenCode2Client.usageLimits")(fu
     const windows: ServerProviderUsageWindow[] = [];
     if (go) {
       for (const [key, kind, label, duration] of [
-        ["rolling", "session", "Session", 300],
+        ["rolling", "session", "5 hour", 300],
         ["weekly", "weekly", "Weekly", 10080],
         ["monthly", "monthly", "Monthly", undefined],
       ] as const) {

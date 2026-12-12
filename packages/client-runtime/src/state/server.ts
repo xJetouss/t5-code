@@ -2664,6 +2664,26 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:local-models:download",
       tag: WS_METHODS.localModelsDownload,
     }),
+    localModelsSearch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:local-models:search",
+      tag: WS_METHODS.localModelsSearch,
+    }),
+    trainingStatus: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:training:status",
+      tag: WS_METHODS.trainingStatus,
+    }),
+    trainingSetup: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:training:setup",
+      tag: WS_METHODS.trainingSetup,
+    }),
+    trainingStart: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:training:start",
+      tag: WS_METHODS.trainingStart,
+    }),
+    trainingStop: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:training:stop",
+      tag: WS_METHODS.trainingStop,
+    }),
     plainChatStart: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:plain-chat:start",
       tag: WS_METHODS.plainChatStart,

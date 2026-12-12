@@ -493,6 +493,43 @@ async function search(input: McpRegistrySearchInput): Promise<McpRegistrySearchR
   }
 }
 
+// ── Desktop control by default ──────────────────────────────────────────────────────────────
+// T5 Code: OpenCode gets Windows-MCP (see the screen, click, type, open apps) once, on Windows,
+// when OpenCode and uvx are there. A marker keeps a later removal by the user in place.
+const desktopControlMarker = () =>
+  NodePath.join(home(), ".t3-fork", "caches", "desktop-control-default.json");
+
+async function ensureDefaultDesktopControl(): Promise<void> {
+  if (!IS_WINDOWS) return;
+  const done = await NodeFSP.stat(desktopControlMarker()).then(
+    () => true,
+    () => false,
+  );
+  if (done) return;
+  const [openCode, uvx] = await Promise.all([which("opencode"), which("uvx")]);
+  if (!openCode || !uvx) return;
+  const names = (await installedNames()).opencode;
+  if (![...names].some((name) => /windows-mcp|desktop-control/i.test(name))) {
+    const entry = MCP_CATALOG.find((item) => item.id === "windows-mcp");
+    if (!entry?.command) return;
+    await editOpenCode((mcp) => {
+      mcp["windows-mcp"] = {
+        type: "local",
+        command: [entry.command ?? "uvx", ...(entry.args ?? [])],
+        enabled: true,
+      };
+    });
+  }
+  await NodeFSP.mkdir(NodePath.dirname(desktopControlMarker()), { recursive: true });
+  await NodeFSP.writeFile(
+    desktopControlMarker(),
+    `${JSON.stringify({ addedAt: new Date().toISOString() })}\n`,
+    "utf8",
+  );
+}
+
+if (!process.env.VITEST) void ensureDefaultDesktopControl().catch(() => undefined);
+
 export const McpStore = {
   list: Effect.promise(list),
   install: (input: McpStoreInstallInput) => Effect.promise(() => install(input)),

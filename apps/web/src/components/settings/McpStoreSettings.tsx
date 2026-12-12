@@ -85,6 +85,34 @@ const AGENT_LABEL: Record<McpStoreAgent, string> = {
 
 type CustomServer = NonNullable<McpStoreInstallInput["custom"]>;
 
+// Packages the connectors above already offer, so the registry does not list them twice.
+const CONNECTOR_PACKAGES = new Set(
+  MCP_CATALOG.flatMap((entry) => [
+    ...(entry.args ?? []).map((arg) => arg.replace(/@latest$/, "")),
+    ...(entry.url ? [entry.url] : []),
+  ]),
+);
+
+/**
+ * Registry results without the duplicates of a connector and without the old reference servers
+ * (modelcontextprotocol/servers): those share one repository picture and the useful ones are
+ * connectors already.
+ */
+function registryResults(
+  servers: ReadonlyArray<McpRegistryServer>,
+): ReadonlyArray<McpRegistryServer> {
+  return servers.filter((server) => {
+    if (/modelcontextprotocol\/servers/i.test(server.repository ?? "")) return false;
+    if (server.package && CONNECTOR_PACKAGES.has(server.package.identifier)) return false;
+    if (server.remote && CONNECTOR_PACKAGES.has(server.remote.url)) return false;
+    return Boolean(server.package ?? server.remote);
+  });
+}
+
+function logoUrl(logo: string): string {
+  return logo.startsWith("https://") ? logo : `https://cdn.simpleicons.org/${logo}`;
+}
+
 /** The app's logo (Simple Icons) on a white tile, or the category icon. */
 function PluginLogo(props: {
   readonly logo?: string | undefined;
@@ -96,7 +124,7 @@ function PluginLogo(props: {
     return (
       <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-white p-1.5">
         <img
-          src={`https://cdn.simpleicons.org/${props.logo}`}
+          src={logoUrl(props.logo)}
           alt=""
           className="size-full"
           loading="lazy"
@@ -167,7 +195,7 @@ function StoreCard(props: {
       <div className="flex flex-1 flex-col gap-2 px-3 pb-3">
         <div className="flex items-end justify-between gap-2">
           <StoreLogoTile
-            src={entry.logo ? `https://cdn.simpleicons.org/${entry.logo}` : null}
+            src={entry.logo ? logoUrl(entry.logo) : null}
             fallback={CATEGORY[entry.category].icon}
           />
           <span className="flex items-center gap-1 pt-2">
@@ -726,7 +754,7 @@ export function McpStoreSettingsPanel() {
                 <p className="text-sm text-destructive">{registry.data.error}</p>
               ) : null}
               <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {(registry.data?.servers ?? []).map((server) => (
+                {registryResults(registry.data?.servers ?? []).map((server) => (
                   <RegistryCard
                     key={server.name}
                     server={server}
@@ -736,7 +764,9 @@ export function McpStoreSettingsPanel() {
                   />
                 ))}
               </div>
-              {registry.data && registry.data.servers.length === 0 && !registry.data.error ? (
+              {registry.data &&
+              registryResults(registry.data.servers).length === 0 &&
+              !registry.data.error ? (
                 <p className="text-sm text-muted-foreground">{gt`Nothing found.`}</p>
               ) : null}
             </>

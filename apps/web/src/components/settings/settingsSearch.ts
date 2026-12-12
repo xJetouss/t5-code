@@ -579,6 +579,18 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta boring sidebar folder rows multiline branch pull request details")],
   },
   {
+    id: "app-tabs",
+    title: msg("Tabs"),
+    to: "/settings/labs",
+    searchTerms: [msg("tabs tab bar browser bionic threads pages new tab")],
+  },
+  {
+    id: "training-tab",
+    title: msg("Training tab"),
+    to: "/settings/labs",
+    searchTerms: [msg("training fine-tune finetune sft lora qlora dpo grpo orpo kto train model")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",

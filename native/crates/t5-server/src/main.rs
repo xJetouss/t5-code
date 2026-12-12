@@ -97,6 +97,92 @@ fn store_failure(error: t5_store::ReadError, message: &str) -> Failure {
     }
 }
 
+/// How often a shell stream reads the events the Node server committed.
+const SHELL_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+/// Items a shell stream hands to the socket ahead of the client's acknowledgements.
+const SHELL_CHANNEL: usize = 4;
+
+fn shell_stream_failure(error: t5_store::shell_stream::StreamError) -> Failure {
+    match error {
+        t5_store::shell_stream::StreamError::Defect(why) => Failure::Die(why),
+        t5_store::shell_stream::StreamError::Failed(message) => Failure::Fail(json!({
+            "_tag": "OrchestrationV2GetShellSnapshotError",
+            "message": message,
+        })),
+    }
+}
+
+/// `orchestration.subscribeShell`, answered here unless `T5_RUST_SHELL_STREAM=0` sends it back
+/// to Node.
+fn shell_stream(router: Router, state_dir: &std::path::Path) -> Router {
+    let state_dir = state_dir.to_path_buf();
+    router
+        .stream("orchestration.subscribeShell", move |request| {
+            let state_dir = state_dir.clone();
+            async move {
+                let input = t5_store::shell_stream::decode_subscribe_input(&request.payload)
+                    .map_err(|invalid| Failure::Die(invalid.0))?;
+                let (mut stream, first) = tokio::task::spawn_blocking(move || {
+                    t5_store::Store::new(&state_dir).open_shell_stream(input)
+                })
+                .await
+                .map_err(|_| Failure::Die("opening the shell stream stopped".into()))?
+                .map_err(shell_stream_failure)?;
+                let (items, rx) = mpsc::channel(SHELL_CHANNEL);
+                tokio::spawn(async move {
+                    for item in first {
+                        if items.send(Ok(item)).await.is_err() {
+                            return;
+                        }
+                    }
+                    if stream.finished() {
+                        return;
+                    }
+                    loop {
+                        tokio::time::sleep(SHELL_POLL).await;
+                        if items.is_closed() {
+                            return;
+                        }
+                        // Live rows wait in the stream's buffer, the latest per row, until the
+                        // client has taken what was sent before (`bufferShellLiveStream`).
+                        let caught_up = items.capacity() == SHELL_CHANNEL;
+                        let Ok((back, polled)) = tokio::task::spawn_blocking(move || {
+                            let polled = stream.poll().and_then(|mut sent| {
+                                if caught_up {
+                                    sent.extend(stream.take()?);
+                                }
+                                Ok(sent)
+                            });
+                            (stream, polled)
+                        })
+                        .await
+                        else {
+                            return;
+                        };
+                        stream = back;
+                        match polled {
+                            Ok(polled) => {
+                                for item in polled {
+                                    if items.send(Ok(item)).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                let _ = items.send(Err(shell_stream_failure(error))).await;
+                                return;
+                            }
+                        }
+                    }
+                });
+                Ok(rx)
+            }
+        })
+        .claim("orchestration.subscribeShell", |_| {
+            std::env::var("T5_RUST_SHELL_STREAM").map_or(true, |value| value != "0")
+        })
+}
+
 /// One read of the orchestration projections (`t5-store`) as a unary method.
 fn store_read<I, D, R>(
     router: Router,
@@ -145,6 +231,23 @@ fn with_store_methods(router: Router, state_dir: &std::path::Path) -> Router {
         "Failed to load thread link metadata",
         t5_store::decode_thread_ids,
         |store, ids| store.thread_link_metadata(&ids),
+    );
+    let router = store_read(
+        router,
+        state_dir,
+        "orchestration.getThreadFamily",
+        "Failed to load the thread family",
+        t5_store::decode_family_input,
+        |store, input| store.thread_family(&input),
+    );
+    let router = shell_stream(router, state_dir);
+    let router = store_read(
+        router,
+        state_dir,
+        "orchestration.getArchivedShellSnapshot",
+        "Failed to load archived thread snapshot",
+        t5_store::decode_compact_input,
+        |store, input| store.archived_shell_snapshot(&input),
     );
     store_read(
         router,

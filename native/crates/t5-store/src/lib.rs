@@ -5,6 +5,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
+
+pub mod enrichment;
+pub mod projects;
+pub mod shell;
+pub mod shell_sql;
+pub mod shell_stream;
+pub mod shell_wire;
 use serde_json::{Map, Value, json};
 
 /// The projection database of a state folder.
@@ -28,7 +35,7 @@ impl From<rusqlite::Error> for ReadError {
 }
 
 /// An entity id (`TrimmedNonEmptyString`) as the output schema encodes it: trimmed, never blank.
-fn encode_id(id: &str) -> Result<String, ReadError> {
+pub(crate) fn encode_id(id: &str) -> Result<String, ReadError> {
     let trimmed = id.trim_matches(is_js_space);
     if trimmed.is_empty() {
         Err(ReadError::Encode(format!(
@@ -44,7 +51,7 @@ fn encode_id(id: &str) -> Result<String, ReadError> {
 pub struct InvalidPayload(pub String);
 
 /// JS `String.prototype.trim`'s whitespace.
-fn is_js_space(c: char) -> bool {
+pub(crate) fn is_js_space(c: char) -> bool {
     matches!(
         c,
         '\u{9}'..='\u{d}'
@@ -59,6 +66,54 @@ fn is_js_space(c: char) -> bool {
             | '\u{3000}'
             | '\u{feff}'
     )
+}
+
+/// `OrchestrationV2GetThreadFamilyInput`: `{threadId, compactShell?, compactIds?}`.
+pub struct FamilyInput {
+    pub thread_id: String,
+    pub compact_shell: bool,
+    pub compact_ids: bool,
+}
+
+/// `{compactShell?, compactIds?}`, the opt-ins of a shell snapshot read.
+pub struct CompactInput {
+    pub compact_shell: bool,
+    pub compact_ids: bool,
+}
+
+pub fn decode_compact_input(payload: &Value) -> Result<CompactInput, InvalidPayload> {
+    if !payload.is_object() {
+        return Err(InvalidPayload("the payload must be an object".into()));
+    }
+    let flag = |name: &str| match payload.get(name) {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(InvalidPayload(format!("{name} must be a boolean"))),
+    };
+    Ok(CompactInput {
+        compact_shell: flag("compactShell")?,
+        compact_ids: flag("compactIds")?,
+    })
+}
+
+pub fn decode_family_input(payload: &Value) -> Result<FamilyInput, InvalidPayload> {
+    let CompactInput {
+        compact_shell,
+        compact_ids,
+    } = decode_compact_input(payload)?;
+    let id = payload
+        .get("threadId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| InvalidPayload("threadId must be a string".into()))?
+        .trim_matches(is_js_space);
+    if id.is_empty() {
+        return Err(InvalidPayload("threadId must not be blank".into()));
+    }
+    Ok(FamilyInput {
+        thread_id: id.to_owned(),
+        compact_shell,
+        compact_ids,
+    })
 }
 
 /// `{threadIds: Array<ThreadId>}`, ids trimmed and non-blank as `TrimmedNonEmptyString` decodes.
@@ -143,6 +198,92 @@ impl Store {
         ))?;
         let rows = statement.query_map(rusqlite::params_from_iter(ids), row)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// `getThreadFamily`: the active threads that share the thread's root, read with the
+    /// application sequence in one transaction (`readOmittableShellRows`).
+    pub fn thread_family(&self, input: &FamilyInput) -> Result<Value, ReadError> {
+        let thread_id = input.thread_id.as_str();
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction()?;
+        let snapshot = shell::read_shell_snapshot(
+            &transaction,
+            &shell_sql::ShellOptions {
+                location: Some(shell_sql::Location::Active),
+                family_of: Some(thread_id.to_owned()),
+                ..shell_sql::ShellOptions::default()
+            },
+        )?;
+        let sequence: Option<i64> =
+            transaction.query_row(shell_sql::APPLICATION_SEQUENCE, [], |row| row.get(0))?;
+        transaction.commit()?;
+        let threads = snapshot
+            .threads
+            .iter()
+            .chain(&snapshot.archived_threads)
+            .map(shell::encode_shell)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut family = Map::new();
+        family.insert("snapshotSequence".into(), json!(sequence.unwrap_or(0)));
+        family.insert("threads".into(), Value::Array(threads));
+        Ok(Value::Object(shell_wire::compact_snapshot(
+            family,
+            &["threads"],
+            input.compact_shell,
+            input.compact_ids,
+        )))
+    }
+
+    /// `getArchivedShellSnapshot`: the live projects with their repository identities and the
+    /// archived threads, read with the application sequence in one transaction.
+    pub fn archived_shell_snapshot(&self, input: &CompactInput) -> Result<Value, ReadError> {
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction()?;
+        let snapshot = shell::read_shell_snapshot(
+            &transaction,
+            &shell_sql::ShellOptions {
+                location: Some(shell_sql::Location::Archive),
+                ..shell_sql::ShellOptions::default()
+            },
+        );
+        // Node decodes the thread rows after the transaction, so a project row that does not
+        // decode fails the read first.
+        let projects = projects::project_rows(&transaction)?;
+        let snapshot = snapshot?;
+        let sequence: Option<i64> =
+            transaction.query_row(shell_sql::APPLICATION_SEQUENCE, [], |row| row.get(0))?;
+        transaction.commit()?;
+        let (projects, _) = projects::enrich_project_shells(&projects)?;
+        let threads = snapshot
+            .archived_threads
+            .iter()
+            .map(shell::encode_shell)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Map::new();
+        out.insert(
+            "schemaVersion".into(),
+            json!(shell::PROJECTION_SCHEMA_VERSION),
+        );
+        out.insert("snapshotSequence".into(), json!(sequence.unwrap_or(0)));
+        out.insert("projects".into(), Value::Array(projects));
+        out.insert("threads".into(), Value::Array(threads));
+        Ok(Value::Object(shell_wire::compact_snapshot(
+            out,
+            &["projects", "threads"],
+            input.compact_shell,
+            input.compact_ids,
+        )))
+    }
+
+    /// `subscribeShell` for a subscriber without `afterSequence`: the stream and its first items.
+    pub fn open_shell_stream(
+        &self,
+        input: shell_stream::SubscribeInput,
+    ) -> Result<(shell_stream::ShellStream, Vec<Value>), shell_stream::StreamError> {
+        let connection = self.connect().map_err(|_| {
+            shell_stream::StreamError::Failed("Failed to prepare the application shell stream")
+        })?;
+        shell_stream::ShellStream::open(connection, input)
     }
 
     /// `getThreadTitles`: `{threadId: title}` for the threads that exist, archived ones included.

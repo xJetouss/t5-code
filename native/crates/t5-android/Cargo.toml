@@ -13,6 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 t5-client = { path = "../t5-client" }
 t5-theme = { path = "../t5-theme" }
+serde_json = "1"
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 ttf-parser = "0.25"
 rqrr = "0.10"

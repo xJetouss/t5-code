@@ -1,4 +1,5 @@
 import { m } from "../i18n/messages";
+import { useThreadTabsStore } from "../threadTabsStore";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
@@ -1725,7 +1726,9 @@ export default function ChatView(props: ChatViewProps) {
     Object.keys(serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES).length > 0;
   const refreshUsageLimitsLive = useStableCallback(() => {
     if (!usageLimitsWorthRefreshing) return;
-    void refreshUsageProviders({ environmentId, input: {} });
+    // Limits only and fresh: Claude's 5-hour and weekly windows are read again from the provider
+    // instead of a cached probe, without re-probing models.
+    void refreshUsageProviders({ environmentId, input: { limitsOnly: true, fresh: true } });
   });
   useLiveRefresh(usageLimitsWorthRefreshing ? refreshUsageLimitsLive : null, {
     key: `usage-limits:${environmentId}`,
@@ -2872,6 +2875,23 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectCwd,
     onDiffPanelOpen,
   });
+  // T5 Code: a split half's panel button made this thread the main one; open that panel now.
+  const pendingPanel = useThreadTabsStore((state) => state.pendingPanel);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs a panel toggle requested from the other split half once this chat is the main one.
+  useEffect(() => {
+    if (embedded || pendingPanel === null || pendingPanel.threadKey !== activeThreadKey) return;
+    useThreadTabsStore.getState().setPendingPanel(null);
+    if (pendingPanel.panel === "terminal") toggleTerminalVisibilityStable();
+    else if (pendingPanel.panel === "right") toggleRightPanelStable();
+    else toggleThreadPanelStable();
+  }, [
+    embedded,
+    pendingPanel,
+    activeThreadKey,
+    toggleTerminalVisibilityStable,
+    toggleRightPanelStable,
+    toggleThreadPanelStable,
+  ]);
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
   const {
     acknowledgeActiveThreadWoke,
@@ -4367,6 +4387,11 @@ export default function ChatView(props: ChatViewProps) {
                                     : composerBannerItems
                                 }
                                 contextWindow={activeContextWindow}
+                                showContextInFooter={
+                                  embedded !== null && embedded !== undefined
+                                    ? true
+                                    : !threadPanelOpen
+                                }
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}

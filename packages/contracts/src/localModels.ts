@@ -5,6 +5,7 @@
 import * as Schema from "effect/Schema";
 
 export const LocalRuntimeId = Schema.Literals([
+  "t5engine",
   "ollama",
   "lmstudio",
   "bionic",
@@ -78,6 +79,15 @@ export const LocalCatalogModel = Schema.Struct({
   recommended: Schema.Boolean,
   installed: Schema.Boolean,
   plan: LocalTierPlan,
+  /** Longest context that still fits next to the weights. */
+  maxContextTokens: Schema.optional(Schema.Number),
+  /** Longest context the model was trained for. */
+  nativeContextTokens: Schema.optional(Schema.Number),
+  /** Hugging Face repository T5 Engine downloads it from. */
+  hfRepo: Schema.optional(Schema.String),
+  /** Quantization of the file T5 Engine would download, e.g. Q4_K_M. */
+  quant: Schema.optional(Schema.String),
+  downloads: Schema.optional(Schema.Number),
 });
 export type LocalCatalogModel = typeof LocalCatalogModel.Type;
 
@@ -89,7 +99,25 @@ export const LocalDownload = Schema.Struct({
 });
 export type LocalDownload = typeof LocalDownload.Type;
 
+/** T5 Engine: T5's own runner (llama.cpp's llama-server) behind one OpenAI-compatible URL. */
+export const LocalEngineStatus = Schema.Struct({
+  installed: Schema.Boolean,
+  enginePath: Schema.NullOr(Schema.String),
+  /** Folder for the engine and downloaded models. */
+  folder: Schema.String,
+  baseUrl: Schema.String,
+  loadedModel: Schema.NullOr(Schema.String),
+  loading: Schema.Boolean,
+  /** How the current (or an example) model is spread over VRAM, RAM and SSD. */
+  plan: Schema.NullOr(Schema.String),
+  lastError: Schema.NullOr(Schema.String),
+});
+export type LocalEngineStatus = typeof LocalEngineStatus.Type;
+
 export const LocalModelsSnapshot = Schema.Struct({
+  engine: LocalEngineStatus,
+  /** The catalog model that suits this computer best. */
+  best: Schema.NullOr(Schema.String),
   hardware: LocalHardware,
   runtimes: Schema.Array(LocalRuntime),
   models: Schema.Array(LocalModel),
@@ -99,6 +127,10 @@ export const LocalModelsSnapshot = Schema.Struct({
 export type LocalModelsSnapshot = typeof LocalModelsSnapshot.Type;
 
 export const LocalModelDownloadInput = Schema.Struct({ id: Schema.String });
+export const LocalModelSearchInput = Schema.Struct({
+  query: Schema.String.check(Schema.isMaxLength(200)),
+});
+export const LocalModelSearchResult = Schema.Array(LocalCatalogModel);
 export const LocalModelActionResult = Schema.Struct({
   ok: Schema.Boolean,
   message: Schema.optional(Schema.String),

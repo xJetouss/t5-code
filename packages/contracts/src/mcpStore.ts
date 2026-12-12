@@ -38,7 +38,7 @@ export interface McpCatalogEntry {
   readonly requires?: string;
   /** Needs steps T5 cannot do (such as a bridge to pair); the card links to its guide. */
   readonly manual?: boolean;
-  /** A Simple Icons slug for the logo. */
+  /** A Simple Icons slug for the logo, or a full image URL. */
   readonly logo?: string;
   readonly homepage: string;
 }
@@ -62,16 +62,6 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     args: ["-y", "chrome-devtools-mcp@latest"],
     logo: "googlechrome",
     homepage: "https://github.com/ChromeDevTools/chrome-devtools-mcp",
-  },
-  {
-    id: "puppeteer",
-    name: "Puppeteer",
-    description: "Headless Chrome: screenshots, clicks and page scripts.",
-    category: "browser",
-    command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-puppeteer"],
-    logo: "puppeteer",
-    homepage: "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/puppeteer",
   },
   {
     id: "windows-mcp",
@@ -141,16 +131,13 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
   {
     id: "slack",
     name: "Slack",
-    description: "Read channels and send messages in a Slack workspace.",
+    description: "Read channels, threads and DMs, search and post messages in a Slack workspace.",
     category: "chat",
     command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-slack"],
-    env: [
-      { name: "SLACK_BOT_TOKEN", label: "Slack bot token (xoxb-…)" },
-      { name: "SLACK_TEAM_ID", label: "Slack team ID" },
-    ],
-    logo: "slack",
-    homepage: "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/slack",
+    args: ["-y", "slack-mcp-server@latest", "--transport", "stdio"],
+    env: [{ name: "SLACK_MCP_XOXP_TOKEN", label: "Slack user token (xoxp-…)" }],
+    logo: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/slack.svg",
+    homepage: "https://github.com/korotovsky/slack-mcp-server",
   },
   {
     id: "whatsapp",
@@ -193,7 +180,7 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     description: "Search the web with the Brave Search API.",
     category: "web",
     command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-brave-search"],
+    args: ["-y", "@brave/brave-search-mcp-server"],
     env: [{ name: "BRAVE_API_KEY", label: "Brave Search API key" }],
     logo: "brave",
     homepage: "https://github.com/brave/brave-search-mcp-server",
@@ -249,17 +236,6 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     homepage: "https://github.com/kimtaeyoon83/mcp-server-youtube-transcript",
   },
   {
-    id: "google-maps",
-    name: "Google Maps",
-    description: "Places, directions and distances.",
-    category: "web",
-    command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-google-maps"],
-    env: [{ name: "GOOGLE_MAPS_API_KEY", label: "Google Maps API key" }],
-    logo: "googlemaps",
-    homepage: "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/google-maps",
-  },
-  {
     id: "deepwiki",
     name: "DeepWiki",
     description: "Ask questions about any public GitHub repository.",
@@ -311,16 +287,6 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     homepage: "https://github.com/replicate/replicate-mcp",
   },
   {
-    id: "everart",
-    name: "EverArt images",
-    description: "Generate images in several styles.",
-    category: "media",
-    command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-everart"],
-    env: [{ name: "EVERART_API_KEY", label: "EverArt API key" }],
-    homepage: "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/everart",
-  },
-  {
     id: "huggingface",
     name: "Hugging Face",
     description: "Search models, datasets and Spaces; run Spaces such as image generators.",
@@ -337,7 +303,7 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     category: "design",
     url: "https://mcp.canva.com/mcp",
     transport: "http",
-    logo: "canva",
+    logo: "https://www.canva.com/favicon.ico",
     homepage: "https://www.canva.dev/docs/connect/canva-mcp-server-setup/",
   },
   {
@@ -374,13 +340,12 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
   {
     id: "gitlab",
     name: "GitLab",
-    description: "Projects, issues and merge requests on GitLab.",
+    description: "Projects, issues, merge requests and pipelines through GitLab's own MCP server.",
     category: "dev",
-    command: "npx",
-    args: ["-y", "@modelcontextprotocol/server-gitlab"],
-    env: [{ name: "GITLAB_PERSONAL_ACCESS_TOKEN", label: "GitLab personal access token" }],
+    url: "https://gitlab.com/api/v4/mcp",
+    transport: "http",
     logo: "gitlab",
-    homepage: "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/gitlab",
+    homepage: "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/",
   },
   {
     id: "git",
@@ -633,7 +598,7 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     category: "productivity",
     command: "npx",
     args: ["-y", "@softeria/ms-365-mcp-server"],
-    logo: "microsoft",
+    logo: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/microsoft.svg",
     homepage: "https://github.com/Softeria/ms-365-mcp-server",
   },
   {
@@ -643,7 +608,7 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     category: "chat",
     command: "npx",
     args: ["-y", "@softeria/ms-365-mcp-server", "--org-mode"],
-    logo: "microsoftteams",
+    logo: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/microsoft-teams.svg",
     homepage: "https://github.com/Softeria/ms-365-mcp-server",
   },
   {
@@ -720,7 +685,7 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     category: "web",
     url: "https://mcp.apify.com",
     transport: "http",
-    logo: "apify",
+    logo: "https://apify.com/favicon.ico",
     homepage: "https://docs.apify.com/platform/integrations/mcp",
   },
   {
@@ -762,7 +727,7 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     category: "dev",
     url: "https://learn.microsoft.com/api/mcp",
     transport: "http",
-    logo: "microsoft",
+    logo: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/microsoft.svg",
     homepage: "https://github.com/MicrosoftDocs/mcp",
   },
   {

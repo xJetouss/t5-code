@@ -15,7 +15,7 @@ export function museUsageToLimits(usage: MuseSubscriptionUsage): ProviderUsageLi
       {
         id: "session",
         kind: "session",
-        label: "Session",
+        label: "5 hour",
         usedPercent: clampPercent(usage.window.usedPercent),
         resetsAt: isoMillis(usage.window.resetsAtMs),
         windowDurationMins: usage.window.windowDurationMins,

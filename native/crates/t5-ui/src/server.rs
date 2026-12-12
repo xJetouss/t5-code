@@ -19,6 +19,13 @@ static STARTED_SERVER: Mutex<Option<Child>> = Mutex::new(None);
 static REQUESTS: Mutex<Option<Sender<Request>>> = Mutex::new(None);
 
 /// Stops the server this app started, if any. Called when the app quits.
+/// T5's home folder (`T3CODE_HOME`, else `~/.t3-fork`), where the app keeps its own files.
+pub fn data_home() -> Option<PathBuf> {
+    std::env::var_os("T3CODE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".t3-fork")))
+}
+
 pub fn shutdown() {
     if let Some(sender) = REQUESTS.lock().ok().and_then(|mut slot| slot.take()) {
         let _ = sender.send(Request::Disconnect);
@@ -118,10 +125,7 @@ struct Cli {
 
 impl Cli {
     fn find() -> Result<Self, String> {
-        let home = std::env::var_os("T3CODE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".t3-fork")))
-            .ok_or("No home folder found.")?;
+        let home = data_home().ok_or("No home folder found.")?;
         let shim = home.join("bin").join("t3.cmd");
         let text = std::fs::read_to_string(&shim)
             .map_err(|_| "Install and open T5 Code Electron once; it sets up the T5 server.")?;

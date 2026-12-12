@@ -17,7 +17,19 @@ const [Schema, SchemaAST, Exit] = await Promise.all(
 );
 const source = (file: string) =>
   import(NodeURL.pathToFileURL(NodePath.join(contracts, "src", file)).href);
-const [settings, base, modelSelection, model, providerInstance, server] = await Promise.all(
+const [
+  settings,
+  base,
+  modelSelection,
+  model,
+  providerInstance,
+  server,
+  orchestration,
+  composer,
+  project,
+  environment,
+  orchestrationProject,
+] = await Promise.all(
   [
     "settings.ts",
     "baseSchemas.ts",
@@ -25,6 +37,11 @@ const [settings, base, modelSelection, model, providerInstance, server] = await 
     "model.ts",
     "providerInstance.ts",
     "server.ts",
+    "orchestrationV2.ts",
+    "composerContext.ts",
+    "project.ts",
+    "environment.ts",
+    "orchestrationProject.ts",
   ].map(source),
 );
 
@@ -58,6 +75,33 @@ const EXPORTS: Record<string, { readonly ast: unknown }> = {
   ClaudeSettings: settings.ClaudeSettings,
   ...driverSettings,
   ModelCapabilities: model.ModelCapabilities,
+  // Orchestration rows as the projection stores them, and the thread shell clients get.
+  AppThread: orchestration.OrchestrationV2AppThreadJson,
+  TurnItem: orchestration.OrchestrationV2TurnItemJson,
+  RuntimeRequest: orchestration.OrchestrationV2RuntimeRequestJson,
+  ThreadShell: orchestration.OrchestrationV2ThreadShellJson,
+  ProviderThread: orchestration.OrchestrationV2ProviderThreadJson,
+  ThreadShellPatch: orchestration.OrchestrationV2ThreadShellPatch,
+  // `ProjectStore.ts`' ProjectRow (the JSON and bit columns already read), and the project shell.
+  ProjectRow: Schema.Struct({
+    projectId: base.ProjectId,
+    title: Schema.String,
+    hasCustomTitle: Schema.Boolean,
+    workspaceRoot: Schema.String,
+    defaultModelSelection: Schema.NullOr(modelSelection.ModelSelection),
+    defaultThreadEnvMode: Schema.NullOr(environment.ThreadEnvMode),
+    autoPull: Schema.Boolean,
+    faviconPath: Schema.NullOr(Schema.String),
+    projectIcon: Schema.NullOr(project.StoredProjectIcon),
+    scripts: Schema.Array(project.ProjectScript),
+    trackedFolders: project.ProjectTrackedFolders,
+    pinnedAt: Schema.NullOr(base.IsoDateTime),
+    archivedAt: Schema.NullOr(base.IsoDateTime),
+    createdAt: base.IsoDateTime,
+    updatedAt: base.IsoDateTime,
+    deletedAt: Schema.NullOr(base.IsoDateTime),
+  }),
+  ProjectShell: orchestrationProject.OrchestrationProjectShell,
 };
 
 type Shape = Record<string, unknown>;
@@ -220,6 +264,59 @@ for (const providerSettings of [
     NAMED.set(link.transformation, `orFallback:${fallback}`);
 }
 NAMED.set(linksOf(base.CliArgsString.ast)[0]?.transformation, "cliArgs");
+// `DateTimeUtc` on the wire: a date string through `DateTime.make`, out through `toISOString`.
+NAMED.set(
+  linksOf(propertyType(orchestration.OrchestrationV2RuntimeRequestJson.ast as Ast, "createdAt"))[0]
+    ?.transformation,
+  "dateTimeUtc",
+);
+/** The kind literal of a member's wire form, as `kindUnionWithFallback` reads it. */
+const encodedKind = (member: Ast) =>
+  (
+    (SchemaAST.toEncoded(member) as Ast).propertySignatures as Array<{ name: string; type: Ast }>
+  ).find((property) => property.name === "kind")?.type.literal as string;
+// `kindUnionWithFallback`: the last member takes kinds the others do not know.
+for (const [union, variant] of [
+  [orchestration.OrchestrationV2PendingBackgroundTask, "pendingTask"],
+  [orchestration.OrchestrationV2NotificationSource, "notification"],
+] as const) {
+  const members = union.ast.types as Ast[];
+  const known = [...new Set(members.slice(0, -1).map(encodedKind))].join(",");
+  NAMED.set(linksOf(members.at(-1) as Ast)[0]?.transformation, `kindFallback:${variant}:${known}`);
+}
+// `{kind: "background_task", work: "subagent"}`, the old form of a subagent notification source.
+NAMED.set(
+  linksOf((orchestration.OrchestrationV2NotificationSource.ast.types as Ast[])[1] as Ast)[0]
+    ?.transformation,
+  "legacySubagentSource",
+);
+// `catchDecoding`: a stored value this build cannot read becomes the fallback.
+const threadTags = await source("threadTags.ts");
+NAMED.set(linksOf(threadTags.StoredThreadTags.ast)[0]?.transformation, "catch:[]");
+// `Schema.optional(LenientThreadOpens)`: the link sits on the member that is not `undefined`.
+NAMED.set(
+  linksOf(
+    (propertyType(orchestration.OrchestrationV2AppThread.ast as Ast, "opens").types as Ast[])[0]!,
+  )[0]?.transformation,
+  "catch:null",
+);
+// A message's context records: undecodable ones are dropped, ids must be distinct.
+const contextRecords = propertyType(composer.OrchestrationMessageContext.ast as Ast, "records");
+// Project icons: a legacy lucide icon with monogram text reads as a monogram; a received icon of
+// an unknown kind reads as no icon. Both encode as they are.
+NAMED.set(linksOf(project.StoredProjectIcon.ast)[0]?.transformation, "legacyMonogram");
+NAMED.set(linksOf(project.ReceivedProjectIcon.ast)[0]?.transformation, "receivedProjectIcon");
+{
+  const members = (linksOf(project.ReceivedProjectIcon.ast as Ast)[0]?.to as Ast | undefined)
+    ?.types as Ast[] | undefined;
+  const unknown = members?.at(-1);
+  // The member takes kinds the others do not know; its filter says which, so the name carries them.
+  if (unknown)
+    NAMED.set(
+      linksOf(unknown)[0]?.transformation,
+      `unknownMember:kind:${members!.slice(0, -1).map(encodedKind).join(",")}`,
+    );
+}
 NAMED.delete(undefined);
 
 /**
@@ -244,6 +341,28 @@ const forwardCompatibleElement = (input: Ast): Ast | undefined => {
 const unported = new Set<string>();
 
 function shape(input: Ast): Shape {
+  if (input === contextRecords) {
+    return {
+      t: "transform",
+      name: "contextRecords",
+      from: { t: "array", items: [], rest: [{ t: "unknown" }], c: { maxItems: 200 } },
+      to: { t: "forwardArray", s: shape(composer.ComposerContextRecord.ast as Ast) },
+    };
+  }
+  // `Schema.Literal(a).transform(b)`: decodes a to b and encodes b back to a.
+  const literalLink = linksOf(input)[0];
+  if (
+    input._tag === "Literal" &&
+    literalLink?.to._tag === "Literal" &&
+    linksOf(input).length === 1
+  ) {
+    return {
+      t: "transform",
+      name: `literal:${JSON.stringify([literalLink.to.literal, input.literal])}`,
+      from: { t: "literal", v: literalLink.to.literal },
+      to: { t: "literal", v: input.literal },
+    };
+  }
   const element = forwardCompatibleElement(input);
   if (element) return { t: "forwardArray", s: shape(element) };
   const links = linksOf(input);
@@ -261,7 +380,8 @@ function shape(input: Ast): Shape {
       const to = SchemaAST.replaceEncoding(input, before.length > 0 ? before : undefined);
       return { t: "transform", name, from: shape(from as Ast), to: shape(to as Ast) };
     }
-    if (!isDefault(link)) {
+    // A passthrough changes nothing; the type's own checks still apply.
+    if (!isDefault(link) && link.transformation.decode?._tag !== "Passthrough") {
       unported.add(`${input._tag} from ${link.to._tag} (${link.transformation.decode?._tag})`);
     }
   }

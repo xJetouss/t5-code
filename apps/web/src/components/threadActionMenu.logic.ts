@@ -7,6 +7,7 @@ import { m, type MessageResolver } from "../i18n/messages";
 export type ThreadActionMenuId =
   | "find"
   | "split"
+  | "newTab"
   | "popout"
   | "new-thread-on-branch"
   | "filter-by-project"
@@ -240,7 +241,10 @@ export function buildThreadActionMenuItems(
       ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
       : []),
     ...(state.canSplit
-      ? [{ id: "split" as const, label: resolve(msg("Open in split view")) }]
+      ? [
+          { id: "newTab" as const, label: resolve(msg("Open in new tab")) },
+          { id: "split" as const, label: resolve(msg("Open in split view")) },
+        ]
       : []),
     ...(state.canPopout
       ? [

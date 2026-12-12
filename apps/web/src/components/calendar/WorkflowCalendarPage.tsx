@@ -8,6 +8,7 @@ import { Link } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react";
 import {
+  BotIcon,
   CalendarDaysIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -81,6 +82,22 @@ function calendarEntries(
       if (at >= weekStart && at < weekEnd) {
         const time = `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
         byDay.get(at.getDay())?.push({ task, time });
+      }
+    } else if (schedule.type === "interval") {
+      repeating.push(task);
+      // Every few hours or longer: each run also sits in the grid at the time it happens.
+      const anchorIso = task.nextRunAt ?? task.lastRunAt;
+      if (schedule.everyMs < 3 * 3_600_000 || anchorIso === null) continue;
+      const anchor = new Date(anchorIso).getTime();
+      const steps = Math.ceil((weekStart.getTime() - anchor) / schedule.everyMs);
+      for (
+        let at = anchor + steps * schedule.everyMs;
+        at < weekEnd.getTime();
+        at += schedule.everyMs
+      ) {
+        const date = new Date(at);
+        const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+        byDay.get(date.getDay())?.push({ task, time });
       }
     } else {
       repeating.push(task);
@@ -244,7 +261,7 @@ export function WorkflowCalendarPage() {
           </h3>
           {repeating.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              {gt`Workflows that run every few minutes or on a webhook show up here.`}
+              {gt`Workflows that repeat or run on a webhook show up here.`}
             </p>
           ) : (
             repeating.map((task) => (
@@ -274,6 +291,18 @@ export function WorkflowCalendarPage() {
               </Link>
             ))
           )}
+          <Link
+            to="/settings/scheduled-tasks"
+            className="flex flex-col gap-0.5 rounded-lg border border-dashed px-3 py-2 text-xs hover:bg-accent"
+          >
+            <span className="flex items-center gap-1.5 font-medium">
+              <BotIcon className="size-3.5" aria-hidden />
+              {gt`Prebuilt agents`}
+            </span>
+            <span className="text-muted-foreground">
+              {gt`Morning brief, issue triage, dependency check, test watcher, code review and more: New task, then pick one.`}
+            </span>
+          </Link>
           {tasks.length === 0 ? (
             <p className="rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
               {gt`No workflows yet. Add one with New workflow, type /workflow in a chat, or ask any agent, for example: every Monday at 13:00, summarize open issues.`}

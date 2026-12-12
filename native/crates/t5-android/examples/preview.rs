@@ -10,6 +10,8 @@ fn main() {
         ("threads", true, 0.0),
         ("chat", true, 800.0),
         ("threads", false, 0.0),
+        ("chats", true, 0.0),
+        ("plain-chat", true, 0.0),
     ] {
         let mut app =
             t5_android::ui::App::new(std::env::temp_dir().join("t5-android-preview"), 2.625, dark);

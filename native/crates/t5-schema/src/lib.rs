@@ -6,6 +6,8 @@
 
 mod transforms;
 
+pub use transforms::{epoch_millis, iso_date, iso_string};
+
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -46,13 +48,32 @@ impl Schema {
     }
 
     /// The value as the Node server would decode and encode it, or why it does not fit.
+    fn decoder(&self) -> Decoder {
+        Decoder {
+            definitions: self.definitions,
+            patterns: HashMap::new(),
+            path: Vec::new(),
+        }
+    }
+
+    /// Effect's `decodeUnknown`: the wire value as the decoded value (dates stay ISO strings).
+    pub fn decode(&self, value: &Value) -> Result<Value, Issue> {
+        self.decoder().decode(self.root, value)
+    }
+
+    /// Effect's `encode`: a decoded value back to the wire.
+    pub fn encode(&self, value: &Value) -> Result<Value, Issue> {
+        self.decoder().encode(self.root, value)
+    }
+
     pub fn normalize(&self, value: &Value) -> Result<Value, Issue> {
         let mut decoder = Decoder {
             definitions: self.definitions,
             patterns: HashMap::new(),
             path: Vec::new(),
         };
-        decoder.shape(self.root, value)
+        let decoded = decoder.decode(self.root, value)?;
+        decoder.encode(self.root, &decoded)
     }
 }
 
@@ -73,6 +94,12 @@ fn kind(value: &Value) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Direction {
+    Decode,
+    Encode,
+}
+
 impl Decoder {
     fn fail<T>(&self, message: impl Into<String>) -> Result<T, Issue> {
         Err(Issue {
@@ -81,16 +108,21 @@ impl Decoder {
         })
     }
 
-    fn shape(&mut self, shape: &'static Value, value: &Value) -> Result<Value, Issue> {
+    fn at<T>(
+        &mut self,
+        segment: impl Into<String>,
+        run: impl FnOnce(&mut Self) -> Result<T, Issue>,
+    ) -> Result<T, Issue> {
+        self.path.push(segment.into());
+        let result = run(self);
+        self.path.pop();
+        result
+    }
+
+    /// A leaf (or a mismatch) the same way in both directions.
+    fn leaf(&mut self, shape: &'static Value, value: &Value) -> Result<Value, Issue> {
         let tag = shape["t"].as_str().unwrap_or("unknown");
-        let normalized = match tag {
-            "ref" => {
-                let id = shape["ref"].as_str().unwrap_or_default();
-                let Some(definition) = self.definitions.get(id) else {
-                    return self.fail(format!("unknown definition {id}"));
-                };
-                return self.shape(definition, value);
-            }
+        let fitted = match tag {
             "unknown" => value.clone(),
             "never" => return self.fail("no value is allowed here"),
             "undefined" => return self.fail(format!("expected nothing, got {}", kind(value))),
@@ -106,17 +138,295 @@ impl Decoder {
             {
                 value.clone()
             }
-            "array" => return self.array(shape, value),
-            "forwardArray" => return self.forward_array(shape, value),
-            "object" => return self.object(shape, value),
-            "union" => return self.union(shape, value),
-            "transform" => return self.transform(shape, value).map(|(_, wire)| wire),
             "literal" => return self.fail(format!("expected {}, got {value}", shape["v"])),
             "enum" => return self.fail(format!("expected one of {}, got {value}", shape["vs"])),
             other => return self.fail(format!("expected {other}, got {}", kind(value))),
         };
-        self.checks(shape, &normalized)?;
-        Ok(normalized)
+        self.checks(shape, &fitted)?;
+        Ok(fitted)
+    }
+
+    /// Wire value to the decoded value, as Effect's decode does.
+    fn decode(&mut self, shape: &'static Value, value: &Value) -> Result<Value, Issue> {
+        match shape["t"].as_str().unwrap_or("unknown") {
+            "ref" => {
+                let resolved = self.resolve(shape);
+                if resolved["t"] == "ref" {
+                    return self.fail(format!("unknown definition {}", shape["ref"]));
+                }
+                self.decode(resolved, value)
+            }
+            "array" => self.array(shape, value, Direction::Decode),
+            "forwardArray" => {
+                let Some(items) = value.as_array() else {
+                    return self.fail(format!("expected an array, got {}", kind(value)));
+                };
+                let depth = self.path.len();
+                let kept = items
+                    .iter()
+                    .filter_map(|item| {
+                        let result = self.decode(&shape["s"], item).ok();
+                        self.path.truncate(depth);
+                        result
+                    })
+                    .collect();
+                Ok(Value::Array(kept))
+            }
+            "object" => self.object(shape, value, Direction::Decode),
+            "union" => {
+                let members = shape["of"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let mut first_issue = None;
+                for member in members {
+                    match self.decode(member, value) {
+                        Ok(decoded) => return Ok(decoded),
+                        Err(issue) => {
+                            first_issue.get_or_insert(issue);
+                        }
+                    }
+                }
+                Err(first_issue.unwrap_or_else(|| Issue {
+                    path: self.path.clone(),
+                    message: "no member of the union fits".into(),
+                }))
+            }
+            "transform" => {
+                let name = shape["name"].as_str().unwrap_or_default();
+                // `catchDecoding`: a value that does not decode becomes the fallback.
+                if let Some(fallback) = name.strip_prefix("catch:") {
+                    let depth = self.path.len();
+                    return match self.decode(&shape["to"], value) {
+                        Ok(decoded) => Ok(decoded),
+                        Err(_) => {
+                            self.path.truncate(depth);
+                            serde_json::from_str(fallback)
+                                .or_else(|_| self.fail("a bad catch fallback"))
+                        }
+                    };
+                }
+                let from = self.decode(&shape["from"], value)?;
+                let Some(middle) = transforms::decode(name, from) else {
+                    return self.fail(format!(
+                        "the {name} transformation does not take this value"
+                    ));
+                };
+                let decoded = self.decode(&shape["to"], &middle)?;
+                if let Some(message) = transforms::check(name, &decoded) {
+                    return self.fail(message);
+                }
+                Ok(decoded)
+            }
+            _ => self.leaf(shape, value),
+        }
+    }
+
+    /// Decoded value back to the wire, as Effect's encode does.
+    fn encode(&mut self, shape: &'static Value, value: &Value) -> Result<Value, Issue> {
+        match shape["t"].as_str().unwrap_or("unknown") {
+            "ref" => {
+                let resolved = self.resolve(shape);
+                if resolved["t"] == "ref" {
+                    return self.fail(format!("unknown definition {}", shape["ref"]));
+                }
+                self.encode(resolved, value)
+            }
+            "array" => self.array(shape, value, Direction::Encode),
+            "forwardArray" => {
+                let Some(items) = value.as_array() else {
+                    return self.fail(format!("expected an array, got {}", kind(value)));
+                };
+                let mut out = Vec::with_capacity(items.len());
+                for (index, item) in items.iter().enumerate() {
+                    out.push(self.at(index.to_string(), |this| this.encode(&shape["s"], item))?);
+                }
+                Ok(Value::Array(out))
+            }
+            "object" => self.object(shape, value, Direction::Encode),
+            // The first member that takes the value encodes it, like Effect's union.
+            "union" => {
+                let members = shape["of"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                let mut first_issue = None;
+                for member in members {
+                    match self.encode(member, value) {
+                        Ok(encoded) => return Ok(encoded),
+                        Err(issue) => {
+                            first_issue.get_or_insert(issue);
+                        }
+                    }
+                }
+                Err(first_issue.unwrap_or_else(|| Issue {
+                    path: self.path.clone(),
+                    message: "no member of the union fits".into(),
+                }))
+            }
+            "transform" => {
+                let name = shape["name"].as_str().unwrap_or_default();
+                if name.starts_with("catch:") {
+                    return self.encode(&shape["to"], value);
+                }
+                let middle = self.encode(&shape["to"], value)?;
+                let Some(from) = transforms::encode(name, middle) else {
+                    return self.fail(format!("the {name} transformation only decodes"));
+                };
+                self.encode(&shape["from"], &from)
+            }
+            _ => self.leaf(shape, value),
+        }
+    }
+
+    fn array(
+        &mut self,
+        shape: &'static Value,
+        value: &Value,
+        direction: Direction,
+    ) -> Result<Value, Issue> {
+        let Some(items) = value.as_array() else {
+            return self.fail(format!("expected an array, got {}", kind(value)));
+        };
+        let elements = shape["items"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let rest = shape["rest"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut out = Vec::with_capacity(items.len());
+        for (index, element) in elements.iter().enumerate() {
+            match items.get(index) {
+                Some(item) => out.push(self.at(index.to_string(), |this| {
+                    this.run(direction, &element["s"], item)
+                })?),
+                None if element["o"].as_bool() == Some(true) => break,
+                None => return self.fail(format!("expected an item at {index}")),
+            }
+        }
+        if items.len() > elements.len() {
+            let Some(rest_shape) = rest.first() else {
+                return self.fail(format!("expected at most {} items", elements.len()));
+            };
+            for (index, item) in items.iter().enumerate().skip(elements.len()) {
+                out.push(self.at(index.to_string(), |this| {
+                    this.run(direction, rest_shape, item)
+                })?);
+            }
+        }
+        let out = Value::Array(out);
+        self.checks(shape, &out)?;
+        Ok(out)
+    }
+
+    fn run(
+        &mut self,
+        direction: Direction,
+        shape: &'static Value,
+        value: &Value,
+    ) -> Result<Value, Issue> {
+        match direction {
+            Direction::Decode => self.decode(shape, value),
+            Direction::Encode => self.encode(shape, value),
+        }
+    }
+
+    fn object(
+        &mut self,
+        shape: &'static Value,
+        value: &Value,
+        direction: Direction,
+    ) -> Result<Value, Issue> {
+        let Some(input) = value.as_object() else {
+            return self.fail(format!("expected an object, got {}", kind(value)));
+        };
+        let decoding = matches!(direction, Direction::Decode);
+        let props = shape["props"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut out = Map::new();
+        for prop in props {
+            let name = prop["n"].as_str().unwrap_or_default();
+            match input.get(name) {
+                Some(field) => {
+                    let result = self.at(name, |this| this.run(direction, &prop["s"], field));
+                    match (result, prop["l"].as_str()) {
+                        (Ok(fitted), _) => {
+                            out.insert(name.to_owned(), fitted);
+                        }
+                        // A misfit decodes as null and stays null on the way out.
+                        (Err(_), Some("null")) if decoding || field.is_null() => {
+                            out.insert(name.to_owned(), Value::Null);
+                        }
+                        (Err(_), Some("omit")) if decoding => {}
+                        (Err(issue), _) => return Err(issue),
+                    }
+                }
+                None => {
+                    if let Some(fallback) = prop.get("d").filter(|_| decoding) {
+                        out.insert(name.to_owned(), fallback.clone());
+                    } else if prop["o"].as_bool() != Some(true) {
+                        return self.at(name, |this| this.fail("missing"));
+                    }
+                }
+            }
+        }
+        let index = shape["index"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if !index.is_empty() {
+            for (key, field) in input {
+                if props.iter().any(|prop| prop["n"] == key.as_str()) {
+                    continue;
+                }
+                self.path.push(key.clone());
+                let key_value = Value::String(key.clone());
+                let mut fitted = None;
+                let mut key_issue = None;
+                for entry in index {
+                    match self.run(direction, &entry["k"], &key_value) {
+                        Ok(normalized) => {
+                            fitted = Some((entry, normalized));
+                            break;
+                        }
+                        Err(issue) => {
+                            key_issue.get_or_insert(issue);
+                        }
+                    }
+                }
+                let Some((entry, fitted_key)) = fitted else {
+                    self.path.pop();
+                    return Err(key_issue.unwrap_or_else(|| Issue {
+                        path: self.path.clone(),
+                        message: "no key fits".into(),
+                    }));
+                };
+                let result = self.run(direction, &entry["s"], field);
+                self.path.pop();
+                let name = fitted_key.as_str().unwrap_or(key).to_owned();
+                out.insert(name, result?);
+            }
+        }
+        let out = Value::Object(out);
+        self.checks(shape, &out)?;
+        Ok(out)
+    }
+
+    fn resolve(&self, mut shape: &'static Value) -> &'static Value {
+        while shape["t"] == "ref" {
+            match self
+                .definitions
+                .get(shape["ref"].as_str().unwrap_or_default())
+            {
+                Some(definition) => shape = definition,
+                None => break,
+            }
+        }
+        shape
     }
 
     fn checks(&mut self, shape: &Value, value: &Value) -> Result<(), Issue> {
@@ -190,209 +500,6 @@ impl Decoder {
             }
         }
         Ok(())
-    }
-
-    fn array(&mut self, shape: &'static Value, value: &Value) -> Result<Value, Issue> {
-        let Some(items) = value.as_array() else {
-            return self.fail(format!("expected an array, got {}", kind(value)));
-        };
-        let elements = shape["items"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let rest = shape["rest"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let mut out = Vec::with_capacity(items.len());
-        for (index, element) in elements.iter().enumerate() {
-            match items.get(index) {
-                Some(item) => {
-                    self.path.push(index.to_string());
-                    let result = self.shape(&element["s"], item);
-                    self.path.pop();
-                    out.push(result?);
-                }
-                None if element["o"].as_bool() == Some(true) => break,
-                None => return self.fail(format!("expected an item at {index}")),
-            }
-        }
-        if items.len() > elements.len() {
-            let Some(rest_shape) = rest.first() else {
-                return self.fail(format!("expected at most {} items", elements.len()));
-            };
-            for (index, item) in items.iter().enumerate().skip(elements.len()) {
-                self.path.push(index.to_string());
-                let result = self.shape(rest_shape, item);
-                self.path.pop();
-                out.push(result?);
-            }
-        }
-        let out = Value::Array(out);
-        self.checks(shape, &out)?;
-        Ok(out)
-    }
-
-    /// `ForwardCompatibleArray`: items that do not decode are dropped, not an error.
-    fn forward_array(&mut self, shape: &'static Value, value: &Value) -> Result<Value, Issue> {
-        let Some(items) = value.as_array() else {
-            return self.fail(format!("expected an array, got {}", kind(value)));
-        };
-        let depth = self.path.len();
-        let kept = items
-            .iter()
-            .filter_map(|item| {
-                let result = self.shape(&shape["s"], item).ok();
-                self.path.truncate(depth);
-                result
-            })
-            .collect();
-        Ok(Value::Array(kept))
-    }
-
-    fn object(&mut self, shape: &'static Value, value: &Value) -> Result<Value, Issue> {
-        let Some(input) = value.as_object() else {
-            return self.fail(format!("expected an object, got {}", kind(value)));
-        };
-        let props = shape["props"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let mut out = Map::new();
-        for prop in props {
-            let name = prop["n"].as_str().unwrap_or_default();
-            match input.get(name) {
-                Some(field) => {
-                    self.path.push(name.to_owned());
-                    let result = self.shape(&prop["s"], field);
-                    self.path.pop();
-                    // A lenient property keeps a value that fits; a misfit becomes null or goes.
-                    match (result, prop["l"].as_str()) {
-                        (Ok(normalized), _) => {
-                            out.insert(name.to_owned(), normalized);
-                        }
-                        (Err(_), Some("null")) => {
-                            out.insert(name.to_owned(), Value::Null);
-                        }
-                        (Err(_), Some("omit")) => {}
-                        (Err(issue), _) => return Err(issue),
-                    }
-                }
-                None => {
-                    if let Some(fallback) = prop.get("d") {
-                        out.insert(name.to_owned(), fallback.clone());
-                    } else if prop["o"].as_bool() != Some(true) {
-                        self.path.push(name.to_owned());
-                        let issue = self.fail("missing");
-                        self.path.pop();
-                        return issue;
-                    }
-                }
-            }
-        }
-        let index = shape["index"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        if !index.is_empty() {
-            for (key, field) in input {
-                if props.iter().any(|prop| prop["n"] == key.as_str()) {
-                    continue;
-                }
-                // Effect decodes each key too: a key that fits no signature fails, and a key's
-                // own transformation (trimming) renames it.
-                self.path.push(key.clone());
-                let key_value = Value::String(key.clone());
-                let mut fitted = None;
-                let mut key_issue = None;
-                for entry in index {
-                    match self.shape(&entry["k"], &key_value) {
-                        Ok(normalized) => {
-                            fitted = Some((entry, normalized));
-                            break;
-                        }
-                        Err(issue) => {
-                            key_issue.get_or_insert(issue);
-                        }
-                    }
-                }
-                let Some((entry, normalized_key)) = fitted else {
-                    self.path.pop();
-                    return Err(key_issue.unwrap_or_else(|| Issue {
-                        path: self.path.clone(),
-                        message: "no key fits".into(),
-                    }));
-                };
-                let result = self.shape(&entry["s"], field);
-                self.path.pop();
-                let name = normalized_key.as_str().unwrap_or(key).to_owned();
-                out.insert(name, result?);
-            }
-        }
-        let out = Value::Object(out);
-        self.checks(shape, &out)?;
-        Ok(out)
-    }
-
-    /// A shape with its references followed.
-    fn resolve(&self, mut shape: &'static Value) -> &'static Value {
-        while shape["t"] == "ref" {
-            match self
-                .definitions
-                .get(shape["ref"].as_str().unwrap_or_default())
-            {
-                Some(definition) => shape = definition,
-                None => break,
-            }
-        }
-        shape
-    }
-
-    /// A transformation: the `from` side decoded, turned into the `to` side, checked there, and
-    /// turned back. Returns the `to` side's value too, which a union encodes on its own.
-    fn transform(&mut self, shape: &'static Value, value: &Value) -> Result<(Value, Value), Issue> {
-        let name = shape["name"].as_str().unwrap_or_default();
-        let from = self.shape(&shape["from"], value)?;
-        let Some(decoded) = transforms::decode(name, from) else {
-            return self.fail(format!(
-                "the {name} transformation does not take this value"
-            ));
-        };
-        let to = self.shape(&shape["to"], &decoded)?;
-        Ok((to.clone(), transforms::encode(name, to)))
-    }
-
-    fn union(&mut self, shape: &'static Value, value: &Value) -> Result<Value, Issue> {
-        let members = shape["of"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let mut first_issue = None;
-        for (index, member) in members.iter().enumerate() {
-            let resolved = self.resolve(member);
-            let result = if resolved["t"] == "transform" {
-                // Effect encodes a union's value with the first member whose type takes it, which
-                // can be an earlier member than the one that decoded it (a legacy form).
-                self.transform(resolved, value).map(|(decoded, wire)| {
-                    members[..index]
-                        .iter()
-                        .find_map(|earlier| self.shape(earlier, &decoded).ok())
-                        .unwrap_or(wire)
-                })
-            } else {
-                self.shape(member, value)
-            };
-            match result {
-                Ok(normalized) => return Ok(normalized),
-                Err(issue) => {
-                    first_issue.get_or_insert(issue);
-                }
-            }
-        }
-        Err(first_issue.unwrap_or_else(|| Issue {
-            path: self.path.clone(),
-            message: "no member of the union fits".into(),
-        }))
     }
 }
 

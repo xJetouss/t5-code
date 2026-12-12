@@ -192,6 +192,11 @@ export function AgentEditorDialog(props: {
   );
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode | null>(start?.runtimeMode ?? null);
   const [planFirst, setPlanFirst] = useState(start?.planFirst ?? false);
+  const [tone, setTone] = useState(start?.tone ?? "");
+  const [language, setLanguage] = useState(start?.language ?? "");
+  const [outputFormat, setOutputFormat] = useState(start?.outputFormat ?? "");
+  const [knowledge, setKnowledge] = useState((start?.knowledge ?? []).join("\n"));
+  const [verify, setVerify] = useState(start?.verify ?? false);
   const canSave = name.trim().length > 0 && instructions.trim().length > 0;
   const togglePlugin = (id: string) => {
     const current = chosenPlugins ?? plugins.map((plugin) => plugin.id);
@@ -230,6 +235,11 @@ export function AgentEditorDialog(props: {
                 ...(start?.modelSelection ? { modelSelection: start.modelSelection } : {}),
                 ...(runtimeMode ? { runtimeMode } : {}),
                 ...(planFirst ? { planFirst: true } : {}),
+                ...(tone.trim() ? { tone: tone.trim() } : {}),
+                ...(language.trim() ? { language: language.trim() } : {}),
+                ...(outputFormat.trim() ? { outputFormat: outputFormat.trim() } : {}),
+                ...(lines(knowledge).length > 0 ? { knowledge: lines(knowledge) } : {}),
+                ...(verify ? { verify: true } : {}),
                 ...(start?.presetId ? { presetId: start.presetId } : {}),
               });
             }}
@@ -286,6 +296,45 @@ export function AgentEditorDialog(props: {
                 />
               </div>
             </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <AgentChoice
+                id={`${formId}-tone`}
+                label={gt`Tone`}
+                value={tone}
+                onChange={setTone}
+                options={[gt`concise`, gt`detailed`, gt`friendly`, gt`formal`, gt`like a teacher`]}
+              />
+              <AgentChoice
+                id={`${formId}-language`}
+                label={gt`Answer language`}
+                value={language}
+                onChange={setLanguage}
+                options={["English", "Deutsch", "Español", "Français", "日本語"]}
+              />
+              <AgentChoice
+                id={`${formId}-format`}
+                label={gt`Answer format`}
+                value={outputFormat}
+                onChange={setOutputFormat}
+                options={[gt`bullet points`, gt`short prose`, gt`code only`, gt`a table`]}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor={`${formId}-knowledge`}>
+                {gt`Knowledge: files, folders or URLs it reads first (one per line)`}
+              </Label>
+              <Textarea
+                id={`${formId}-knowledge`}
+                rows={2}
+                value={knowledge}
+                placeholder={gt`docs/architecture.md`}
+                onChange={(event) => setKnowledge(event.target.value)}
+              />
+            </div>
+            <label className="flex items-center justify-between gap-3 text-sm">
+              <span>{gt`Check its work before it finishes (tests, build, re-read)`}</span>
+              <Switch checked={verify} onCheckedChange={(checked) => setVerify(Boolean(checked))} />
+            </label>
             <div className="grid gap-1.5">
               <Label>{gt`Connectors it may use`}</Label>
               {plugins.length === 0 ? (
@@ -588,5 +637,40 @@ export function MyAgentsSection() {
         onAdd={(preset) => saveAgents([...agents, agentFromPreset(preset)])}
       />
     </section>
+  );
+}
+
+/** A free text field with quick picks underneath. */
+function AgentChoice(props: {
+  readonly id: string;
+  readonly label: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly options: ReadonlyArray<string>;
+}) {
+  return (
+    <div className="grid content-start gap-1.5">
+      <Label htmlFor={props.id}>{props.label}</Label>
+      <Input
+        id={props.id}
+        value={props.value}
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+      <div className="flex flex-wrap gap-1">
+        {props.options.map((option) => (
+          <button
+            key={option}
+            type="button"
+            className={cn(
+              "rounded-md border px-1.5 py-0.5 text-2xs transition-colors hover:bg-accent",
+              props.value === option && "border-primary bg-primary/10 text-primary",
+            )}
+            onClick={() => props.onChange(props.value === option ? "" : option)}
+          >
+            {option}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }

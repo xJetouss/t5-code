@@ -2,6 +2,7 @@ import { McpStore } from "./mcpStore/McpStore.ts";
 import { SkillStore } from "./skills/SkillStore.ts";
 import * as PromptImprover from "./promptImprover/PromptImprover.ts";
 import { LocalModels } from "./localModels/LocalModels.ts";
+import { Training } from "./training/Training.ts";
 import { wakeRelayRoute } from "@t3tools/provider-opencode/server";
 import {
   AgentToolsListError,
@@ -3736,6 +3737,11 @@ export const layerWsRpc = (
         [WS_METHODS.promptImprove]: (input) => promptImprover.improve(input),
         [WS_METHODS.localModelsSnapshot]: (_input) => LocalModels.snapshot,
         [WS_METHODS.localModelsDownload]: (input) => LocalModels.download(input),
+        [WS_METHODS.localModelsSearch]: (input) => LocalModels.search(input),
+        [WS_METHODS.trainingStatus]: (_input) => Training.status,
+        [WS_METHODS.trainingSetup]: (_input) => Training.setup,
+        [WS_METHODS.trainingStart]: (input) => Training.start(input),
+        [WS_METHODS.trainingStop]: (input) => Training.stop(input),
         [WS_METHODS.plainChatStart]: (input) => LocalModels.chatStart(input),
         [WS_METHODS.plainChatPoll]: (input) => LocalModels.chatPoll(input),
         [WS_METHODS.plainChatStop]: (input) => LocalModels.chatStop(input),

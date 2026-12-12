@@ -5,6 +5,7 @@
 import {
   type EnvironmentId,
   type LocalCatalogModel,
+  type LocalDownload,
   type LocalRuntime,
   type LocalTierPlan,
   type ProviderInstanceConfig,
@@ -17,6 +18,8 @@ import {
 } from "@t3tools/client-runtime/provider-instance-ids";
 import { useGT, useMessages } from "gt-react";
 import {
+  SearchIcon,
+  ZapIcon,
   CheckIcon,
   CpuIcon,
   DownloadIcon,
@@ -44,16 +47,10 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { StoreLogoTile } from "./StorePreview";
+import { modelFamilyLogo } from "../../modelFamilyLogos";
 
 const OPENCODE_DRIVER = ProviderDriverKind.make("opencode");
 const AUTO_ADDED_KEY = "t5:local-runtimes-added:v1";
-
-const FAMILY_LOGO: Record<string, string | undefined> = {
-  openai: PRESET_LOGOS.openai,
-  gemma: PRESET_LOGOS.gemini,
-  deepseek: PRESET_LOGOS.deepseek,
-  mistral: PRESET_LOGOS.mistral,
-};
 
 const RUNTIME_LOGO: Record<string, string | undefined> = {
   ollama: PRESET_LOGOS.ollama,
@@ -169,6 +166,129 @@ function useAutoAddRuntimes(
   }, [environmentId, runtimes, instances, persist]);
 }
 
+/** One model in the download store or the Hugging Face results. */
+function CatalogCard(props: {
+  readonly entry: LocalCatalogModel;
+  readonly progress: LocalDownload | undefined;
+  readonly onGet: () => void;
+}) {
+  const gt = useGT();
+  const { entry, progress } = props;
+  return (
+    <div className="grid gap-2 rounded-xl border bg-card p-3">
+      <div className="flex items-start gap-3">
+        <StoreLogoTile
+          src={modelFamilyLogo(entry.family, entry.id, entry.name)}
+          fallback={CpuIcon}
+        />
+        <div className="min-w-0 flex-1 pt-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
+            <span className="truncate">{entry.name}</span>
+            {entry.recommended ? (
+              <Badge variant="info">
+                <StarIcon className="size-3" aria-hidden />
+                {gt`Top pick`}
+              </Badge>
+            ) : null}
+          </div>
+          <div className="truncate text-xs text-muted-foreground">{entry.description}</div>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            {entry.parameters ? <span>{entry.parameters}</span> : null}
+            <span>{gt`${{ gb: entry.sizeGb }} GB`}</span>
+            {entry.quant ? <span>{entry.quant}</span> : null}
+            <ContextBadge entry={entry} />
+            {entry.downloads ? (
+              <span>{gt`${{ count: entry.downloads.toLocaleString() }} downloads`}</span>
+            ) : null}
+            <Speed plan={entry.plan} />
+          </div>
+        </div>
+        {entry.installed || progress?.status === "done" ? (
+          <Badge variant="success">
+            <CheckIcon className="size-3" aria-hidden />
+            {gt`Installed`}
+          </Badge>
+        ) : progress?.status === "running" ? (
+          <span className="pt-2 text-xs tabular-nums text-muted-foreground">{`${progress.percent}%`}</span>
+        ) : (
+          <Button size="xs" variant="outline" className="mt-2" onClick={props.onGet}>
+            <DownloadIcon className="size-3.5" aria-hidden />
+            {gt`Get`}
+          </Button>
+        )}
+      </div>
+      <TierBar plan={entry.plan} />
+      {progress?.status === "running" ? (
+        <div className="grid gap-1">
+          <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+            <div className="h-full bg-primary" style={{ width: `${progress.percent}%` }} />
+          </div>
+          <span className="text-2xs text-muted-foreground">{progress.message}</span>
+        </div>
+      ) : progress?.status === "failed" ? (
+        <p className="text-xs text-destructive">{progress.message}</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Speed in words: how it compares to reading and how long a typical answer takes. */
+function BestPick(props: {
+  readonly entry: LocalCatalogModel;
+  readonly onGet: () => void;
+  readonly progress: LocalDownload | undefined;
+}) {
+  const gt = useGT();
+  const { entry } = props;
+  const speed = entry.plan.tokensPerSecond;
+  // People read about 4 to 5 tokens a second (around 250 words a minute).
+  const timesReading = Math.max(1, Math.round(speed / 4.5));
+  const answerSeconds = speed > 0 ? Math.round(500 / speed) : null;
+  return (
+    <div className="grid gap-2 rounded-xl border border-primary/40 bg-primary/5 p-3">
+      <div className="flex items-center gap-2 text-sm font-semibold">
+        <StarIcon className="size-4 text-primary" aria-hidden />
+        {gt`Best for this PC: ${{ name: entry.name }}`}
+      </div>
+      <div className="grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+        <span>{gt`Speed: about ${{ speed }} tokens/s, ${{ times: timesReading }}× faster than you read`}</span>
+        {answerSeconds !== null ? (
+          <span>{gt`A long answer (500 tokens) takes about ${{ seconds: answerSeconds }} s`}</span>
+        ) : null}
+        <ContextBadge entry={entry} />
+        <span>{gt`Size ${{ gb: entry.sizeGb }} GB, ${{ params: entry.parameters }} parameters`}</span>
+      </div>
+      <TierBar plan={entry.plan} />
+      {entry.installed ? null : (
+        <div>
+          <Button size="xs" onClick={props.onGet} disabled={props.progress?.status === "running"}>
+            <DownloadIcon className="size-3.5" aria-hidden />
+            {props.progress?.status === "running" ? `${props.progress.percent}%` : gt`Get it`}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Registers running local runtimes (T5 Engine first) as OpenCode providers once each, wherever the
+ * app is open, so local models show up in the model picker and work as agents without a visit to
+ * this page. A provider removed in Providers stays removed.
+ */
+export function LocalProvidersAutoRegister() {
+  const resolve = useMessages();
+  const environmentId = usePrimaryEnvironmentId();
+  const query = useEnvironmentQuery(
+    environmentId === null
+      ? null
+      : serverEnvironment.localModelsSnapshot({ environmentId, input: {} }),
+    resolve,
+  );
+  useAutoAddRuntimes(environmentId, query.data?.runtimes ?? []);
+  return null;
+}
+
 export function LocalModelsSettingsPanel() {
   const gt = useGT();
   const resolve = useMessages();
@@ -180,7 +300,18 @@ export function LocalModelsSettingsPanel() {
     resolve,
   );
   const download = useAtomCommand(serverEnvironment.localModelsDownload, { reportFailure: false });
+  const searchHf = useAtomCommand(serverEnvironment.localModelsSearch, { reportFailure: false });
   const [status, setStatus] = useState<string | null>(null);
+  const [hfQuery, setHfQuery] = useState("");
+  const [hfBusy, setHfBusy] = useState(false);
+  const [hfResults, setHfResults] = useState<ReadonlyArray<LocalCatalogModel> | null>(null);
+  const runHfSearch = async () => {
+    if (environmentId === null || !hfQuery.trim()) return;
+    setHfBusy(true);
+    const result = await searchHf({ environmentId, input: { query: hfQuery.trim() } });
+    setHfBusy(false);
+    setHfResults(result._tag === "Success" ? result.value : []);
+  };
   const [search, setSearch] = useState("");
   const data = query.data;
   const downloading = data?.downloads.some((entry) => entry.status === "running") ?? false;
@@ -192,9 +323,7 @@ export function LocalModelsSettingsPanel() {
     return () => clearInterval(timer);
   }, [downloading, query]);
 
-  useAutoAddRuntimes(environmentId, data?.runtimes ?? []);
-
-  const startDownload = async (entry: LocalCatalogModel) => {
+  const startDownload = async (entry: { readonly id: string }) => {
     if (environmentId === null) return;
     setStatus(null);
     const result = await download({ environmentId, input: { id: entry.id } });
@@ -211,6 +340,8 @@ export function LocalModelsSettingsPanel() {
       entry.tags.some((tag) => tag.includes(needle)),
   );
   const hardware = data?.hardware;
+  const engineDownload = data?.downloads.find((item) => item.id === "engine");
+  const bestEntry = data?.catalog.find((entry) => entry.id === data.best) ?? null;
 
   return (
     <SettingsPageContainer>
@@ -222,7 +353,7 @@ export function LocalModelsSettingsPanel() {
       >
         <div className="flex flex-col gap-4 px-3 sm:px-4">
           <p className="text-sm text-muted-foreground">
-            {gt`Models that run on this computer. Each model is planned over three tiers: VRAM (hot, fastest), RAM (warm) and SSD (cold). Large and mixture-of-experts models run best with Strata or Magnitude, which move experts between the tiers while they run. Running runtimes are added under Providers, so their models show up in the model picker and in Chats.`}
+            {gt`Models that run on this computer. Each model is planned over three tiers: VRAM (hot, fastest), RAM (warm) and SSD (cold). T5 Engine runs every GGUF model on this PC, including the ones LM Studio downloaded. Other runtimes that are running are found too. All of them are added under Providers, so their models show up in the model picker, in Chats and for agents.`}
           </p>
           {hardware ? (
             <div className="grid gap-2 rounded-xl border bg-card p-3 text-sm sm:grid-cols-3">
@@ -251,6 +382,60 @@ export function LocalModelsSettingsPanel() {
             <p className="text-sm text-muted-foreground">{gt`Looking for local models…`}</p>
           )}
           {status ? <p className="text-sm text-destructive">{status}</p> : null}
+
+          {data ? (
+            <div className="grid gap-2 rounded-xl border bg-card p-3">
+              <div className="flex items-center gap-2">
+                <ZapIcon className="size-4 text-primary" aria-hidden />
+                <span className="text-sm font-semibold">{gt`T5 Engine`}</span>
+                <Badge variant={data.engine.installed ? "success" : "outline"}>
+                  {data.engine.installed
+                    ? data.engine.loadedModel
+                      ? gt`Running ${{ model: data.engine.loadedModel }}`
+                      : data.engine.loading
+                        ? gt`Loading…`
+                        : gt`Ready`
+                    : gt`Not installed`}
+                </Badge>
+                {data.engine.installed ? null : (
+                  <Button
+                    size="xs"
+                    className="ms-auto"
+                    disabled={engineDownload?.status === "running"}
+                    onClick={() => void startDownload({ id: "engine" })}
+                  >
+                    <DownloadIcon className="size-3.5" aria-hidden />
+                    {engineDownload?.status === "running"
+                      ? `${engineDownload.percent}%`
+                      : gt`Install T5 Engine`}
+                  </Button>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {gt`T5's own runner, built on llama.cpp (MIT). It plans every model for this PC: attention and shared weights in VRAM (hot), mixture-of-experts layers that do not fit in RAM (warm, computed on the CPU), the rest streamed from the SSD (cold), with an 8-bit KV cache, flash attention, prompt reuse between turns and tool calls for agents. All local models are served at one address and added as the provider "T5 Engine", for chats and for OpenCode agents.`}
+              </p>
+              <div className="grid gap-0.5 text-2xs text-muted-foreground">
+                <span>{gt`Address: ${{ url: data.engine.baseUrl }}`}</span>
+                <span>{gt`Models and engine folder: ${{ folder: data.engine.folder }}`}</span>
+                {data.engine.plan ? <span>{gt`Plan: ${{ plan: data.engine.plan }}`}</span> : null}
+              </div>
+              {engineDownload?.status === "running" ? (
+                <span className="text-2xs text-muted-foreground">{engineDownload.message}</span>
+              ) : engineDownload?.status === "failed" ? (
+                <p className="text-xs text-destructive">{engineDownload.message}</p>
+              ) : null}
+              {data.engine.lastError ? (
+                <p className="text-xs text-destructive">{data.engine.lastError}</p>
+              ) : null}
+            </div>
+          ) : null}
+          {bestEntry ? (
+            <BestPick
+              entry={bestEntry}
+              progress={data?.downloads.find((item) => item.id === bestEntry.id)}
+              onGet={() => void startDownload(bestEntry)}
+            />
+          ) : null}
 
           <h3 className="text-sm font-semibold">{gt`Runtimes`}</h3>
           <div className="grid gap-2 sm:grid-cols-2">
@@ -326,77 +511,91 @@ export function LocalModelsSettingsPanel() {
             ))}
           </div>
 
-          <h3 className="text-sm font-semibold">{gt`Download store`}</h3>
+          <div className="flex items-center gap-2">
+            <h3 className="flex-1 text-sm font-semibold">{gt`Download store`}</h3>
+            <Button
+              size="xs"
+              variant={search === "long context" ? "default" : "outline"}
+              onClick={() => setSearch(search === "long context" ? "" : "long context")}
+            >
+              {gt`Long context (256k to 1M)`}
+            </Button>
+          </div>
           <Input
             placeholder={gt`Search models, or try code, vision, moe`}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
           <div className="grid gap-2 sm:grid-cols-2">
-            {catalog.map((entry) => {
-              const progress = data?.downloads.find((item) => item.id === entry.id);
-              return (
-                <div key={entry.id} className="grid gap-2 rounded-xl border bg-card p-3">
-                  <div className="flex items-start gap-3">
-                    <StoreLogoTile src={FAMILY_LOGO[entry.family]} fallback={CpuIcon} />
-                    <div className="min-w-0 flex-1 pt-2">
-                      <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
-                        {entry.name}
-                        {entry.recommended ? (
-                          <Badge variant="info">
-                            <StarIcon className="size-3" aria-hidden />
-                            {gt`Top pick`}
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <div className="text-xs text-muted-foreground">{entry.description}</div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <span>{entry.parameters}</span>
-                        <span>{gt`${{ gb: entry.sizeGb }} GB`}</span>
-                        <Speed plan={entry.plan} />
-                      </div>
-                    </div>
-                    {entry.installed || progress?.status === "done" ? (
-                      <Badge variant="success">
-                        <CheckIcon className="size-3" aria-hidden />
-                        {gt`Installed`}
-                      </Badge>
-                    ) : progress?.status === "running" ? (
-                      <span className="pt-2 text-xs tabular-nums text-muted-foreground">
-                        {`${progress.percent}%`}
-                      </span>
-                    ) : (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        className="mt-2"
-                        onClick={() => void startDownload(entry)}
-                      >
-                        <DownloadIcon className="size-3.5" aria-hidden />
-                        {gt`Get`}
-                      </Button>
-                    )}
-                  </div>
-                  <TierBar plan={entry.plan} />
-                  {progress?.status === "running" ? (
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full bg-primary"
-                        style={{ width: `${progress.percent}%` }}
-                      />
-                    </div>
-                  ) : progress?.status === "failed" ? (
-                    <p className="text-xs text-destructive">{progress.message}</p>
-                  ) : null}
-                </div>
-              );
-            })}
+            {catalog.map((entry) => (
+              <CatalogCard
+                key={entry.id}
+                entry={entry}
+                progress={data?.downloads.find((item) => item.id === entry.id)}
+                onGet={() => void startDownload(entry)}
+              />
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <Input
+              placeholder={gt`Search Hugging Face, e.g. qwen3 coder, gemma, mistral`}
+              value={hfQuery}
+              onChange={(event) => setHfQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void runHfSearch();
+              }}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={hfBusy}
+              onClick={() => void runHfSearch()}
+            >
+              <SearchIcon className="size-3.5" aria-hidden />
+              {hfBusy ? gt`Searching…` : gt`Search Hugging Face`}
+            </Button>
+          </div>
+          {hfResults !== null && hfResults.length === 0 && !hfBusy ? (
+            <p className="text-xs text-muted-foreground">{gt`No GGUF model found for that search.`}</p>
+          ) : null}
+          <div className="grid gap-2 sm:grid-cols-2">
+            {(hfResults ?? []).map((entry) => (
+              <CatalogCard
+                key={entry.id}
+                entry={entry}
+                progress={data?.downloads.find((item) => item.id === entry.id)}
+                onGet={() => void startDownload(entry)}
+              />
+            ))}
           </div>
           <p className="text-2xs text-muted-foreground">
-            {gt`Speeds are estimates from how much of the model sits in VRAM, RAM and SSD. Strata (MIT) and Magnitude (Apache-2.0) are separate projects; T5 talks to them through their APIs.`}
+            {gt`Speeds are estimates from how much of the model sits in VRAM, RAM and SSD; the Chats tab shows the measured speed of every answer. T5 Engine uses llama.cpp (MIT). Strata (MIT) and Magnitude (Apache-2.0) are separate projects; if they run, T5 uses them through their APIs.`}
           </p>
         </div>
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function formatTokens(tokens: number): string {
+  return tokens >= 1_000_000
+    ? `${Math.round(tokens / 100_000) / 10}M`
+    : `${Math.round(tokens / 1024)}k`;
+}
+
+/** The model's own max context, and what fits on this PC next to the weights. */
+function ContextBadge({ entry }: { readonly entry: LocalCatalogModel }) {
+  const gt = useGT();
+  const native = entry.nativeContextTokens;
+  const fits = entry.maxContextTokens;
+  if (!native && !fits) return null;
+  const long = (native ?? 0) >= 200_000;
+  return (
+    <span className={long ? "font-medium text-primary" : undefined}>
+      {native
+        ? gt`Max context ${{ native: formatTokens(native) }}`
+        : gt`Context ${{ fits: formatTokens(fits ?? 0) }}`}
+      {native && fits && fits < native ? gt` · ${{ fits: formatTokens(fits) }} fits here` : null}
+    </span>
   );
 }

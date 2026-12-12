@@ -7,6 +7,7 @@ import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import {
   dropThreadContext,
+  isOverThreadContextTarget,
   endThreadContextDrag,
   moveThreadContextDrag as moveThreadContextDragGhost,
 } from "./chat/threadContextDrag";
@@ -195,7 +196,7 @@ import {
   resolveActiveThreadRouteRef,
   resolveThreadRouteTarget,
 } from "../threadRoutes";
-import { useThreadTabsStore } from "../threadTabsStore";
+import { type SplitZone, useThreadTabsStore } from "../threadTabsStore";
 import type { SidebarThreadSummary } from "../types";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
@@ -1999,6 +2000,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragState?.activeSection === "working";
   const dragTargetSection = isContextDrag ? null : (dragState?.targetSection ?? null);
   const finishThreadDrag = (started: boolean) => {
+    useThreadTabsStore.getState().setSplitDropHint(null);
     dragSensorRef.current = null;
     contextDragKeyRef.current = null;
     const scroll = dragScrollRef.current;
@@ -2072,6 +2074,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       return false;
     }
     restoreDragScroll();
+    // T5 Code: over the chat but not its composer, the drop opens split view on that side.
+    useThreadTabsStore
+      .getState()
+      .setSplitDropHint(isOverThreadContextTarget(point) ? null : splitZoneAt(point));
     const threads = contextDragThreads();
     const dragKey = contextDragKeyRef.current ?? "";
     const threadRef = parseScopedThreadKey(dragKey);
@@ -2082,10 +2088,46 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     moveThreadContextDragGhost(point, { title, count: threads.length });
     return true;
   };
+  /** The edge of the chat area nearest the pointer: the side a dropped thread opens on. */
+  const splitZoneAt = (point: { x: number; y: number }): SplitZone | null => {
+    const left = (threadListRef.current ?? searchResultsListRef.current)?.getBoundingClientRect()
+      .right;
+    if (left === undefined || point.x <= left) return null;
+    const x = (point.x - left) / Math.max(1, window.innerWidth - left);
+    const y = point.y / Math.max(1, window.innerHeight);
+    const distances: ReadonlyArray<readonly [SplitZone, number]> = [
+      ["left", x],
+      ["right", 1 - x],
+      ["top", y],
+      ["bottom", 1 - y],
+    ];
+    return distances.reduce((best, entry) => (entry[1] < best[1] ? entry : best))[0];
+  };
+  const splitWithDraggedThread = (zone: SplitZone) => {
+    const [dragged] = contextDragThreads();
+    if (!dragged) return;
+    const store = useThreadTabsStore.getState();
+    const draggedKey = scopedThreadKey(dragged);
+    store.setSplitDirection(zone === "top" || zone === "bottom" ? "column" : "row");
+    if (zone === "right" || zone === "bottom") {
+      store.setSplit(draggedKey);
+      return;
+    }
+    // Left or top: the dragged thread becomes the main one, the current one moves aside.
+    const main = store.mainThreadKey;
+    store.setSplit(main !== null && main !== draggedKey ? main : null);
+    navigateToThread(dragged);
+  };
   const dropThreadContextDrag = (point: { x: number; y: number }) => {
+    useThreadTabsStore.getState().setSplitDropHint(null);
     if (!pointerOutsideThreadList(point)) return false;
     restoreDragScroll();
-    dropThreadContext(point, contextDragThreads());
+    if (isOverThreadContextTarget(point)) {
+      dropThreadContext(point, contextDragThreads());
+      return true;
+    }
+    const zone = splitZoneAt(point);
+    if (zone) splitWithDraggedThread(zone);
     return true;
   };
   // useSensor memoizes options identity; fresh options rebuild DndContext and every sortable row.
@@ -3276,6 +3318,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             }
             return;
           }
+          case "newTab":
+            useThreadTabsStore.getState().requestNewTab();
+            navigateToThread(threadRef);
+            return;
           case "popout":
             if (wasPoppedOut) closeThreadPopout(threadRef);
             else void openThreadPopout(threadRef);

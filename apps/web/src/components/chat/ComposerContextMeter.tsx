@@ -66,3 +66,50 @@ export function ContextWindowTooSmallWarning({
     </div>
   );
 }
+
+/**
+ * The context row of the thread details card, compact, for the composer bar. Shown when the
+ * details card is not (a split half, a narrow window, the card closed), in the same design.
+ */
+export function ComposerContextBar({
+  usage,
+  modelWindowTokens,
+}: {
+  readonly usage: ContextWindowSnapshot | null;
+  readonly modelWindowTokens: number | null;
+}) {
+  const gt = useGT();
+  const locale = useFormattingLocale();
+  const reported = usage?.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
+  const estimated = modelWindowTokens === null && reported === null;
+  const max = modelWindowTokens ?? reported ?? 200_000;
+  const usedTokens = usage?.usedTokens ?? 0;
+  const used = Math.round(Math.max(0, Math.min(100, (usedTokens / max) * 100)));
+  return (
+    <span
+      className="inline-flex h-7 shrink-0 items-center gap-2 rounded-md px-1 text-xs text-muted-foreground tabular-nums"
+      role="meter"
+      aria-label={gt`Context`}
+      aria-valuenow={used}
+      aria-valuemin={0}
+      aria-valuemax={100}
+    >
+      <span>{gt`Context`}</span>
+      <span className="relative h-1 w-12 overflow-hidden rounded-full bg-muted">
+        <span
+          className={
+            used >= 90
+              ? "absolute inset-y-0 start-0 bg-destructive"
+              : used >= 80
+                ? "absolute inset-y-0 start-0 bg-warning"
+                : "absolute inset-y-0 start-0 bg-muted-foreground/60"
+          }
+          style={{ width: `${used}%` }}
+        />
+      </span>
+      <span className="text-foreground/80">
+        {`${formatContextWindowTokens(usedTokens, locale)} / ${estimated ? "~" : ""}${formatContextWindowTokens(max, locale)}`}
+      </span>
+    </span>
+  );
+}

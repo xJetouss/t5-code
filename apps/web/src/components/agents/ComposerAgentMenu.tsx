@@ -39,6 +39,15 @@ function withAgent(prompt: string, agent: CustomAgent | null): string {
     agent.instructions,
     agent.allow?.length ? `You may:\n${bullets(agent.allow)}` : "",
     agent.deny?.length ? `You must not:\n${bullets(agent.deny)}` : "",
+    agent.tone ? `Tone: ${agent.tone}.` : "",
+    agent.language ? `Always answer in ${agent.language}.` : "",
+    agent.outputFormat ? `Answer format: ${agent.outputFormat}.` : "",
+    agent.knowledge?.length
+      ? `Read these first and use them as your knowledge:\n${bullets(agent.knowledge)}`
+      : "",
+    agent.verify
+      ? "Before you say you are done, check your work: run the tests or the build where there are any, and re-read your changes."
+      : "",
     agent.plugins === undefined
       ? ""
       : agent.plugins.length > 0

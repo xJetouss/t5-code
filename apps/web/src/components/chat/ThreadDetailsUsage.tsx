@@ -253,29 +253,12 @@ export function ThreadDetailsContext({
           }
         />
       </div>
-      {/* T5 Code: a full-width bar under the row, so the context use reads at a glance. */}
-      <div className="px-2.5 pt-1 pb-1.5">
-        <div aria-hidden className="relative h-1.5 w-full overflow-hidden rounded-full bg-muted">
-          <div
-            className={cn(
-              "h-full rounded-full transition-[width] duration-500",
-              used < 80 ? "bg-primary/70" : used >= 90 ? "bg-destructive" : "bg-warning",
-            )}
-            style={{ width: `${used}%` }}
-          />
-          {tick !== null ? (
-            <span
-              className="absolute inset-y-0 w-px bg-foreground/40"
-              style={{ left: `${tick}%` }}
-            />
-          ) : null}
-        </div>
-        {tooLarge ? (
-          <p role="status" className="pt-1 text-2xs text-warning-foreground">
-            {gt`Larger than this model's context. Pick a larger model or compact first.`}
-          </p>
-        ) : null}
-      </div>
+      {/* One bar only: the row's own. The warning stays when the chat outgrows the model. */}
+      {tooLarge ? (
+        <p role="status" className="px-2.5 pb-1.5 text-2xs text-warning-foreground">
+          {gt`Larger than this model's context. Pick a larger model or compact first.`}
+        </p>
+      ) : null}
     </ThreadDetailsSection>
   );
 }

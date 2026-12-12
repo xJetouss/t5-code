@@ -72,6 +72,11 @@ function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
   );
 }
 
+/** True over a composer that takes a dropped thread as context. */
+export function isOverThreadContextTarget(point: { x: number; y: number }): boolean {
+  return findDropTarget(point) !== null;
+}
+
 export function moveThreadContextDrag(
   point: { x: number; y: number },
   label: { title: string; count: number },

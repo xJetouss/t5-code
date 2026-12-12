@@ -256,7 +256,11 @@ import {
 } from "./ComposerAttachmentStrip";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
-import { ContextWindowTooSmallWarning, modelContextWindowTokens } from "./ComposerContextMeter";
+import {
+  ComposerContextBar,
+  ContextWindowTooSmallWarning,
+  modelContextWindowTokens,
+} from "./ComposerContextMeter";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
@@ -480,6 +484,8 @@ export interface ChatComposerProps {
   bannerItems: readonly ComposerBannerStackItem[];
   /** T5 Code: this chat's context window, for the meter and the too-small warning. */
   contextWindow?: ContextWindowSnapshot | null;
+  /** Shows the context row in the composer bar, for when the thread details card is not shown. */
+  showContextInFooter?: boolean;
   resumeCompactionTokens: number | null;
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
@@ -4755,6 +4761,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {composerControls}
                   </div>
+                  {dictationTakesFooter || props.showContextInFooter !== true ? null : (
+                    <ComposerContextBar
+                      usage={chatContextWindow}
+                      modelWindowTokens={selectedModelWindowTokens}
+                    />
+                  )}
                   {dictationTakesFooter ? null : (
                     <ComposerProviderLimit
                       usageLimits={selectedProviderEntry?.snapshot.usageLimits}

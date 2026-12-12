@@ -5586,6 +5586,7 @@ dependencies = [
  "ndk",
  "ndk-sys",
  "rqrr",
+ "serde_json",
  "t5-client",
  "t5-theme",
  "tiny-skia",
@@ -5631,6 +5632,15 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "t5-forge"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+ "url",
 ]
 
 [[package]]
@@ -5713,8 +5723,13 @@ dependencies = [
 name = "t5-store"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "regex",
  "rusqlite",
  "serde_json",
+ "sha2 0.10.9",
+ "t5-forge",
+ "t5-schema",
 ]
 
 [[package]]

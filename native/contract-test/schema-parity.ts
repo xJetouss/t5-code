@@ -1,4 +1,5 @@
-// Parity test for t5-schema: many settings files, decoded and encoded by Effect (as the Node server
+// Parity test for t5-schema: many values of a schema (settings files by default, or `--schema
+// AppThread|TurnItem|RuntimeRequest|ThreadShell`), decoded and encoded by Effect (as the Node server
 // does) and by the Rust decoder, must give the same JSON or both fail.
 // Run after `cargo build --release -p t5-schema`: `node native/contract-test/schema-parity.ts`.
 import * as NodeAssert from "node:assert/strict";
@@ -16,14 +17,28 @@ const load = (specifier: string) =>
 const [Schema, Exit, Effect, Arbitrary] = await Promise.all(
   ["effect/Schema", "effect/Exit", "effect/Effect", "effect/Arbitrary"].map(load),
 );
-const { ServerSettings } = await import(
-  NodeURL.pathToFileURL(NodePath.join(contracts, "src/settings.ts")).href
+const contract = (file: string) =>
+  import(NodeURL.pathToFileURL(NodePath.join(contracts, "src", file)).href);
+const [{ ServerSettings }, orchestration] = await Promise.all(
+  ["settings.ts", "orchestrationV2.ts"].map(contract),
 );
+const SCHEMAS: Record<string, unknown> = {
+  ServerSettings,
+  AppThread: orchestration.OrchestrationV2AppThreadJson,
+  TurnItem: orchestration.OrchestrationV2TurnItemJson,
+  RuntimeRequest: orchestration.OrchestrationV2RuntimeRequestJson,
+  ThreadShell: orchestration.OrchestrationV2ThreadShellJson,
+  ProviderThread: orchestration.OrchestrationV2ProviderThreadJson,
+};
+const schemaAt = process.argv.indexOf("--schema");
+const NAME = schemaAt > 0 ? (process.argv[schemaAt + 1] as string) : "ServerSettings";
+const TARGET = SCHEMAS[NAME];
+NodeAssert.ok(TARGET, `unknown schema ${NAME}`);
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-const decodeSettings = Schema.decodeUnknownExit(ServerSettings);
-const encodeSettings = Schema.encodeUnknownExit(ServerSettings);
+const decodeSettings = Schema.decodeUnknownExit(TARGET);
+const encodeSettings = Schema.encodeUnknownExit(TARGET);
 const effectErrors = new Map<unknown, string>();
 const viaEffect = (input: unknown): Json | "error" => {
   const decoded = decodeSettings(input);
@@ -35,9 +50,50 @@ const viaEffect = (input: unknown): Json | "error" => {
   return Exit.isSuccess(encoded) ? JSON.parse(JSON.stringify(encoded.value)) : "error";
 };
 
-// Inputs: nothing, the defaults, and every field of the defaults replaced by values of each kind.
-const defaults = viaEffect({});
-NodeAssert.notEqual(defaults, "error");
+const option = (name: string, fallback: number) => {
+  const at = process.argv.indexOf(name);
+  return at > 0 ? Number(process.argv[at + 1]) : fallback;
+};
+const SAMPLES = option("--samples", 400);
+// Settings come from their wire form; the other schemas from valid values (random strings are
+// almost never dates), encoded by Effect, so the broken fields below are what is tested.
+const samples = (
+  NAME === "ServerSettings"
+    ? await Effect.runPromise(
+        Arbitrary.sampleEffect(Arbitrary.schema(Schema.toEncoded(TARGET)), {
+          count: SAMPLES,
+          size: 30,
+          seed: option("--seed", 5),
+        }),
+      )
+    : (
+        (await Effect.runPromise(
+          Arbitrary.sampleEffect(Arbitrary.schema(Schema.toType(TARGET)), {
+            count: SAMPLES,
+            size: 12,
+            seed: option("--seed", 5),
+          }),
+        )) as unknown[]
+      ).flatMap((value) => {
+        const encoded = encodeSettings(value);
+        return Exit.isSuccess(encoded) ? [encoded.value] : [];
+      })
+) as unknown[];
+NodeAssert.ok(samples.length > 0, "no samples");
+// Inputs: nothing, the defaults (or a first sample), and each field replaced by values of each kind.
+const empty = viaEffect({});
+const clean = (value: unknown): Json =>
+  typeof value === "string"
+    ? value.toWellFormed()
+    : Array.isArray(value)
+      ? value.map(clean)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value).map(([key, child]) => [key.toWellFormed(), clean(child)]),
+          )
+        : (value as Json);
+const firstSample = (): Json => clean(JSON.parse(JSON.stringify(samples[0])));
+const defaults = empty === "error" ? firstSample() : empty;
 const PROBES: Json[] = [null, true, false, 0, 1, 1.5, -1, 100_000, "", "x", "off", [], ["x"], {}];
 const inputs: Json[] = [{}, defaults as Json, { notASetting: true }, [], "settings", null];
 const visit = (value: Json, path: string[]) => {
@@ -58,19 +114,7 @@ visit(defaults as Json, []);
 
 // Random settings files from the schema's own wire form (nested records, legacy forms, edge
 // strings), each also with one random field broken, so deep fields are checked too.
-const option = (name: string, fallback: number) => {
-  const at = process.argv.indexOf(name);
-  return at > 0 ? Number(process.argv[at + 1]) : fallback;
-};
-const SAMPLES = option("--samples", 400);
-const wire = Schema.toEncoded(ServerSettings);
-const samples = (await Effect.runPromise(
-  Arbitrary.sampleEffect(Arbitrary.schema(wire), {
-    count: SAMPLES,
-    size: 30,
-    seed: option("--seed", 5),
-  }),
-)) as unknown[];
+
 const objectsIn = (value: Json, out: Array<{ [key: string]: Json }>) => {
   if (value && typeof value === "object") {
     if (!Array.isArray(value)) out.push(value);
@@ -89,9 +133,95 @@ const wellFormed = (value: unknown): Json =>
             Object.entries(value).map(([key, child]) => [key.toWellFormed(), wellFormed(child)]),
           )
         : (value as Json);
+// The other ways of writing a date that DateTime.make and t5-schema both take.
+const DATE_FORMS = [
+  (iso: string) => iso.replace("Z", "+00:00"),
+  (iso: string) => iso.replace("Z", "+0130"),
+  (iso: string) => iso.replace("Z", "-05:45"),
+  (iso: string) => iso.replace("T", "t").replace("Z", "z"),
+  (iso: string) => iso.replace("T", " "),
+  (iso: string) => iso.replace(/\.\d+Z$/, "Z"),
+  (iso: string) => iso.replace(/\.(\d+)Z$/, ".$1987Z"),
+  (iso: string) => iso.replace(/Z$/, ""),
+  (iso: string) => iso.slice(0, 10),
+  (iso: string) => iso.slice(0, 7),
+  (iso: string) => iso.replace(/-\d\dT/, "-31T"),
+  (iso: string) => iso.replace(/T\d\d:\d\d:\d\d\.\d+/, "T24:00:00.000"),
+];
+const isIso = (value: Json) => typeof value === "string" && /^[+-]?\d{4,6}-\d\d-\d\dT/.test(value);
+const withDates = (value: Json, index: number): Json => {
+  let count = 0;
+  const walk = (node: Json): Json =>
+    isIso(node)
+      ? (DATE_FORMS[(index + count++) % DATE_FORMS.length] as (iso: string) => string)(
+          node as string,
+        )
+      : Array.isArray(node)
+        ? node.map(walk)
+        : node && typeof node === "object"
+          ? Object.fromEntries(Object.entries(node).map(([key, child]) => [key, walk(child)]))
+          : node;
+  return walk(value);
+};
+// Values for the rare paths: kinds a union does not know, legacy forms, duplicate or unreadable
+// records, tags and open stats that no longer decode. Set wherever such a field appears.
+const INJECT: Record<string, Json[]> = {
+  pendingBackgroundTasks: [
+    [{ kind: "weird", taskId: " t1 ", description: "d", parentTaskId: "p", command: "c" }],
+    [{ kind: "subagent", taskId: "" }],
+    [{ taskId: "t" }],
+    [{ kind: "monitor", taskId: "m", awaited: true }],
+  ],
+  source: [
+    { kind: "background_command" },
+    { kind: "command" },
+    { kind: "subagent" },
+    { kind: "subagent", childThreadId: "c" },
+    { kind: "background_task", work: "subagent", childThreadId: "c" },
+    { kind: "weird" },
+    {},
+    { kind: "delegated_task", taskIds: [] },
+  ],
+  records: [[{ contextId: "a" }, { contextId: "a" }], [1, "x", null], []],
+  tags: [[1, "a"], "x"],
+  opens: [{ openedAt: "x" }, null, 5],
+};
+let injectedCount = 0;
+const injected = (value: Json): Json[] => {
+  const out: Json[] = [];
+  const walk = (node: Json, set: (next: Json) => Json) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach((child, at) =>
+        walk(child, (next) => set(node.map((item, index) => (index === at ? next : item)))),
+      );
+      return;
+    }
+    for (const [key, child] of Object.entries(node)) {
+      const variants = Object.hasOwn(INJECT, key) ? (INJECT[key] as Json[]) : [];
+      for (const variant of variants) out.push(set({ ...node, [key]: variant }));
+      walk(child, (next) => set({ ...node, [key]: next }));
+    }
+  };
+  walk(value, (next) => next);
+  // Optional fields of the value itself, also where the sample left them out.
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const key of ["pendingBackgroundTasks", "tags", "opens"]) {
+      if (Object.hasOwn(value, key)) continue;
+      for (const variant of INJECT[key] as Json[]) out.push({ ...value, [key]: variant });
+    }
+  }
+  return out;
+};
 samples.forEach((sample, index) => {
   const clean = JSON.parse(JSON.stringify(wellFormed(sample))) as Json;
   inputs.push(clean);
+  if (NAME !== "ServerSettings") {
+    inputs.push(withDates(clean, index));
+    const extra = injected(clean);
+    injectedCount += extra.length;
+    inputs.push(...extra);
+  }
   const broken = structuredClone(clean);
   const holders = objectsIn(broken, []);
   const holder = holders[(index * 7919) % holders.length];
@@ -108,7 +238,7 @@ const exe = NodePath.join(
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone script outside Effect.
   process.platform === "win32" ? "t5-schema.exe" : "t5-schema",
 );
-const rust = NodeChildProcess.spawnSync(exe, ["ServerSettings"], {
+const rust = NodeChildProcess.spawnSync(exe, [NAME], {
   input: inputs.map((input) => JSON.stringify(input)).join("\n"),
   maxBuffer: 512 * 1024 * 1024,
   encoding: "utf8",
@@ -173,6 +303,8 @@ inputs.forEach((input, index) => {
     );
   }
 });
-console.log(`${same} of ${inputs.length} settings files decode the same in Rust and Effect`);
+console.log(
+  `${same} of ${inputs.length} ${NAME} values decode the same in Rust and Effect (${injectedCount} with rare fields)`,
+);
 for (const difference of differences) console.log(difference);
 if (same !== inputs.length) process.exitCode = 1;

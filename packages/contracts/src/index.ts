@@ -78,6 +78,7 @@ export * from "./customAgent.ts";
 export * from "./skillCatalog.ts";
 export * from "./promptImprover.ts";
 export * from "./localModels.ts";
+export * from "./training.ts";
 export * from "./rpc.ts";
 export * from "./worktreeSetup.ts";
 export * from "./secretRequest.ts";

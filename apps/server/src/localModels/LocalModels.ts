@@ -28,6 +28,24 @@ import { ensureLocalService } from "@t3tools/provider-opencode/server/localServi
 import { relayRouteUrl } from "@t3tools/provider-opencode/server/usageRelay";
 import * as Effect from "effect/Effect";
 
+import {
+  downloadRepoFile,
+  localFolderFor,
+  pickFile,
+  repoFiles,
+  searchRepos,
+} from "./HuggingFace.ts";
+import {
+  ENGINE_BASE_URL,
+  engineModels,
+  engineStatus,
+  gatewayAlive,
+  installEngine,
+  readGguf,
+  setEngineHardwareSource,
+  startEngineGateway,
+} from "./T5Engine.ts";
+
 const GB = 1024 ** 3;
 const home = NodeOS.homedir();
 const localAppData = process.env.LOCALAPPDATA ?? NodePath.join(home, "AppData", "Local");
@@ -391,12 +409,81 @@ interface CatalogEntry {
   readonly sizeGb: number;
   readonly parameters: string;
   readonly tags: ReadonlyArray<string>;
+  /** Hugging Face GGUF repository for T5 Engine, and the quantization to prefer. */
+  readonly hfRepo?: string;
+  readonly quant?: string;
+  /** Longest context the model was trained for. */
+  readonly contextTokens: number;
 }
 
 // Ollama library tags at their default 4-bit quantization.
 const CATALOG: ReadonlyArray<CatalogEntry> = [
+  // Very long context: answers over whole repositories, books or long chats.
+  {
+    id: "qwen3:4b-instruct-2507",
+    contextTokens: 262144,
+    hfRepo: "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+    quant: "Q4_K_M",
+    name: "Qwen3 4B Instruct 2507",
+    family: "qwen",
+    description: "Small, fast and reads 256k tokens at once.",
+    sizeGb: 2.5,
+    parameters: "4B",
+    tags: ["chat", "long context"],
+  },
+  {
+    id: "qwen3:30b-a3b-instruct-2507",
+    contextTokens: 262144,
+    hfRepo: "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF",
+    quant: "Q4_K_M",
+    name: "Qwen3 30B-A3B Instruct 2507",
+    family: "qwen",
+    description: "Mixture of experts: big model quality at small model speed, 256k context.",
+    sizeGb: 18.6,
+    parameters: "30B (3B active)",
+    tags: ["chat", "long context", "moe"],
+  },
+  {
+    id: "qwen2.5:7b-instruct-1m",
+    contextTokens: 1_010_000,
+    hfRepo: "unsloth/Qwen2.5-7B-Instruct-1M-GGUF",
+    quant: "Q4_K_M",
+    name: "Qwen2.5 7B Instruct 1M",
+    family: "qwen",
+    description: "Trained for a million tokens of context.",
+    sizeGb: 4.7,
+    parameters: "7B",
+    tags: ["chat", "long context"],
+  },
+  {
+    id: "qwen2.5:14b-instruct-1m",
+    contextTokens: 1_010_000,
+    hfRepo: "unsloth/Qwen2.5-14B-Instruct-1M-GGUF",
+    quant: "Q4_K_M",
+    name: "Qwen2.5 14B Instruct 1M",
+    family: "qwen",
+    description: "A million tokens of context with stronger answers.",
+    sizeGb: 9.0,
+    parameters: "14B",
+    tags: ["chat", "long context"],
+  },
+  {
+    id: "llama3.1:8b-ultralong-1m",
+    contextTokens: 1_048_576,
+    hfRepo: "bartowski/nvidia_Llama-3.1-8B-UltraLong-1M-Instruct-GGUF",
+    quant: "Q4_K_M",
+    name: "Llama 3.1 8B UltraLong 1M",
+    family: "nvidia",
+    description: "NVIDIA's long-context Llama: a million tokens.",
+    sizeGb: 4.9,
+    parameters: "8B",
+    tags: ["chat", "long context"],
+  },
   {
     id: "qwen3:4b",
+    contextTokens: 40960,
+    hfRepo: "unsloth/Qwen3-4B-GGUF",
+    quant: "Q4_K_M",
     name: "Qwen3 4B",
     family: "qwen",
     description: "Small and quick, thinks before it answers.",
@@ -406,6 +493,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "qwen3:8b",
+    contextTokens: 40960,
+    hfRepo: "unsloth/Qwen3-8B-GGUF",
+    quant: "Q4_K_M",
     name: "Qwen3 8B",
     family: "qwen",
     description: "Strong all-rounder for most GPUs.",
@@ -415,6 +505,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "qwen3:14b",
+    contextTokens: 40960,
+    hfRepo: "unsloth/Qwen3-14B-GGUF",
+    quant: "Q4_K_M",
     name: "Qwen3 14B",
     family: "qwen",
     description: "Better answers, needs about 10 GB.",
@@ -424,6 +517,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "qwen3:30b-a3b",
+    contextTokens: 40960,
+    hfRepo: "unsloth/Qwen3-30B-A3B-GGUF",
+    quant: "Q4_K_M",
     name: "Qwen3 30B A3B",
     family: "qwen",
     description: "Mixture of experts: big model, small cost per token.",
@@ -433,6 +529,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "qwen3-coder:30b-a3b",
+    contextTokens: 262144,
+    hfRepo: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+    quant: "Q4_K_M",
     name: "Qwen3 Coder 30B A3B",
     family: "qwen",
     description: "Coding model with tool use, mixture of experts.",
@@ -442,6 +541,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "qwen3:32b",
+    contextTokens: 40960,
+    hfRepo: "unsloth/Qwen3-32B-GGUF",
+    quant: "Q4_K_M",
     name: "Qwen3 32B",
     family: "qwen",
     description: "Dense 32B for 24 GB GPUs.",
@@ -451,6 +553,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "gpt-oss:20b",
+    contextTokens: 131072,
+    hfRepo: "ggml-org/gpt-oss-20b-GGUF",
+    quant: "MXFP4",
     name: "gpt-oss 20B",
     family: "openai",
     description: "OpenAI's open-weight model, mixture of experts.",
@@ -460,6 +565,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "gpt-oss:120b",
+    contextTokens: 131072,
+    hfRepo: "ggml-org/gpt-oss-120b-GGUF",
+    quant: "MXFP4",
     name: "gpt-oss 120B",
     family: "openai",
     description: "Large open-weight model; spreads over VRAM, RAM and SSD.",
@@ -469,6 +577,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "gemma3:4b",
+    contextTokens: 131072,
+    hfRepo: "unsloth/gemma-3-4b-it-GGUF",
+    quant: "Q4_K_M",
     name: "Gemma 3 4B",
     family: "gemma",
     description: "Google's small model, reads images.",
@@ -478,6 +589,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "gemma3:12b",
+    contextTokens: 131072,
+    hfRepo: "unsloth/gemma-3-12b-it-GGUF",
+    quant: "Q4_K_M",
     name: "Gemma 3 12B",
     family: "gemma",
     description: "Good mid-size model with vision.",
@@ -487,6 +601,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "gemma3:27b",
+    contextTokens: 131072,
+    hfRepo: "unsloth/gemma-3-27b-it-GGUF",
+    quant: "Q4_K_M",
     name: "Gemma 3 27B",
     family: "gemma",
     description: "Google's largest open Gemma.",
@@ -496,6 +613,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "llama3.2:3b",
+    contextTokens: 131072,
+    hfRepo: "unsloth/Llama-3.2-3B-Instruct-GGUF",
+    quant: "Q4_K_M",
     name: "Llama 3.2 3B",
     family: "llama",
     description: "Tiny and fast, runs anywhere.",
@@ -505,6 +625,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "llama3.1:8b",
+    contextTokens: 131072,
+    hfRepo: "unsloth/Llama-3.1-8B-Instruct-GGUF",
+    quant: "Q4_K_M",
     name: "Llama 3.1 8B",
     family: "llama",
     description: "Meta's classic 8B.",
@@ -514,6 +637,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "deepseek-r1:8b",
+    contextTokens: 131072,
+    hfRepo: "unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF",
+    quant: "Q4_K_M",
     name: "DeepSeek R1 8B",
     family: "deepseek",
     description: "Reasoning model distilled to 8B.",
@@ -523,6 +649,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "deepseek-r1:14b",
+    contextTokens: 131072,
+    hfRepo: "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF",
+    quant: "Q4_K_M",
     name: "DeepSeek R1 14B",
     family: "deepseek",
     description: "Reasoning model distilled to 14B.",
@@ -532,6 +661,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "mistral-small3.2:24b",
+    contextTokens: 131072,
+    hfRepo: "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF",
+    quant: "Q4_K_M",
     name: "Mistral Small 3.2",
     family: "mistral",
     description: "Mistral's 24B with vision and tools.",
@@ -541,6 +673,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "devstral:24b",
+    contextTokens: 131072,
+    hfRepo: "unsloth/Devstral-Small-2507-GGUF",
+    quant: "Q4_K_M",
     name: "Devstral 24B",
     family: "mistral",
     description: "Mistral's agentic coding model.",
@@ -550,6 +685,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "phi4:14b",
+    contextTokens: 16384,
+    hfRepo: "unsloth/phi-4-GGUF",
+    quant: "Q4_K_M",
     name: "Phi-4 14B",
     family: "phi",
     description: "Microsoft's compact reasoning model.",
@@ -559,6 +697,9 @@ const CATALOG: ReadonlyArray<CatalogEntry> = [
   },
   {
     id: "qwen2.5-coder:7b",
+    contextTokens: 32768,
+    hfRepo: "unsloth/Qwen2.5-Coder-7B-Instruct-GGUF",
+    quant: "Q4_K_M",
     name: "Qwen2.5 Coder 7B",
     family: "qwen",
     description: "Fast code completion and edits.",
@@ -626,9 +767,81 @@ function downloadWithLms(lms: string, id: string): LocalModelActionResult {
   return { ok: true };
 }
 
+/** Runs a download in the background and reports its progress in the snapshot. */
+function track(
+  id: string,
+  run: (progress: (percent: number, message: string) => void) => Promise<void>,
+  doneMessage: string,
+): LocalModelActionResult {
+  downloads.set(id, { id, status: "running", percent: 0, message: "Starting…" });
+  void run((percent, message) =>
+    downloads.set(id, { id, status: "running", percent: Math.min(100, percent), message }),
+  ).then(
+    () => downloads.set(id, { id, status: "done", percent: 100, message: doneMessage }),
+    (cause: unknown) =>
+      downloads.set(id, {
+        id,
+        status: "failed",
+        percent: 0,
+        message: cause instanceof Error ? cause.message : "Download failed.",
+      }),
+  );
+  return { ok: true };
+}
+
+/** Whether a model of this size still runs in memory at a usable speed. */
+function fitsHere(hardware: LocalHardware, id: string) {
+  const memory = (hardware.vramGb ?? 0) + hardware.ramGb * 0.6;
+  return (sizeGb: number) =>
+    sizeGb <= memory && planTiers(sizeGb, hardware, id).tokensPerSecond >= 8;
+}
+
+async function downloadFromHf(id: string, repo: string, quant?: string, file?: string) {
+  const hardware = readHardware();
+  return track(
+    id,
+    async (progress) => {
+      progress(0, "Looking up the files on Hugging Face…");
+      let files = await repoFiles(repo).catch(() => []);
+      let source = repo;
+      if (files.length === 0) {
+        // The repository moved: take the most downloaded GGUF repository with that name.
+        const [hit] = await searchRepos(
+          repo
+            .split("/")
+            .pop()!
+            .replace(/-GGUF$/i, ""),
+          1,
+        );
+        if (!hit) throw new Error(`No GGUF files found for ${repo}.`);
+        source = hit.id;
+        files = await repoFiles(source);
+      }
+      const chosen = file
+        ? files.find((entry) => entry.file === file)
+        : pickFile(files, fitsHere(hardware, id), quant);
+      if (!chosen) throw new Error("No GGUF file in that repository suits this computer.");
+      await downloadRepoFile(source, chosen, progress);
+    },
+    "Ready in T5 Engine",
+  );
+}
+
 async function download(id: string): Promise<LocalModelActionResult> {
-  if (!CATALOG.some((entry) => entry.id === id)) return { ok: false, message: "Unknown model." };
   if (downloads.get(id)?.status === "running") return { ok: true };
+  if (id === "engine") {
+    const hardware = readHardware();
+    return track(id, (progress) => installEngine(hardware, progress), "T5 Engine is installed");
+  }
+  if (id.startsWith("hf:")) {
+    const [repo, file] = id.slice(3).split("::");
+    if (!repo) return { ok: false, message: "Unknown model." };
+    return downloadFromHf(id, repo, undefined, file);
+  }
+  const entry = CATALOG.find((candidate) => candidate.id === id);
+  if (!entry) return { ok: false, message: "Unknown model." };
+  // T5 Engine first: its own runner, tuned for this computer.
+  if (entry.hfRepo) return downloadFromHf(id, entry.hfRepo, entry.quant);
   const ollama = RUNTIMES.find((spec) => spec.id === "ollama")!;
   if (!installed(ollama) && (await getJson(`${ollama.origin}/api/version`)) === undefined) {
     // Without Ollama, LM Studio's CLI downloads the GGUF from Hugging Face.
@@ -686,6 +899,55 @@ async function download(id: string): Promise<LocalModelActionResult> {
   return { ok: true };
 }
 
+/** Longest context whose 8-bit KV cache fits next to the weights (about 72 KB a token). */
+/** Longest context that fits next to the weights (8-bit KV cache), capped at the model's own. */
+function maxContext(sizeGb: number, hardware: LocalHardware, native = 131_072): number {
+  const free = (hardware.vramGb ?? 0) + hardware.ramGb * 0.6 - sizeGb - 1;
+  const tokens = Math.min(native, Math.floor((free * GB) / (72 * 1024)));
+  for (const step of [1_048_576, 524_288, 262_144, 131_072, 65_536, 32_768, 16_384, 8192])
+    if (tokens >= step) return step;
+  return Math.max(4096, tokens);
+}
+
+async function search(query: string): Promise<ReadonlyArray<LocalCatalogModel>> {
+  const text = query.trim();
+  if (!text) return [];
+  const hardware = readHardware();
+  const repos = await searchRepos(text, 10);
+  const enginePaths = engineModels().map((file) => file.path.toLowerCase());
+  const rows = await Promise.all(
+    repos.map(async (repo) => {
+      const files = await repoFiles(repo.id).catch(() => []);
+      const file = pickFile(files, fitsHere(hardware, repo.id));
+      if (!file) return null;
+      const sizeGb = round1(file.sizeBytes / GB);
+      const shortName = repo.id
+        .split("/")
+        .pop()!
+        .replace(/-GGUF$/i, "");
+      const folder = localFolderFor(repo.id).toLowerCase();
+      const entry: LocalCatalogModel = {
+        id: `hf:${repo.id}::${file.file}`,
+        name: shortName,
+        family: shortName.split(/[-_.\d]/)[0]?.toLowerCase() ?? "",
+        description: `${repo.id} · ${file.quant}`,
+        sizeGb,
+        parameters: /(\d+(?:\.\d+)?)b/i.exec(shortName)?.[0]?.toUpperCase() ?? "",
+        tags: ["hugging face"],
+        recommended: false,
+        installed: enginePaths.some((path) => path.startsWith(folder)),
+        plan: planTiers(sizeGb, hardware, shortName),
+        maxContextTokens: maxContext(sizeGb, hardware),
+        hfRepo: repo.id,
+        quant: file.quant,
+        downloads: repo.downloads,
+      };
+      return entry;
+    }),
+  );
+  return rows.filter((row) => row !== null);
+}
+
 // ── Snapshot ──────────────────────────────────────────────────────────────────────────────────
 
 async function snapshot(): Promise<LocalModelsSnapshot> {
@@ -703,6 +965,34 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
       }
     }),
   );
+  // T5 Engine: every GGUF file on this computer, run by T5's own engine.
+  const engine = engineStatus(hardware);
+  const gatewayUp = await gatewayAlive();
+  runtimes.push({
+    id: "t5engine",
+    name: "T5 Engine",
+    installed: engine.installed,
+    running: gatewayUp && engine.installed,
+    baseUrl: ENGINE_BASE_URL,
+    websiteUrl: "https://github.com/ggml-org/llama.cpp",
+    tiered: true,
+  });
+  for (const file of engineModels()) {
+    const info = readGguf(file.path);
+    const sizeGb = round1(file.sizeBytes / GB);
+    const planId =
+      (info?.expertCount ?? 0) > 1 && !/a\d+(\.\d+)?b/i.test(file.id) ? `${file.id}-moe` : file.id;
+    models.push({
+      id: file.id,
+      name: info?.name && info.name.length < 60 ? `${info.name} (${file.id})` : file.id,
+      runtime: "t5engine",
+      sizeGb,
+      parameters: /(\d+(?:\.\d+)?)b/i.exec(file.id)?.[0]?.toUpperCase() ?? null,
+      quantization: /(q\d[_a-z0-9]*|iq\d[_a-z0-9]*|mxfp4|f16|bf16)/i.exec(file.id)?.[0] ?? null,
+      loaded: engine.loadedModel === file.id,
+      plan: planTiers(sizeGb, hardware, planId),
+    });
+  }
   const seenOrigins = new Set<string>();
   for (const spec of RUNTIMES) {
     const live = probed.get(spec.origin);
@@ -724,7 +1014,11 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
         ? live
         : running
           ? []
-          : (MODEL_FOLDERS[spec.id] ?? []).flatMap((folder) => modelFilesIn(folder));
+          : spec.id === "strata"
+            ? (MODEL_FOLDERS.strata ?? []).flatMap((folder) =>
+                modelFilesIn(folder).filter((model) => !/gguf$/i.test(model.id)),
+              )
+            : [];
     if (running) seenOrigins.add(spec.origin);
     for (const model of raw ?? []) {
       const sizeGb =
@@ -744,15 +1038,22 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
     }
   }
   const installedIds = new Set(models.filter((m) => m.runtime === "ollama").map((m) => m.id));
+  const enginePaths = engineModels().map((file) => file.path.toLowerCase());
   const memory = (hardware.vramGb ?? 0) + hardware.ramGb * 0.6;
   const catalog: LocalCatalogModel[] = CATALOG.map((entry) => {
     const plan = planTiers(entry.sizeGb, hardware, entry.id);
+    const folder = entry.hfRepo ? localFolderFor(entry.hfRepo).toLowerCase() : null;
     return {
       ...entry,
       tags: [...entry.tags],
-      installed: installedIds.has(entry.id) || installedIds.has(`${entry.id}:latest`),
+      installed:
+        installedIds.has(entry.id) ||
+        installedIds.has(`${entry.id}:latest`) ||
+        (folder !== null && enginePaths.some((path) => path.startsWith(folder))),
       plan,
       recommended: false,
+      maxContextTokens: maxContext(entry.sizeGb, hardware, entry.contextTokens),
+      nativeContextTokens: entry.contextTokens,
     };
   });
   // Top picks: the best models that still run at a usable speed here.
@@ -760,7 +1061,11 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
     .filter((entry) => entry.sizeGb <= memory && entry.plan.tokensPerSecond >= 8)
     .sort((a, b) => b.sizeGb - a.sizeGb);
   const picks = new Set(usable.slice(0, 4).map((entry) => entry.id));
+  // Best: the largest model that answers well above reading speed (about 5 tokens a second).
+  const best = usable.find((entry) => entry.plan.tokensPerSecond >= 20) ?? usable[0] ?? null;
   return {
+    engine,
+    best: best?.id ?? null,
     hardware,
     runtimes,
     models,
@@ -779,7 +1084,12 @@ interface ChatJob {
   error?: string;
   startedAt: number;
   firstTokenAt?: number;
+  finishedAt?: number;
   tokens: number;
+  /** Exact count from the server's usage block, when it sends one. */
+  reportedTokens?: number;
+  /** The engine's own decode speed (llama.cpp timings), when it sends one. */
+  reportedSpeed?: number;
   controller: AbortController;
   touchedAt: number;
 }
@@ -828,7 +1138,12 @@ function startChat(
       const response = await fetch(`${base}/chat/completions`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: target.model, messages, stream: true }),
+        body: JSON.stringify({
+          model: target.model,
+          messages,
+          stream: true,
+          stream_options: { include_usage: true },
+        }),
         signal: job.controller.signal,
       });
       if (!response.ok || !response.body) {
@@ -853,13 +1168,20 @@ function startChat(
           } catch {
             continue;
           }
-          const delta = record(record(list(record(parsed).choices)[0]).delta);
+          const chunk = record(parsed);
+          const delta = record(record(list(chunk.choices)[0]).delta);
           const piece = str(delta.content) ?? "";
-          if (piece) {
+          // Thinking models stream their reasoning separately; it counts toward the speed.
+          const thinking = str(delta.reasoning_content) ?? str(delta.reasoning) ?? "";
+          if (piece || thinking) {
             job.firstTokenAt ??= Date.now();
             job.text += piece;
             job.tokens += 1;
           }
+          const completionTokens = num(record(chunk.usage).completion_tokens);
+          if (completionTokens) job.reportedTokens = completionTokens;
+          const predicted = num(record(chunk.timings).predicted_per_second);
+          if (predicted) job.reportedSpeed = predicted;
         }
       }
     } catch (cause) {
@@ -867,6 +1189,7 @@ function startChat(
         job.error = cause instanceof Error ? cause.message : "The chat failed.";
       }
     } finally {
+      job.finishedAt = Date.now();
       job.done = true;
     }
   })();
@@ -877,12 +1200,14 @@ function pollChat(jobId: string): PlainChatPollResult {
   const job = jobs.get(jobId);
   if (!job) return { text: "", done: true, error: "This answer is no longer there." };
   job.touchedAt = Date.now();
-  const seconds = job.firstTokenAt ? (Date.now() - job.firstTokenAt) / 1000 : 0;
+  const seconds = job.firstTokenAt ? ((job.finishedAt ?? Date.now()) - job.firstTokenAt) / 1000 : 0;
+  const tokens = job.reportedTokens ?? job.tokens;
+  const speed = job.reportedSpeed ?? (seconds > 0.3 ? tokens / seconds : 0);
   return {
     text: job.text,
     done: job.done,
     ...(job.error ? { error: job.error } : {}),
-    ...(seconds > 0.5 ? { tokensPerSecond: round1(job.tokens / seconds) } : {}),
+    ...(speed > 0 ? { tokensPerSecond: round1(speed) } : {}),
   };
 }
 
@@ -895,8 +1220,14 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+setEngineHardwareSource(readHardware);
+// The gateway is part of the T5 server: one URL for chats, the model picker and agents.
+void startEngineGateway();
+
 export const LocalModels = {
   snapshot: Effect.promise(() => snapshot()),
+  search: (input: { readonly query: string }) =>
+    Effect.promise(() => search(input.query).catch(() => [])),
   download: (input: { readonly id: string }) => Effect.promise(() => download(input.id)),
   chatStart: (input: {
     readonly target: PlainChatTarget;

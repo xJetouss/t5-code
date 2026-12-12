@@ -39,6 +39,8 @@ enum Screen {
     Scan,
     Threads,
     Chat,
+    /// Plain chats without an agent, and the model they use.
+    Chats,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +64,11 @@ enum Action {
     Send,
     Stop,
     SignOut,
+    OpenChats,
+    /// Opens a plain chat; None starts a new one.
+    OpenPlainChat(Option<String>),
+    PickPlainModel(String),
+    DeletePlainChat(String),
 }
 
 enum Background {
@@ -130,6 +137,8 @@ pub struct App {
     dirty: bool,
     /// Parsed answers by message id, with the text length they were parsed from.
     markdown: std::collections::HashMap<String, (usize, std::rc::Rc<Vec<Block>>)>,
+    /// Plain chats (the Chats screen); the chat screen shows one while `plain.open`.
+    plain: plain::PlainState,
 }
 
 /// One drawn line of an answer.
@@ -154,6 +163,8 @@ struct Run {
     underline: bool,
     strike: bool,
 }
+
+mod plain;
 
 const FIELD_PLACEHOLDER: &str = "Pairing link (http://…#token=…)";
 
@@ -193,7 +204,9 @@ impl App {
             requests: Vec::new(),
             dirty: true,
             markdown: std::collections::HashMap::new(),
+            plain: plain::PlainState::default(),
         };
+        app.plain.load(&app.data_dir);
         if let Some(session) = std::fs::read_to_string(app.session_file())
             .ok()
             .and_then(|text| Session::from_text(&text))
@@ -336,6 +349,13 @@ impl App {
             }
             Event::Host(host) => self.host = Some(host),
             Event::Models(models) => self.models = models,
+            Event::Reply { key, result } => self.plain.reply(&key, &result),
+            Event::PlainChat(progress) => {
+                if let Some(error) = self.plain.progress(progress) {
+                    self.failure = Some(error);
+                }
+                self.chat_scroll.stick_to_bottom = true;
+            }
             Event::Created(id) => {
                 if self.screen == Screen::Chat && self.open_thread.is_none() {
                     self.draft_project = None;
@@ -440,6 +460,15 @@ impl App {
         self.status.clear();
         match screen {
             "threads" => self.screen = Screen::Threads,
+            "chats" => {
+                self.plain.demo(false);
+                self.screen = Screen::Chats;
+            }
+            "plain-chat" => {
+                self.plain.demo(true);
+                self.plain.open = true;
+                self.screen = Screen::Chat;
+            }
             "chat" => {
                 self.screen = Screen::Chat;
                 self.open_thread = Some("t1".into());
@@ -488,10 +517,10 @@ impl App {
     }
 
     fn scroll_mut(&mut self) -> &mut Scroll {
-        if self.screen == Screen::Chat {
-            &mut self.chat_scroll
-        } else {
-            &mut self.threads_scroll
+        match self.screen {
+            Screen::Chat => &mut self.chat_scroll,
+            Screen::Chats => &mut self.plain.scroll,
+            _ => &mut self.threads_scroll,
         }
     }
 
@@ -595,13 +624,19 @@ impl App {
             Action::Back => {
                 self.back();
             }
+            Action::Send if self.plain.open => self.send_plain_chat(),
             Action::Send => self.send_message(),
+            Action::Stop if self.plain.open => self.send(Command::ChatStop),
             Action::Stop => {
                 if let Some(thread_id) = self.open_thread.clone() {
                     self.send(Command::Stop { thread_id });
                 }
             }
             Action::SignOut => self.sign_out(),
+            Action::OpenChats => self.open_chats(),
+            Action::OpenPlainChat(id) => self.open_plain_chat(id),
+            Action::PickPlainModel(key) => self.plain.pick(&key, &self.data_dir),
+            Action::DeletePlainChat(id) => self.plain.delete(&id, &self.data_dir),
         }
     }
 
@@ -715,6 +750,15 @@ impl App {
             self.stop_scanning();
             return true;
         }
+        if self.screen == Screen::Chat && self.plain.open {
+            self.plain.open = false;
+            self.screen = Screen::Chats;
+            return true;
+        }
+        if self.screen == Screen::Chats {
+            self.screen = Screen::Threads;
+            return true;
+        }
         if self.screen == Screen::Chat {
             self.send(Command::CloseChat);
             self.open_thread = None;
@@ -780,6 +824,7 @@ impl App {
     pub fn keyboard_action(&mut self) {
         match self.focus {
             Focus::PairField => self.pair(),
+            Focus::Composer if self.plain.open => self.send_plain_chat(),
             Focus::Composer => self.send_message(),
             Focus::None => {}
         }
@@ -810,6 +855,7 @@ impl App {
             Screen::Scan => self.draw_scan(pixmap, insets),
             Screen::Threads => self.draw_threads(pixmap, insets),
             Screen::Chat => self.draw_chat(pixmap, insets),
+            Screen::Chats => self.draw_plain_chats(pixmap, insets),
         }
     }
 
@@ -1627,6 +1673,7 @@ impl App {
         // Rows: (height, kind)
         enum Row {
             Status(String),
+            Chats,
             Project(String, String),
             Thread(t5_client::ThreadSummary),
             SignOut,
@@ -1635,6 +1682,7 @@ impl App {
         if !self.status.is_empty() {
             rows.push(Row::Status(self.status.clone()));
         }
+        rows.push(Row::Chats);
         let mut projects: Vec<(String, String)> = self
             .shell
             .projects
@@ -1688,6 +1736,7 @@ impl App {
 
         let row_height = |row: &Row| match row {
             Row::Status(_) => 48.0 * dp,
+            Row::Chats => 52.0 * dp,
             Row::Project(..) => 40.0 * dp,
             Row::Thread(_) => 56.0 * dp,
             Row::SignOut => 64.0 * dp,
@@ -1719,6 +1768,41 @@ impl App {
                             Weight::Regular,
                             p.muted_foreground,
                         );
+                    }
+                    Row::Chats => {
+                        let rect = Rect::from_xywh(
+                            8.0 * dp,
+                            y + 4.0 * dp,
+                            width - 16.0 * dp,
+                            h - 8.0 * dp,
+                        )
+                        .unwrap();
+                        round_rect(pixmap, rect, 10.0 * dp, p.card);
+                        stroke_round_rect(pixmap, rect, 10.0 * dp, p.border, dp);
+                        let size = 15.0 * dp;
+                        let baseline = y + h / 2.0 + self.fonts.ascent(size) / 2.0 - 2.0 * dp;
+                        self.fonts.draw(
+                            pixmap,
+                            "Chats",
+                            margin + 8.0 * dp,
+                            baseline,
+                            size,
+                            Weight::Medium,
+                            p.foreground,
+                        );
+                        let hint = "Plain chats with any model";
+                        let small = 13.0 * dp;
+                        let hint_width = self.fonts.width(hint, small, Weight::Regular);
+                        self.fonts.draw(
+                            pixmap,
+                            hint,
+                            width - margin - 8.0 * dp - hint_width,
+                            baseline,
+                            small,
+                            Weight::Regular,
+                            p.muted_foreground,
+                        );
+                        self.hits.push((rect, Action::OpenChats));
                     }
                     Row::Project(project_id, title) => {
                         let size = 13.0 * dp;
@@ -1866,21 +1950,30 @@ impl App {
             .as_ref()
             .and_then(|id| self.shell.threads.iter().find(|thread| &thread.id == id))
             .cloned();
-        let running = summary
+        let plain_view = self.plain.open.then(|| self.plain.chat_view());
+        let running = if plain_view.is_some() {
+            self.plain.answering()
+        } else {
+            summary
+                .as_ref()
+                .is_some_and(|thread| thread.status != "idle")
+        };
+        let title = plain_view
             .as_ref()
-            .is_some_and(|thread| thread.status != "idle");
-        let title = self
-            .chat
-            .as_ref()
-            .map(|chat| chat.title.clone())
-            .filter(|title| !title.is_empty())
-            .or_else(|| summary.as_ref().map(|thread| thread.title.clone()))
+            .map(|(chat, _)| chat.title.clone())
             .unwrap_or_else(|| {
-                if self.open_thread.is_none() {
-                    "New thread".into()
-                } else {
-                    "Chat".into()
-                }
+                self.chat
+                    .as_ref()
+                    .map(|chat| chat.title.clone())
+                    .filter(|title| !title.is_empty())
+                    .or_else(|| summary.as_ref().map(|thread| thread.title.clone()))
+                    .unwrap_or_else(|| {
+                        if self.open_thread.is_none() {
+                            "New thread".into()
+                        } else {
+                            "Chat".into()
+                        }
+                    })
             });
 
         // Composer first, to know how much room the messages have.
@@ -1914,7 +2007,11 @@ impl App {
             Answer(Vec<Piece>),
         }
         let mut blocks: Vec<(Laid, f32)> = Vec::new();
-        if let Some(chat) = self.chat.clone().filter(|chat| chat.loaded) {
+        let shown = match &plain_view {
+            Some((chat, _)) => Some(chat.clone()),
+            None => self.chat.clone(),
+        };
+        if let Some(chat) = shown.filter(|chat| chat.loaded) {
             for message in &chat.messages {
                 let text = if message.text.is_empty() && message.streaming {
                     "…"
@@ -1952,7 +2049,9 @@ impl App {
         self.chat_scroll.clamp();
         let ascent = self.fonts.ascent(size);
         let mut y = view_top + 16.0 * dp - self.chat_scroll.offset + (view_height - total).max(0.0);
-        let empty_text = if self.open_thread.is_none() {
+        let empty_text = if plain_view.is_some() {
+            blocks.is_empty().then_some("Write the first message.")
+        } else if self.open_thread.is_none() {
             Some("Write the first message.")
         } else if self.chat.as_ref().is_none_or(|chat| !chat.loaded) {
             Some("Loading the chat …")
@@ -2053,7 +2152,11 @@ impl App {
         if self.composer.is_empty() {
             self.fonts.draw(
                 pixmap,
-                "Message T5 Code",
+                if self.plain.open {
+                    "Message"
+                } else {
+                    "Message T5 Code"
+                },
                 margin + 18.0 * dp,
                 top + ascent,
                 size,
@@ -2150,8 +2253,12 @@ impl App {
         self.hits
             .push((button_rect, if stop { Action::Stop } else { Action::Send }));
 
-        let subtitle = if running { "Working …" } else { "" };
-        self.top_bar(pixmap, insets, &title, subtitle, true);
+        let subtitle = match &plain_view {
+            Some((_, subtitle)) => subtitle.clone(),
+            None if running => "Working …".to_owned(),
+            None => String::new(),
+        };
+        self.top_bar(pixmap, insets, &title, &subtitle, true);
     }
 }
 

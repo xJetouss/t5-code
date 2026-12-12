@@ -7,6 +7,7 @@
 //! The connection runs on the caller's thread ([`run`]); the UI sends [`Command`]s and receives
 //! [`Event`]s over channels.
 
+pub mod local;
 pub mod markdown;
 
 use std::collections::HashMap;
@@ -489,8 +490,16 @@ fn tool_call(item: &Value) -> Option<ToolCall> {
 /// What the UI asks the connection to do.
 #[derive(Clone, Debug)]
 pub enum Command {
+    /// Opens this chat and closes any other.
     OpenChat(String),
+    /// Keeps exactly these chats open (split view shows two); each comes as [`Event::Chat`].
+    OpenChats(Vec<String>),
     CloseChat,
+    /// The access mode of a thread (`full-access`, `approval-required`, …).
+    SetRuntimeMode {
+        thread_id: String,
+        runtime_mode: String,
+    },
     /// `model` switches the thread to another model with this message.
     Send {
         thread_id: String,
@@ -508,6 +517,21 @@ pub enum Command {
     Stop {
         thread_id: String,
     },
+    /// Any unary method, e.g. `localModels.snapshot` or `plainChat.poll`; the answer comes back
+    /// as [`Event::Reply`] with the same `key`.
+    Call {
+        key: String,
+        tag: String,
+        payload: Value,
+    },
+    /// Starts a plain chat answer (`plainChat.start`, then `plainChat.poll` every 250 ms) and
+    /// reports it as [`Event::PlainChat`]. `target` is a `PlainChatTarget`, `messages` the chat.
+    ChatStart {
+        target: Value,
+        messages: Value,
+    },
+    /// `plainChat.stop` for the running answer.
+    ChatStop,
     Disconnect,
 }
 
@@ -528,6 +552,13 @@ pub enum Event {
     Models(Vec<ModelChoice>),
     /// A thread made with [`Command::CreateThread`] exists; its id.
     Created(String),
+    /// The answer to [`Command::Call`]: the value, or the failure as text.
+    Reply {
+        key: String,
+        result: Result<Value, String>,
+    },
+    /// The plain chat answer so far; `done` once it ended.
+    PlainChat(local::ChatProgress),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -637,9 +668,10 @@ pub fn run(
         socket,
         next_id: 10,
         shell: ShellState::default(),
-        chat: None,
+        chats: Vec::new(),
         pending: HashMap::new(),
         creation_source: creation_source.to_owned(),
+        plain: None,
     };
     connection.request(
         SHELL_REQUEST.into(),
@@ -674,10 +706,23 @@ pub fn run(
             connection.request(id, "server.getHostResources", json!({}))?;
             last_host = Instant::now();
         }
-        if let Some(chat) = &connection.chat
-            && chat.reload_at.is_some_and(|at| Instant::now() >= at)
+        if let Some(job) = &mut connection.plain
+            && !job.asking
+            && Instant::now() >= job.next_poll
+            && let Some(job_id) = job.job_id.clone()
         {
-            let thread_id = chat.view.thread_id.clone();
+            job.asking = true;
+            let id = connection.fresh_id();
+            connection.pending.insert(id.clone(), Pending::ChatPoll);
+            connection.request(id, "plainChat.poll", json!({ "jobId": job_id }))?;
+        }
+        let due: Vec<String> = connection
+            .chats
+            .iter()
+            .filter(|chat| chat.reload_at.is_some_and(|at| Instant::now() >= at))
+            .map(|chat| chat.view.thread_id.clone())
+            .collect();
+        for thread_id in due {
             connection.subscribe_chat(thread_id, false)?;
         }
         let message = match connection.socket.read() {
@@ -726,15 +771,30 @@ enum Pending {
         thread_id: String,
         text: String,
     },
+    /// [`Command::Call`], answered with [`Event::Reply`].
+    Call(String),
+    /// `plainChat.start` / `plainChat.poll` of the running plain chat.
+    ChatStart,
+    ChatPoll,
 }
+
+/// The plain chat answer that runs: its job once started, and when to ask again.
+struct PlainJob {
+    job_id: Option<String>,
+    asking: bool,
+    next_poll: Instant,
+}
+
+const PLAIN_CHAT_POLL_EVERY: Duration = Duration::from_millis(250);
 
 struct Connection {
     socket: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
     next_id: u64,
     shell: ShellState,
-    chat: Option<ChatState>,
+    chats: Vec<ChatState>,
     pending: HashMap<String, Pending>,
     creation_source: String,
+    plain: Option<PlainJob>,
 }
 
 impl Connection {
@@ -755,20 +815,55 @@ impl Connection {
         self.next_id.to_string()
     }
 
+    /// Closes the chats not in `thread_ids` and opens the missing ones (all of them again when
+    /// `fresh`), announcing each opened one.
+    fn open_chats(
+        &mut self,
+        thread_ids: Vec<String>,
+        fresh: bool,
+        events: &Sender<Event>,
+    ) -> Result<(), String> {
+        let closing: Vec<ChatState> = {
+            let (keep, close) = std::mem::take(&mut self.chats)
+                .into_iter()
+                .partition(|chat| !fresh && thread_ids.contains(&chat.view.thread_id));
+            self.chats = keep;
+            close
+        };
+        for old in closing {
+            self.send(json!({ "_tag": "Interrupt", "requestId": old.request_id }))?;
+        }
+        for thread_id in thread_ids {
+            if self.chats.iter().any(|chat| chat.view.thread_id == thread_id) {
+                continue;
+            }
+            self.subscribe_chat(thread_id, true)?;
+            if let Some(chat) = self.chats.last() {
+                let _ = events.send(Event::Chat(chat.view.clone()));
+            }
+        }
+        Ok(())
+    }
+
     fn subscribe_chat(&mut self, thread_id: String, fresh: bool) -> Result<(), String> {
         let mut view = Chat {
             thread_id: thread_id.clone(),
             ..Chat::default()
         };
-        if let Some(old) = self.chat.take() {
+        if let Some(index) = self
+            .chats
+            .iter()
+            .position(|chat| chat.view.thread_id == thread_id)
+        {
+            let old = self.chats.remove(index);
             self.send(json!({ "_tag": "Interrupt", "requestId": old.request_id }))?;
             // A reload keeps showing the old messages until the new snapshot arrives.
-            if !fresh && old.view.thread_id == thread_id {
+            if !fresh {
                 view = old.view;
             }
         }
         let request_id = self.fresh_id();
-        self.chat = Some(ChatState {
+        self.chats.push(ChatState {
             request_id: request_id.clone(),
             view,
             reload_at: None,
@@ -788,16 +883,10 @@ impl Connection {
     ) -> Result<(), String> {
         match command {
             Command::OpenChat(thread_id) => {
-                self.subscribe_chat(thread_id, true)?;
-                if let Some(chat) = &self.chat {
-                    let _ = events.send(Event::Chat(chat.view.clone()));
-                }
+                self.open_chats(vec![thread_id], true, events)?;
             }
-            Command::CloseChat => {
-                if let Some(old) = self.chat.take() {
-                    self.send(json!({ "_tag": "Interrupt", "requestId": old.request_id }))?;
-                }
-            }
+            Command::OpenChats(thread_ids) => self.open_chats(thread_ids, false, events)?,
+            Command::CloseChat => self.open_chats(Vec::new(), true, events)?,
             Command::CreateThread {
                 project_id,
                 text,
@@ -858,6 +947,23 @@ impl Connection {
                 }
                 self.request(id, "orchestration.dispatchCommand", command)?;
             }
+            Command::SetRuntimeMode {
+                thread_id,
+                runtime_mode,
+            } => {
+                let id = self.fresh_id();
+                self.pending.insert(id.clone(), Pending::Dispatch);
+                self.request(
+                    id,
+                    "orchestration.dispatchCommand",
+                    json!({
+                        "type": "thread.runtime-mode.set",
+                        "commandId": uuid(),
+                        "threadId": thread_id,
+                        "runtimeMode": runtime_mode,
+                    }),
+                )?;
+            }
             Command::Stop { thread_id } => {
                 let id = self.fresh_id();
                 self.pending.insert(id.clone(), Pending::Dispatch);
@@ -866,6 +972,31 @@ impl Connection {
                     "orchestration.dispatchCommand",
                     json!({ "type": "thread.stop", "commandId": uuid(), "threadId": thread_id }),
                 )?;
+            }
+            Command::ChatStart { target, messages } => {
+                self.plain = Some(PlainJob {
+                    job_id: None,
+                    asking: true,
+                    next_poll: Instant::now(),
+                });
+                let id = self.fresh_id();
+                self.pending.insert(id.clone(), Pending::ChatStart);
+                self.request(
+                    id,
+                    "plainChat.start",
+                    json!({ "target": target, "messages": messages }),
+                )?;
+            }
+            Command::ChatStop => {
+                if let Some(job_id) = self.plain.as_ref().and_then(|job| job.job_id.clone()) {
+                    let id = self.fresh_id();
+                    self.request(id, "plainChat.stop", json!({ "jobId": job_id }))?;
+                }
+            }
+            Command::Call { key, tag, payload } => {
+                let id = self.fresh_id();
+                self.pending.insert(id.clone(), Pending::Call(key));
+                self.request(id, &tag, payload)?;
             }
             Command::Disconnect => {}
         }
@@ -882,8 +1013,8 @@ impl Connection {
                 for value in frame["values"].as_array().into_iter().flatten() {
                     if id == SHELL_REQUEST {
                         shell_changed |= self.shell.apply(value);
-                    } else if let Some(chat) = &mut self.chat
-                        && chat.request_id == id
+                    } else if let Some(chat) =
+                        self.chats.iter_mut().find(|chat| chat.request_id == id)
                     {
                         chat_changed |= apply_chat(chat, value);
                     }
@@ -893,7 +1024,7 @@ impl Connection {
                     return Ok(false);
                 }
                 if chat_changed
-                    && let Some(chat) = &self.chat
+                    && let Some(chat) = self.chats.iter().find(|chat| chat.request_id == id)
                     && events.send(Event::Chat(chat.view.clone())).is_err()
                 {
                     return Ok(false);
@@ -927,6 +1058,65 @@ impl Connection {
                     Some(Pending::Config) if !failed => {
                         let _ = events.send(Event::Models(parse_models(&frame["exit"]["value"])));
                     }
+                    Some(Pending::ChatStart) => {
+                        let value = &frame["exit"]["value"];
+                        match (failed, value["jobId"].as_str(), &mut self.plain) {
+                            (false, Some(job_id), Some(job)) => {
+                                job.job_id = Some(job_id.to_owned());
+                                job.asking = false;
+                                job.next_poll = Instant::now() + PLAIN_CHAT_POLL_EVERY;
+                            }
+                            _ => {
+                                self.plain = None;
+                                let progress = local::ChatProgress {
+                                    done: true,
+                                    error: Some("The chat could not start.".into()),
+                                    ..Default::default()
+                                };
+                                if events.send(Event::PlainChat(progress)).is_err() {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                    }
+                    Some(Pending::ChatPoll) => {
+                        let value = &frame["exit"]["value"];
+                        let progress = if failed {
+                            local::ChatProgress {
+                                done: true,
+                                error: Some("The answer stopped.".into()),
+                                ..Default::default()
+                            }
+                        } else {
+                            local::ChatProgress {
+                                text: value["text"].as_str().unwrap_or_default().to_owned(),
+                                done: value["done"] == true,
+                                error: value["error"].as_str().map(str::to_owned),
+                                tokens_per_second: value["tokensPerSecond"]
+                                    .as_f64()
+                                    .filter(|speed| *speed != 0.0),
+                            }
+                        };
+                        if progress.done {
+                            self.plain = None;
+                        } else if let Some(job) = &mut self.plain {
+                            job.asking = false;
+                            job.next_poll = Instant::now() + PLAIN_CHAT_POLL_EVERY;
+                        }
+                        if events.send(Event::PlainChat(progress)).is_err() {
+                            return Ok(false);
+                        }
+                    }
+                    Some(Pending::Call(key)) => {
+                        let result = if failed {
+                            Err(failure_text(&frame["exit"]))
+                        } else {
+                            Ok(frame["exit"]["value"].clone())
+                        };
+                        if events.send(Event::Reply { key, result }).is_err() {
+                            return Ok(false);
+                        }
+                    }
                     Some(Pending::Host) => {
                         if let Some(host) = parse_host(&frame["exit"]["value"])
                             && events.send(Event::Host(host)).is_err()
@@ -937,9 +1127,7 @@ impl Connection {
                     _ => {}
                 }
                 // A chat stream that ends on its own (not interrupted by us) is reloaded.
-                if let Some(chat) = &mut self.chat
-                    && chat.request_id == id
-                {
+                if let Some(chat) = self.chats.iter_mut().find(|chat| chat.request_id == id) {
                     if failed {
                         let _ = events.send(Event::Failed(failure_text(&frame["exit"])));
                     } else {

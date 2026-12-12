@@ -6,6 +6,7 @@ members = [
   "crates/t5-client",
   "crates/t5-config",
   "crates/t5-core",
+  "crates/t5-forge",
   "crates/t5-providers",
   "crates/t5-rpc",
   "crates/t5-schema",

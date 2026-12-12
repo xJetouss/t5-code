@@ -4,10 +4,12 @@ import {
   BotIcon,
   CalendarDaysIcon,
   ChartNoAxesColumnIcon,
+  GraduationCapIcon,
   MessageCircleIcon,
   MessagesSquareIcon,
   SettingsIcon,
 } from "lucide-react";
+import { useThreadTabsStore } from "../../threadTabsStore";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
@@ -56,6 +58,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const gt = useGT();
+  const showTraining = useThreadTabsStore((state) => state.showTraining);
   const backdropVariant = resolveSidebarStageBackdropVariant(
     stageLabel,
     environmentIdentificationMode,
@@ -80,10 +83,12 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           aria-label={gt`Toggle main sidebar`}
         />
       </div>
-      <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
-        <div className="flex shrink-0 items-center gap-1">
+      {/* One row that never wraps: on a narrow sidebar the brand shrinks first, so all four page
+          buttons stay visible (a wrapped row was clipped away, which hid Chats). */}
+      <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-nowrap items-center gap-x-2 overflow-hidden py-0.5">
+        <div className="flex min-w-0 items-center gap-1">
           <SidebarBrand onBackdrop={backdropVariant !== null} />
-          <div className="hidden items-center md:flex">
+          <div className="hidden shrink-0 items-center md:flex">
             {isElectron ? (
               <>
                 <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
@@ -91,13 +96,16 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
                   direction="forward"
                   onBackdrop={backdropVariant !== null}
                 />
-                <span className="mx-1 h-4 w-px bg-border" aria-hidden />
+                <span className="mx-0.5 h-4 w-px bg-border" aria-hidden />
               </>
             ) : null}
             <TitlebarPageButton page="code" onBackdrop={backdropVariant !== null} />
             <TitlebarPageButton page="workflows" onBackdrop={backdropVariant !== null} />
             <TitlebarPageButton page="agents" onBackdrop={backdropVariant !== null} />
             <TitlebarPageButton page="chats" onBackdrop={backdropVariant !== null} />
+            {showTraining ? (
+              <TitlebarPageButton page="training" onBackdrop={backdropVariant !== null} />
+            ) : null}
           </div>
         </div>
         {pillLabel ? (
@@ -172,7 +180,7 @@ function HistoryNavigationButton({
           )}
           disabled={!enabled}
           onClick={() => navigateHistory(direction)}
-          size="icon-sm"
+          size="icon-xs"
           variant={onBackdrop ? "media-navigation" : "ghost"}
         />
       }
@@ -195,6 +203,7 @@ const TITLEBAR_PAGES = {
   workflows: { to: "/calendar", icon: CalendarDaysIcon },
   agents: { to: "/agents", icon: BotIcon },
   chats: { to: "/chats", icon: MessageCircleIcon },
+  training: { to: "/training", icon: GraduationCapIcon },
 } as const;
 
 function TitlebarPageButton({
@@ -214,13 +223,16 @@ function TitlebarPageButton({
         ? gt`Agents`
         : page === "chats"
           ? gt`Chats`
-          : gt`Workflows`;
+          : page === "training"
+            ? gt`Training`
+            : gt`Workflows`;
   const { to, icon: Icon } = TITLEBAR_PAGES[page];
   const active =
     page === "code"
       ? !pathname.startsWith("/calendar") &&
         !pathname.startsWith("/agents") &&
-        !pathname.startsWith("/chats")
+        !pathname.startsWith("/chats") &&
+        !pathname.startsWith("/training")
       : pathname.startsWith(to);
   return (
     <SharedTooltipTrigger
@@ -235,7 +247,7 @@ function TitlebarPageButton({
           onClick={() => {
             void navigate({ to });
           }}
-          size="icon-sm"
+          size="icon-xs"
           variant={onBackdrop ? "media-navigation" : active ? "secondary" : "ghost"}
         />
       }
@@ -253,7 +265,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
     <Link
       aria-label={gt`T5 Code home`}
       className={cn(
-        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
         onBackdrop ? "text-white" : "text-foreground",
       )}
       to="/"

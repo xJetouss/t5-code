@@ -7,5 +7,10 @@ repository.workspace = true
 description = "Reads T5's orchestration projections from the Node server's statev2.sqlite, as ProjectionStore does."
 
 [dependencies]
+regex = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+t5-schema = { path = "../t5-schema" }
+t5-forge = { path = "../t5-forge" }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.10", default-features = false }

@@ -10,7 +10,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod composer;
+mod local_views;
+mod model_logos;
 mod server;
+mod split;
 mod text_input;
 mod theme;
 mod views;
@@ -108,13 +112,20 @@ fn main() {
                 app_id: Some("t5-code".into()),
                 ..Default::default()
             };
-            cx.open_window(options, |window, cx| {
-                cx.new(|cx| views::Workspace::new(window, cx))
-            })
-            .expect("open the T5 Code window");
-            // Closing the window quits, and stops a server this app started.
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
+            let main = cx
+                .open_window(options, |window, cx| {
+                    cx.new(|cx| views::Workspace::new(window, cx))
+                })
+                .expect("open the T5 Code window");
+            // Closing the main window quits (thread windows close with it), and stops a server
+            // this app started.
+            let main: gpui::AnyWindowHandle = main.into();
+            cx.on_window_closed(move |cx| {
+                if !cx
+                    .windows()
+                    .iter()
+                    .any(|window| window.window_id() == main.window_id())
+                {
                     cx.quit();
                 }
             })

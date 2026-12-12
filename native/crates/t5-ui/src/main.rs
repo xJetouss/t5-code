@@ -11,10 +11,12 @@
 
 mod assets;
 mod composer;
+mod extra_views;
 mod local_views;
 mod model_logos;
 mod server;
 mod split;
+mod tabs;
 mod text_input;
 mod theme;
 mod views;

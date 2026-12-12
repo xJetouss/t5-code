@@ -89,6 +89,8 @@ impl PlainState {
             chat.messages.push(ChatMessage {
                 role: "assistant".into(),
                 content: progress.text,
+                model_label: None,
+                tokens_per_second: progress.tokens_per_second.filter(|speed| *speed > 0.0),
             });
             chat.updated_at = now_millis();
             self.chats.upsert(chat);
@@ -113,6 +115,8 @@ impl PlainState {
         let message = |role: &str, content: &str| ChatMessage {
             role: role.into(),
             content: content.into(),
+            model_label: None,
+            tokens_per_second: None,
         };
         let chat = |id: &str, title: &str, messages: Vec<ChatMessage>| PlainChat {
             id: id.into(),
@@ -120,6 +124,7 @@ impl PlainState {
             target_key: Some("local:ollama:qwen3:8b".into()),
             messages,
             updated_at: 0,
+            temporary: false,
         };
         self.chats = PlainChats::default();
         self.chats.upsert(chat(
@@ -304,10 +309,13 @@ impl App {
                 target_key: None,
                 messages: Vec::new(),
                 updated_at: now_millis(),
+                temporary: false,
             });
         chat.messages.push(ChatMessage {
             role: "user".into(),
             content: text,
+            model_label: None,
+            tokens_per_second: None,
         });
         chat.target_key = Some(selected.key.clone());
         chat.updated_at = now_millis();

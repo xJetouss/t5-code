@@ -9,6 +9,7 @@
 
 pub mod local;
 pub mod markdown;
+pub mod qr_code;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};

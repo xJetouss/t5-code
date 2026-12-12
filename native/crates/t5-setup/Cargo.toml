@@ -1,6 +1,6 @@
 [package]
 name = "t5-setup"
-version = "0.1.0"
+version = "0.1.1"
 description = "The Windows installer for the native T5 Code: one executable that carries the app"
 edition.workspace = true
 license.workspace = true

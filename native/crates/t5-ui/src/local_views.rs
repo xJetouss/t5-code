@@ -602,7 +602,42 @@ impl Workspace {
         } else {
             body = body.child(heading("Installed models (0)"));
         }
-        body = body.child(heading("Download store")).child(
+        let long_on = state.store_search.read(cx).text() == "long context";
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().child(heading("Download store")))
+                    .child(
+                        div()
+                            .id("long-context")
+                            .px(px(8.))
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .map(|el| {
+                                if long_on {
+                                    el.bg(c(P.primary)).text_color(c(P.primary_foreground))
+                                } else {
+                                    el.border_1().border_color(c(P.border)).hover(|el| el.bg(c(P.accent)))
+                                }
+                            })
+                            .child("Long context (256k to 1M)")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                let next = if long_on { "" } else { "long context" };
+                                this.local
+                                    .store_search
+                                    .update(cx, |input, cx| input.set_text(next, cx));
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
             div()
                 .px(px(8.))
                 .py(px(4.))
@@ -633,6 +668,12 @@ impl Workspace {
             .h_full()
             .min_w_0()
             .child(page_header(icon_path!("cpu"), "Local models"))
+            .child(
+                div()
+                    .px(px(20.))
+                    .pt(px(12.))
+                    .child(crate::extra_views::settings_nav(crate::views::Tab::LocalModels, cx)),
+            )
             .child(
                 div()
                     .id("local-models")
@@ -724,6 +765,11 @@ impl Workspace {
                                     .text_color(c(P.muted_foreground))
                                     .child(entry.parameters.clone())
                                     .child(format!("{} GB", local::gb(entry.size_gb)))
+                                    .when_some(entry.context_label(), |el, (label, long)| {
+                                        el.child(div().when(long, |el| {
+                                            el.font_weight(FontWeight::MEDIUM).text_color(c(P.primary))
+                                        }).child(label))
+                                    })
                                     .child(speed_label(&entry.plan)),
                             ),
                     )

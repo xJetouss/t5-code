@@ -26,8 +26,12 @@ pub enum Tab {
     Workflows,
     Agents,
     Chats,
-    /// Settings › Local models, the one settings page the native app has.
+    /// The optional fifth tab: fine-tuning local models.
+    Training,
+    /// Settings › Local models.
     LocalModels,
+    /// Settings › Connections, with the Android app QR.
+    Connections,
 }
 
 pub struct Workspace {
@@ -49,6 +53,8 @@ pub struct Workspace {
     pub(crate) access: &'static str,
     pub(crate) local: crate::local_views::LocalState,
     pub(crate) split: crate::split::SplitState,
+    pub(crate) training: crate::extra_views::TrainingState,
+    pub(crate) tabs: crate::tabs::TabsState,
 }
 
 /// Threads shown under each project before "Show more", as in the web sidebar.
@@ -75,6 +81,7 @@ impl Workspace {
                 let alive = this.update(cx, |this, cx| {
                     let showing = matches!(this.tab, Tab::Chats | Tab::LocalModels);
                     this.local.tick(showing, this.tab == Tab::Chats);
+                    this.training.tick(this.tab == Tab::Training);
                     if this.split.prune_windows(cx) {
                         this.sync_chats(cx);
                     }
@@ -117,7 +124,9 @@ impl Workspace {
                             }
                             Update::Created(id) => this.select_thread(id, cx),
                             Update::Reply { key, result } => {
-                                this.local.reply(&key, &result);
+                                if !this.training.reply(&key, &result) {
+                                    this.local.reply(&key, &result);
+                                }
                             }
                             Update::PlainChat(progress) => this.local.progress(progress),
                         }
@@ -141,6 +150,8 @@ impl Workspace {
         Self {
             split,
             local,
+            training: crate::extra_views::TrainingState::new(cx),
+            tabs: crate::tabs::TabsState::default(),
             tab: Tab::Threads,
             main,
             search: cx.new(|cx| TextInput::new("Search threads", cx)),
@@ -157,7 +168,7 @@ impl Workspace {
         }
     }
 
-    fn select_thread(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn select_thread(&mut self, id: String, cx: &mut Context<Self>) {
         let changed = self.selected.as_deref() != Some(id.as_str());
         if changed {
             self.chat = None;
@@ -414,6 +425,12 @@ impl Workspace {
                             cx.notify();
                         }))
                         .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                        .on_mouse_down(gpui::MouseButton::Middle, {
+                            let id = id.clone();
+                            cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                                this.open_in_new_tab(id.clone(), cx);
+                            })
+                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.select_thread(id.clone(), cx);
                         })),
@@ -498,6 +515,12 @@ impl Workspace {
                         Tab::Chats,
                         icon_path!("message-circle"),
                         "tab-chats",
+                        cx,
+                    ))
+                    .child(self.tab_button(
+                        Tab::Training,
+                        icon_path!("graduation-cap"),
+                        "tab-training",
                         cx,
                     )),
             )
@@ -1208,6 +1231,7 @@ fn gauges(host: Option<Host>) -> impl IntoElement {
 
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_tabs();
         let body = match self.tab {
             Tab::Threads => {
                 let left = self.threads_page(cx);
@@ -1224,7 +1248,9 @@ impl Render for Workspace {
                 "Your agents, the agent store, and agents at work.",
             ),
             Tab::Chats => self.chats_page(cx),
+            Tab::Training => self.training_page(cx),
             Tab::LocalModels => self.local_models_page(cx),
+            Tab::Connections => self.connections_page(cx),
         };
         div()
             .flex()
@@ -1242,13 +1268,22 @@ impl Render for Workspace {
                     .child(self.sidebar(cx))
                     .child(
                         div()
-                            .relative()
                             .flex()
+                            .flex_col()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .child(body)
-                            .children(self.split_drop_zone(cx)),
+                            .child(self.tabs_bar(cx))
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child(body)
+                                    .children(self.split_drop_zone(cx)),
+                            ),
                     ),
             )
     }

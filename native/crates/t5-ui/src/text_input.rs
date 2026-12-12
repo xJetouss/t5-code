@@ -643,6 +643,21 @@ impl TextInput {
         &self.content
     }
 
+    /// A field that starts with `text`.
+    pub fn with_text(placeholder: impl Into<SharedString>, text: &str, cx: &mut App) -> Self {
+        let mut input = Self::new(placeholder, cx);
+        input.content = text.to_owned().into();
+        input.selected_range = text.len()..text.len();
+        input
+    }
+
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.content = text.to_owned().into();
+        self.selected_range = text.len()..text.len();
+        self.marked_range = None;
+        cx.notify();
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.content = "".into();
         self.selected_range = 0..0;

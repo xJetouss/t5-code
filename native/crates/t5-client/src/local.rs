@@ -56,6 +56,39 @@ pub struct CatalogEntry {
     pub recommended: bool,
     pub installed: bool,
     pub plan: Plan,
+    /// The model's own maximum context.
+    pub native_context_tokens: Option<f64>,
+    /// The context that fits on this PC next to the weights.
+    pub max_context_tokens: Option<f64>,
+}
+
+impl CatalogEntry {
+    /// `ContextBadge`: the model's max context and what fits here, and whether it is long.
+    pub fn context_label(&self) -> Option<(String, bool)> {
+        let native = self.native_context_tokens.filter(|tokens| *tokens > 0.0);
+        let fits = self.max_context_tokens.filter(|tokens| *tokens > 0.0);
+        let mut label = match (native, fits) {
+            (Some(native), _) => format!("Max context {}", format_tokens(native)),
+            (None, Some(fits)) => format!("Context {}", format_tokens(fits)),
+            (None, None) => return None,
+        };
+        if let (Some(native), Some(fits)) = (native, fits)
+            && fits < native
+        {
+            label.push_str(&format!(" · {} fits here", format_tokens(fits)));
+        }
+        Some((label, native.unwrap_or(0.0) >= 200_000.0))
+    }
+}
+
+/// `formatTokens`: 1.5M, or 128k.
+pub fn format_tokens(tokens: f64) -> String {
+    if tokens >= 1_000_000.0 {
+        let tenths = (tokens / 100_000.0).round() / 10.0;
+        format!("{tenths}M")
+    } else {
+        format!("{}k", (tokens / 1024.0).round() as i64)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +186,8 @@ pub fn parse_snapshot(value: &Value) -> Option<Snapshot> {
             recommended: entry["recommended"] == true,
             installed: entry["installed"] == true,
             plan: plan(&entry["plan"]),
+            native_context_tokens: entry["nativeContextTokens"].as_f64(),
+            max_context_tokens: entry["maxContextTokens"].as_f64(),
         }),
         downloads: list(&value["downloads"], |download| Download {
             id: text(&download["id"]),
@@ -488,6 +523,14 @@ pub struct ChatProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokens_print_as_the_web_page() {
+        assert_eq!(format_tokens(131_072.0), "128k");
+        assert_eq!(format_tokens(1_048_576.0), "1M");
+        assert_eq!(format_tokens(1_500_000.0), "1.5M");
+        assert_eq!(format_tokens(262_144.0), "256k");
+    }
 
     #[test]
     fn titles_keep_sixty_utf16_units() {

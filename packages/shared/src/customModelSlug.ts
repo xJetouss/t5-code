@@ -4,7 +4,7 @@
  */
 const CUSTOM_MODEL_PREFIX = /^t[35]custom\//;
 
-export function isCustomModelSlug(slug: string): boolean {
+function isCustomModelSlug(slug: string): boolean {
   return CUSTOM_MODEL_PREFIX.test(slug);
 }
 

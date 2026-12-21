@@ -150,7 +150,7 @@ export function cachedCustomProviderCheck(baseUrl: string): CustomProviderCheck 
   return cached && cached.models.length > 0 ? cached : undefined;
 }
 
-export { knownPaidModels, modelIsFree };
+export { knownPaidModels };
 
 type Json = Record<string, unknown>;
 

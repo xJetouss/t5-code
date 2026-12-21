@@ -7,12 +7,7 @@ import {
 } from "@t3tools/contracts";
 
 import { sanitizeComposerContextLabel } from "./composerContextReferences.ts";
-import {
-  diffChangeMarker,
-  findDiffExcerpt,
-  formatDiffExcerpt,
-  type DiffExcerptLine,
-} from "./diffExcerpt.ts";
+import { diffChangeMarker, formatDiffExcerpt, type DiffExcerptLine } from "./diffExcerpt.ts";
 
 /** One diff line a review comment can cover. */
 export type ReviewCommentLine = DiffExcerptLine;
@@ -62,29 +57,14 @@ export interface ReviewCommentTarget<Line extends ReviewCommentLine = ReviewComm
   readonly endIndex: number;
 }
 
-export function getSelectedReviewCommentLines<Line extends ReviewCommentLine>(
+function getSelectedReviewCommentLines<Line extends ReviewCommentLine>(
   target: ReviewCommentTarget<Line>,
 ): ReadonlyArray<Line> {
   return target.lines.slice(target.startIndex, target.endIndex + 1);
 }
 
-export function getReviewUnifiedLineNumber(line: ReviewCommentLine): number | null {
+function getReviewUnifiedLineNumber(line: ReviewCommentLine): number | null {
   return line.newLineNumber ?? line.oldLineNumber;
-}
-
-export function buildReviewCommentTarget<Line extends ReviewCommentLine>(
-  target: Pick<ReviewCommentTarget<Line>, "sectionId" | "sectionTitle" | "filePath" | "lines">,
-  anchorIndex: number,
-  lineIndex: number,
-): ReviewCommentTarget<Line> {
-  return {
-    sectionId: target.sectionId,
-    sectionTitle: target.sectionTitle,
-    filePath: target.filePath,
-    lines: target.lines,
-    startIndex: Math.min(anchorIndex, lineIndex),
-    endIndex: Math.max(anchorIndex, lineIndex),
-  };
 }
 
 export function isFileReviewSectionId(sectionId: string): boolean {
@@ -128,7 +108,7 @@ export function inferReviewCommentFenceLanguage(filePath: string): string {
   return clampReviewCommentFenceLanguage(rawLanguage) || "text";
 }
 
-export function formatReviewSelectedRangeLabel<Line extends ReviewCommentLine>(
+function formatReviewSelectedRangeLabel<Line extends ReviewCommentLine>(
   target: ReviewCommentTarget<Line>,
 ): string {
   const lines = getSelectedReviewCommentLines(target);
@@ -156,37 +136,6 @@ export function formatReviewSelectedRangeLabel<Line extends ReviewCommentLine>(
   }
 
   return `${consistentMarker}${firstNumber} to ${consistentMarker}${lastNumber}`;
-}
-
-/**
- * A queued comment moved onto the lines it quotes in a refreshed file, with its range, excerpt and
- * label rewritten. Null when the quote is gone or did not move.
- */
-export function relocateReviewComment<
-  Comment extends {
-    readonly startIndex: number;
-    readonly endIndex: number;
-    readonly rangeLabel: string;
-    readonly diff: string;
-    readonly label?: string;
-  },
->(comment: Comment, lines: ReadonlyArray<ReviewCommentLine>): Comment | null {
-  const found = findDiffExcerpt(lines, comment.diff, comment.startIndex);
-  if (!found) return null;
-  const target = { sectionId: "", sectionTitle: "", filePath: "", lines, ...found };
-  const diff = formatDiffExcerpt(getSelectedReviewCommentLines(target));
-  if (diff === comment.diff && found.startIndex === comment.startIndex) return null;
-  const rangeLabel = formatReviewSelectedRangeLabel(target);
-  const suffix = ` ${comment.rangeLabel}`;
-  return {
-    ...comment,
-    ...found,
-    rangeLabel,
-    diff,
-    ...(comment.label?.endsWith(suffix)
-      ? { label: `${comment.label.slice(0, -suffix.length)} ${rangeLabel}` }
-      : {}),
-  };
 }
 
 function escapeReviewCommentAttribute(value: string): string {

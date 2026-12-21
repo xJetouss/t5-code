@@ -187,7 +187,7 @@ const SECRET_ASSIGNMENT = /\S*(?:key|token|secret|password|passwd|auth)\S*\s*[=:
 const SECRET_VALUE = /\b(?:Bearer\s+\S+|sk-[\w-]{8,}|[A-Za-z0-9_-]{32,})/g;
 
 /** The last stderr lines, so an exit explains itself, with anything key-like removed. */
-export function summarizePiStderr(tail: string): string {
+function summarizePiStderr(tail: string): string {
   const lines = tail
     .replace(ANSI_ESCAPE, "")
     .split(/\r?\n/)

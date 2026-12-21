@@ -336,7 +336,7 @@ function activeFilterCount(filters: CatalogFilters): number {
   );
 }
 
-export function matchesFilters(entry: LocalCatalogModel, filters: CatalogFilters): boolean {
+function matchesFilters(entry: LocalCatalogModel, filters: CatalogFilters): boolean {
   if (filters.inVram && (entry.plan.ramGb > 0 || entry.plan.ssdGb > 0)) return false;
   if (filters.minContext > 0 && (entry.maxContextTokens ?? 0) < filters.minContext) return false;
   if (filters.source !== "all") {

@@ -18,7 +18,7 @@ import { getThemeSnapshot, subscribeRenderedAppearance } from "./useTheme";
 const SHARE_DELAY_MS = 800;
 
 /** The desktop's theme as colours; the stock theme sends none, since native apps ship it. */
-export function desktopThemeSnapshot(): DesktopThemeSnapshot {
+function desktopThemeSnapshot(): DesktopThemeSnapshot {
   const snapshot = getThemeSnapshot();
   const shared: { -readonly [K in keyof DesktopThemeSnapshot]: DesktopThemeSnapshot[K] } = {
     appearance: resolveDesktopTheme(

@@ -1,3 +1,3 @@
-export { OpenCodeDriver, type OpenCodeDriverEnv } from "./server/driver.ts";
+export { type OpenCodeDriverEnv } from "./server/driver.ts";
 export { OpenCodeAdapterDriver, type OpenCodeAdapterDriverEnv } from "./server/adapter.ts";
 export { wakeRelayRoute } from "./server/usageRelay.ts";

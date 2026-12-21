@@ -524,7 +524,7 @@ function strataInstalledModels(): ReadonlyArray<RawModel> {
  * (Qwen3.5/3.6 MoE, DeepSeek V3/V4, Inkling, Hunyuan, Kimi, MiniMax, GLM-4, Ornith, Gemma 3/4);
  * anything else has to run on llama.cpp, Ollama or LM Studio.
  */
-export function runsOnStrata(name: string): boolean {
+function runsOnStrata(name: string): boolean {
   return /qwen[-_ ]?3[._-]?[5-9]|qwen3(5|6)moe|qwen3[-_.]?next|deepseek|inkling|hunyuan|\bhy[-_]?4|kimi|minimax|glm[-_]?4|ornith|gemma[-_]?[34]/i.test(
     name,
   );

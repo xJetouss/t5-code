@@ -4,8 +4,7 @@
 import * as NodeCrypto from "node:crypto";
 import { isSecretReference, type SecretReference } from "@t3tools/contracts";
 
-export const SETTINGS_BACKUP_FORMAT = "t5code-backup";
-export const SETTINGS_BACKUP_MIN_PASSPHRASE = 8;
+const SETTINGS_BACKUP_FORMAT = "t5code-backup";
 
 const SCRYPT = { N: 1 << 16, r: 8, p: 1 } as const;
 const SCRYPT_MAXMEM = 256 * 1024 * 1024;

@@ -8,11 +8,11 @@ use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 use ttf_parser::{Face, GlyphId, OutlineBuilder};
 
 static REGULAR: &[u8] =
-    include_bytes!("../../../../apps/mobile-nitro/src/assets/fonts/DMSans_400Regular.ttf");
+    include_bytes!("../assets/fonts/DMSans_400Regular.ttf");
 static MEDIUM: &[u8] =
-    include_bytes!("../../../../apps/mobile-nitro/src/assets/fonts/DMSans_500Medium.ttf");
+    include_bytes!("../assets/fonts/DMSans_500Medium.ttf");
 static BOLD: &[u8] =
-    include_bytes!("../../../../apps/mobile-nitro/src/assets/fonts/DMSans_700Bold.ttf");
+    include_bytes!("../assets/fonts/DMSans_700Bold.ttf");
 /// Monospace for code: the system's, or DM Sans when there is none.
 const MONOSPACE: &[&str] = &[
     "/system/fonts/DroidSansMono.ttf",

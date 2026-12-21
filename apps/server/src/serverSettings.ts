@@ -171,7 +171,7 @@ const toOpenCodeCustomModel = (model: unknown): unknown =>
  * An older build moved every custom API (an OpenAI-compatible URL) from OpenCode to Pi. They move
  * back once; Oh My Pi picks and default instances stay. Saved keys follow via the secret copies.
  */
-export function restoreCustomApiOpenCodeDriver(settings: ServerSettings): ServerSettings {
+function restoreCustomApiOpenCodeDriver(settings: ServerSettings): ServerSettings {
   if (settings.customApiOpenCodeRestored) return settings;
   const original = new Set(Object.values(settings.providerInstances));
   const providerInstances = Object.fromEntries(

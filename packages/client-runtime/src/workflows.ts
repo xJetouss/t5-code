@@ -3,23 +3,15 @@ import type { M } from "gt-i18n";
 import {
   type IssueRef,
   type PullRequestRef,
-  WorkflowIssueAddress,
-  WorkflowPullRequestAddress,
-  WorkflowReferenceKind,
   type WorkflowQuestion,
   type WorkflowRun,
   type WorkflowRunDetail,
-  type WorkflowRunReference,
   type WorkflowRunsAboutInput,
   type WorkflowRunsSnapshot,
-  type WorkflowRunSubject,
   type WorkflowStep,
   type WorkflowSummary,
 } from "@t3tools/contracts";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { markdownLinkDestinationScanner } from "@t3tools/shared/markdownLinks";
-import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import { parseUrl } from "@t3tools/shared/url";
 
@@ -104,24 +96,6 @@ export function workflowRunRefreshKey(
   return run === undefined || run.endedAt === null ? snapshot : run.updatedAt;
 }
 
-/**
- * The list with a run it leaves out, as read on its own, so a link to an old run still opens on
- * it and its questions can be answered.
- */
-export function withWorkflowRun(
-  snapshot: WorkflowRunsSnapshot,
-  detail: WorkflowRunDetail | null,
-): WorkflowRunsSnapshot {
-  if (detail === null || snapshot.runs.some((run) => run.runId === detail.run.runId)) {
-    return snapshot;
-  }
-  return {
-    ...snapshot,
-    runs: [...snapshot.runs, detail.run],
-    questions: [...snapshot.questions, ...(detail.questions ?? [])],
-  };
-}
-
 /** The runs `node` invoked: the detail reaches past the list's window, and the list's copies are live. */
 export function workflowRunChildren(
   node: WorkflowRunNode,
@@ -162,25 +136,6 @@ export interface WorkflowRunGroups {
 
 const needsPerson = (node: WorkflowRunNode): boolean =>
   node.questions.length > 0 || node.run.status === "paused" || node.children.some(needsPerson);
-
-/**
- * The list a person reads: what waits on them first, then each workflow with its runs. A run
- * that another invoked sits under that one, so a piece of work is one entry, and a workflow that
- * has not run yet is still listed, since the list is also how one learns what exists. `runs` is
- * newest first and that order is kept.
- */
-/**
- * The runs a list shows: without those a workflow skipped as not its to do, unless asked for
- * them. A skipped run that another run invoked stays, as a step of that one.
- */
-export function listedWorkflowRuns(
-  runs: ReadonlyArray<WorkflowRun>,
-  showSkipped: boolean,
-): { readonly runs: ReadonlyArray<WorkflowRun>; readonly skipped: number } {
-  const hidden = (run: WorkflowRun) => run.status === "skipped" && run.parentRunId === null;
-  const skipped = runs.filter(hidden).length;
-  return { runs: showSkipped ? runs : runs.filter((run) => !hidden(run)), skipped };
-}
 
 export function groupWorkflowRuns(
   workflows: ReadonlyArray<WorkflowSummary>,
@@ -317,12 +272,6 @@ export function workflowRunInvolves(node: WorkflowRunNode, workflow: string): bo
   );
 }
 
-/**
- * The filter value for the questions listed as Other: asked with no kind, or with one their
- * workflow does not declare. A workflow cannot declare a blank kind.
- */
-const WORKFLOW_OTHER_KIND = "";
-
 export interface WorkflowQuestionKind {
   /** The kind as its workflow declares it, or `WORKFLOW_OTHER_KIND`. */
   readonly kind: string;
@@ -330,84 +279,6 @@ export interface WorkflowQuestionKind {
   readonly label: string | null;
   /** How many open questions in these runs are listed under it. */
   readonly count: number;
-}
-
-/**
- * The kind a question of this run is listed under: its own when the run's workflow declares it,
- * else `WORKFLOW_OTHER_KIND`. The question keeps the kind it was asked with either way.
- */
-function workflowListedKind(
-  workflows: ReadonlyArray<WorkflowSummary>,
-  node: WorkflowRunNode,
-  question: WorkflowQuestion,
-): string {
-  const declared = workflows.find((workflow) => workflow.name === node.run.workflow)?.asks ?? [];
-  return question.kind !== undefined && declared.some(({ kind }) => kind === question.kind)
-    ? question.kind
-    : WORKFLOW_OTHER_KIND;
-}
-
-/** The first run among these, or the runs they invoked, that itself asks a question listed under this kind. */
-function workflowRunAskingKind(
-  workflows: ReadonlyArray<WorkflowSummary>,
-  nodes: ReadonlyArray<WorkflowRunNode>,
-  kind: string,
-): WorkflowRunNode | null {
-  return (
-    flattenWorkflowRunNodes(nodes).find((node) =>
-      node.questions.some((question) => workflowListedKind(workflows, node, question) === kind),
-    ) ?? null
-  );
-}
-
-/**
- * The declared kinds of the open questions, in declared order, then Other. `sources` is one per
- * environment, counted together. `picked` stays listed at zero, so a filter with nothing left
- * can be undone. Empty when no question is of a declared kind and none is picked.
- */
-export function workflowQuestionKinds(
-  sources: ReadonlyArray<{
-    readonly workflows: ReadonlyArray<WorkflowSummary>;
-    readonly nodes: ReadonlyArray<WorkflowRunNode>;
-  }>,
-  picked: string | null = null,
-): ReadonlyArray<WorkflowQuestionKind> {
-  const counts = new Map<string, number>();
-  const labels = new Map<string, string>();
-  for (const { workflows, nodes } of sources) {
-    for (const node of flattenWorkflowRunNodes(nodes)) {
-      for (const question of node.questions) {
-        const kind = workflowListedKind(workflows, node, question);
-        counts.set(kind, (counts.get(kind) ?? 0) + 1);
-      }
-    }
-    for (const workflow of workflows) {
-      for (const { kind, label } of workflow.asks ?? []) {
-        if (!labels.has(kind)) labels.set(kind, label);
-      }
-    }
-  }
-  if (picked !== null && !counts.has(picked)) counts.set(picked, 0);
-  const other = counts.get(WORKFLOW_OTHER_KIND);
-  counts.delete(WORKFLOW_OTHER_KIND);
-  if (counts.size === 0 && picked === null) return [];
-  const order = [...new Set([...labels.keys(), ...counts.keys()])];
-  return [
-    ...order.flatMap((kind) => {
-      const count = counts.get(kind);
-      return count === undefined ? [] : [{ kind, label: labels.get(kind) ?? kind, count }];
-    }),
-    ...(other === undefined ? [] : [{ kind: WORKFLOW_OTHER_KIND, label: null, count: other }]),
-  ];
-}
-
-/** Whether a run, or one it invoked, has an open question listed under this kind. */
-export function workflowRunAsksKind(
-  workflows: ReadonlyArray<WorkflowSummary>,
-  node: WorkflowRunNode,
-  kind: string,
-): boolean {
-  return workflowRunAskingKind(workflows, [node], kind) !== null;
 }
 
 /** The list to open on: what waits on a person, else what is under way, else everything. */
@@ -576,7 +447,7 @@ export function workflowRunNow(node: WorkflowRunNode, resolve: M = mSource): str
 }
 
 /** A run's result as lines a person can read: a sentence, or the fields of an object. */
-export function workflowResultLines(
+function workflowResultLines(
   result: WorkflowRun["result"],
 ): ReadonlyArray<{ readonly label: string | null; readonly value: string }> {
   if (result === null) return [];
@@ -723,49 +594,6 @@ export function buildWorkflowTimeline(input: {
 /** When a beat stops overlapping what starts after it: one still under way never does. */
 const openEnd = (beat: WorkflowBeat) =>
   beat.status === "running" ? Number.POSITIVE_INFINITY : beat.endMs;
-
-/** What a person answered a question with, when a step's result is such an answer. */
-export function workflowAnswer(result: WorkflowStep["result"]): {
-  readonly choice: string;
-  readonly reason: string | null;
-  /** The client, tool or agent thread that answered, by name; null on an answer kept before this. */
-  readonly answeredBy: string | null;
-  /** The client session that answered; null for a tool, an agent, or an answer kept before this. */
-  readonly answeredBySession: string | null;
-  readonly answeredAt: string | null;
-} | null {
-  const choice = field(result, "choice");
-  return typeof choice === "string"
-    ? {
-        choice,
-        reason: text(field(result, "reason")),
-        answeredBy: text(field(result, "answeredBy")),
-        answeredBySession: text(field(result, "answeredBySession")),
-        answeredAt: text(field(result, "answeredAt")),
-      }
-    : null;
-}
-
-/** Who withdrew a question unanswered, and why, when a step's result says so. */
-export function workflowWithdrawal(
-  result: WorkflowStep["result"],
-): { readonly by: string; readonly reason: string | null } | null {
-  const withdrawn = field(result, "withdrawn");
-  const by = field(withdrawn, "by");
-  const reason = field(withdrawn, "reason");
-  return typeof by === "string"
-    ? { by, reason: typeof reason === "string" && reason.trim() !== "" ? reason : null }
-    : null;
-}
-
-/**
- * Whether the client whose session on the run's environment is `sessionId` gave `answer`. Decided
- * by session, never by name: two browsers share "Chrome on Linux" and every phone its app's name.
- */
-export const isOwnWorkflowAnswer = (
-  answer: { readonly answeredBySession: string | null },
-  sessionId: string | null | undefined,
-): boolean => answer.answeredBySession !== null && answer.answeredBySession === sessionId;
 
 /** Steps that were under way at the same time, shown side by side. */
 export interface WorkflowTogether {
@@ -970,82 +798,6 @@ export function workflowSaidStart(said: string, limit: number): string | null {
     }
   }
   return kept === normalized ? null : kept;
-}
-
-const decodeIssueAddress = Schema.decodeUnknownOption(WorkflowIssueAddress);
-const decodePullRequestAddress = Schema.decodeUnknownOption(WorkflowPullRequestAddress);
-
-/** A reference's issue, when it is one and its address reads as one. */
-export function workflowReferenceIssue(reference: WorkflowRunSubject): IssueRef | null {
-  return reference.kind === WorkflowReferenceKind.issue
-    ? Option.getOrNull(decodeIssueAddress(reference.address))
-    : null;
-}
-
-/** A reference's pull request, when it is one and its address reads as one. */
-export function workflowReferencePullRequest(reference: WorkflowRunSubject): PullRequestRef | null {
-  return reference.kind === WorkflowReferenceKind.pullRequest
-    ? Option.getOrNull(decodePullRequestAddress(reference.address))
-    : null;
-}
-
-/** A reference's thread, when it is one, in the run's own environment. */
-export function workflowReferenceThreadId(reference: WorkflowRunSubject): string | null {
-  const threadId = field(reference.address, "threadId");
-  return reference.kind === WorkflowReferenceKind.thread && typeof threadId === "string"
-    ? threadId
-    : null;
-}
-
-/**
- * What a reference is called in a chip: `#412` for an issue or pull request on a git host, a
- * tracker's own key such as `ENG-12`, and otherwise the title, or the host of its web address.
- */
-export function workflowReferenceLabel(reference: WorkflowRunSubject): string {
-  const pullRequest = workflowReferencePullRequest(reference);
-  if (pullRequest !== null) return `#${pullRequest.number}`;
-  const issue = workflowReferenceIssue(reference);
-  if (issue !== null) return /^\d+$/.test(issue.key) ? `#${issue.key}` : issue.key;
-  if (reference.title !== "") return reference.title;
-  const url = reference.url === null ? null : parseUrl(reference.url);
-  return url?.host ?? reference.kind;
-}
-
-/** The references a step touched, in the order the run first touched them. */
-export function workflowStepReferences(
-  references: ReadonlyArray<WorkflowRunReference>,
-  step: string,
-): ReadonlyArray<WorkflowRunReference> {
-  return references.filter((reference) => reference.steps.includes(step));
-}
-
-const tenthFormats = new Map<string | undefined, Intl.NumberFormat>();
-
-/**
- * A step's time in one shape down a column: 0.3s, 9.7s, 12s, then minutes. `locale` is the app's
- * formatting locale; `undefined` follows the host's, like `Intl`.
- */
-export function workflowStepTime(
-  ms: number,
-  resolve: M = mSource,
-  locale: string | undefined,
-): string {
-  if (ms < 9_950 && ms % 1000 !== 0) {
-    let format = tenthFormats.get(locale);
-    if (!format) {
-      format = new Intl.NumberFormat(locale, {
-        minimumFractionDigits: 1,
-        maximumFractionDigits: 1,
-      });
-      tenthFormats.set(locale, format);
-    }
-    // Round with toFixed first: Intl rounds 1.45 up to 1.5, where the column has always read 1.4.
-    const seconds = format.format(Number((Math.max(ms, 100) / 1000).toFixed(1)));
-    return resolve(msg`${{ seconds }}s`);
-  }
-  const seconds = Math.round(ms / 1000);
-  if (seconds < 60) return resolve(msg`${{ seconds }}s`);
-  return formatDuration(ms, resolve);
 }
 
 function stripMarkdownLinks(text: string): string {

@@ -21,7 +21,7 @@ import {
 
 import { resolveProviderInstanceLogo } from "./providerLogo";
 
-export { normalizeProviderAccentColor, resolveProviderInstanceInitials, shouldShowInstanceBadge };
+export { resolveProviderInstanceInitials, shouldShowInstanceBadge };
 
 /** Placeholder for untargetable drafts. Never persist or dispatch it; disable send until replaced. */
 export const NO_PROVIDER_MODEL_SELECTION: ModelSelection = {

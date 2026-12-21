@@ -8,7 +8,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 native="$(cd "$here/../.." && pwd)"
-out="${1:-$native/target/T5-Code-android-rust.apk}"
+out="${1:-$native/target/T5-Code-android.apk}"
 sdk="${ANDROID_HOME:-${LOCALAPPDATA:-$HOME/AppData/Local}/Android/Sdk}"
 sdk="${sdk//\\//}"
 ndk="$(ls -d "$sdk"/ndk/* | sort -V | tail -1)"

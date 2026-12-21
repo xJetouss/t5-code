@@ -164,7 +164,7 @@ export const isLoopbackBaseUrl = (baseUrl: string): boolean =>
   /^https?:\/\/(?:127\.\d+\.\d+\.\d+|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(baseUrl.trim());
 
 /** The model ids an existing models file names, so a failed listing can keep them. */
-export function modelsFileModelIds(content: string): ReadonlyArray<string> {
+function modelsFileModelIds(content: string): ReadonlyArray<string> {
   try {
     const parsed = JSON.parse(content) as {
       providers?: Record<string, { models?: ReadonlyArray<{ id?: unknown }> }>;
@@ -184,7 +184,7 @@ export const customApiModelId = (slug: string): string | undefined => {
 };
 
 /** The models file with `modelId` added, or undefined when it has it or is not T5's file. */
-export function withCustomApiModel(content: string, modelId: string): string | undefined {
+function withCustomApiModel(content: string, modelId: string): string | undefined {
   let parsed: { providers?: Record<string, { models?: Array<{ id?: unknown }> }> };
   try {
     parsed = JSON.parse(content) as typeof parsed;

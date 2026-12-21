@@ -558,11 +558,6 @@ export function setEngineHardwareSource(read: () => LocalHardware): void {
   hardwareSource = read;
 }
 
-/** This PC's GPU, memory and CPU, as the local models page reads them. */
-export function engineHardware(): LocalHardware {
-  return hardwareSource();
-}
-
 function stopEngine(): void {
   const current = running;
   running = null;

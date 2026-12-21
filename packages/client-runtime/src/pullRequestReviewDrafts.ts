@@ -12,29 +12,12 @@ export type ReviewDraft = {
   readonly comment: string;
   readonly comments: readonly PendingReviewComment[];
 };
-export const EMPTY_REVIEW_DRAFT: ReviewDraft = { summary: "", comment: "", comments: [] };
 
 export function reviewDraftReplacement(draft: ReviewDraft, headSha: string | null, id?: string) {
   if (!id || headSha === null) return {};
   return draft.comments.some((comment) => comment.id === id && comment.headSha !== headSha)
     ? { draftId: id }
     : { resetOnReload: { replacingDraftId: undefined } };
-}
-
-export function pullRequestReviewKey(params: {
-  readonly environmentId: string;
-  readonly projectId: string;
-  readonly host?: string | undefined;
-  readonly repository: string;
-  readonly number: number;
-}) {
-  return JSON.stringify([
-    params.environmentId,
-    params.projectId,
-    params.host ?? "",
-    params.repository,
-    params.number,
-  ]);
 }
 export const ReviewDraftDocument = Schema.Struct({
   version: Schema.Literal(1),

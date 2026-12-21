@@ -127,40 +127,6 @@ export function normalizeProviderAccentColor(value: string | undefined): string 
   return /^#[0-9a-fA-F]{6}$/u.test(trimmed) ? trimmed : undefined;
 }
 
-export function providerAccentForegroundColor(accentColor: string) {
-  const linearChannel = (offset: number) => {
-    const value = Number.parseInt(accentColor.slice(offset, offset + 2), 16) / 255;
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-  };
-  const luminance =
-    0.2126 * linearChannel(1) + 0.7152 * linearChannel(3) + 0.0722 * linearChannel(5);
-  const blackContrast = (luminance + 0.05) / 0.05;
-  const whiteContrast = 1.05 / (luminance + 0.05);
-  return blackContrast >= whiteContrast ? "#000000" : "#ffffff";
-}
-
-/**
- * Size of the initials tab beside a provider logo, in px. Web and mobile both read it so the
- * tab looks the same. The letters stay at 9px or more; smaller text is not readable.
- */
-export function providerInstanceTabMetrics(iconSize: number) {
-  const large = iconSize >= 18;
-  return {
-    height: large ? 13 : 12,
-    fontSize: large ? 10 : 9,
-    paddingHorizontal: 3,
-    /** Fixed width in a "corner" slot, so the space kept beside the slot fits any initials. */
-    cornerWidth: 22,
-    borderRadius: 4,
-    /** How far the tab sits over the logo's right edge. */
-    overlap: 4,
-    /** How far the tab hangs below the logo. */
-    drop: 3,
-    /** Width of the surface-colored ring that separates the tab from the logo. */
-    ring: 1.5,
-  } as const;
-}
-
 interface ProviderInstanceBadgeEntry {
   readonly driverKind: ProviderDriverKind;
   readonly acpRegistryAgentId?: string | undefined;

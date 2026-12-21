@@ -53,12 +53,12 @@ const splitNode = (dir: "row" | "column", children: ReadonlyArray<LayoutNode>): 
     ? children[0]!
     : { kind: "split", dir, children, sizes: evenSizes(children.length) };
 
-export function treePaneIds(node: LayoutNode): ReadonlyArray<string> {
+function treePaneIds(node: LayoutNode): ReadonlyArray<string> {
   return node.kind === "pane" ? [node.id] : node.children.flatMap(treePaneIds);
 }
 
 /** Drops leaves of missing panes, merges single-child and same-direction splits, adds new panes. */
-export function syncTree(node: LayoutNode, panes: ReadonlyArray<WorkspacePane>): LayoutNode {
+function syncTree(node: LayoutNode, panes: ReadonlyArray<WorkspacePane>): LayoutNode {
   const ids = new Set(panes.map((pane) => pane.id));
   const prune = (current: LayoutNode): LayoutNode | null => {
     if (current.kind === "pane") return ids.has(current.id) ? current : null;
@@ -93,7 +93,7 @@ export function syncTree(node: LayoutNode, panes: ReadonlyArray<WorkspacePane>):
 }
 
 /** Puts a new pane on one side of `targetId` (null: the whole layout), splitting it if needed. */
-export function insertBeside(
+function insertBeside(
   node: LayoutNode,
   targetId: string | null,
   newId: string,
@@ -146,7 +146,7 @@ function evenTree(node: LayoutNode): LayoutNode {
 }
 
 /** A preset: all side by side, all stacked, or one pane full height beside the others stacked. */
-export function presetTree(layout: SplitLayout, ids: ReadonlyArray<string>): LayoutNode {
+function presetTree(layout: SplitLayout, ids: ReadonlyArray<string>): LayoutNode {
   const leaves = ids.map(leaf);
   if (layout === "row" || ids.length < 3)
     return splitNode(layout === "column" ? "column" : "row", leaves);

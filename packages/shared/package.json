@@ -13,10 +13,6 @@
       "types": "./src/customModelSlug.ts",
       "import": "./src/customModelSlug.ts"
     },
-    "./formatBytes": {
-      "types": "./src/formatBytes.ts",
-      "import": "./src/formatBytes.ts"
-    },
     "./messageTimestamp": {
       "types": "./src/messageTimestamp.ts",
       "import": "./src/messageTimestamp.ts"
@@ -697,10 +693,6 @@
     "./markdownLinks": {
       "types": "./src/markdownLinks.ts",
       "import": "./src/markdownLinks.ts"
-    },
-    "./markdownNativeAutolinks": {
-      "types": "./src/markdownNativeAutolinks.ts",
-      "import": "./src/markdownNativeAutolinks.ts"
     },
     "./markdownScriptPunctuationAutolinks": {
       "types": "./src/markdownScriptPunctuationAutolinks.ts",

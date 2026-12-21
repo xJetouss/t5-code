@@ -1,6 +1,6 @@
 # T5 Code
 
-Fork of T3 Code: Node WebSocket server wrapping provider CLIs, with web, desktop (Electron) and mobile (React Native) clients.
+Fork of T3 Code: Node WebSocket server wrapping provider CLIs, with web and desktop (Electron) clients; the Android app is native Rust in `native/crates/t5-android`.
 
 ## Never
 
@@ -12,12 +12,12 @@ Fork of T3 Code: Node WebSocket server wrapping provider CLIs, with web, desktop
 ## Layout
 
 - `apps/server` Effect server, providers, orchestration
-- `apps/web` React/Vite UI; `apps/desktop` Electron; `apps/mobile` React Native
+- `apps/web` React/Vite UI; `apps/desktop` Electron; `native/` Rust (PC app crates, Android app)
 - `packages/contracts` wire schemas; `packages/shared` utils; `packages/client-runtime` shared client state
 - `.repos/` vendored read-only references, never edit
 
 ## Checks
 
 - `vp run check <paths>` (fmt, lint, types), `vp test run <files>`. No repo-wide runs.
-- UI copy: `apps/{web,mobile}/src/i18n/translations`, then `vp run i18n:generate`.
+- UI copy: `apps/web/src/i18n/translations`, then `vp run i18n:generate`.
 - Comments 1-4 lines, only for non-obvious constraints. No `any`.

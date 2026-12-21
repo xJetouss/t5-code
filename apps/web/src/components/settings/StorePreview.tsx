@@ -3,6 +3,7 @@
 import { useState, type ComponentType } from "react";
 
 import { cn } from "~/lib/utils";
+import { monogramLogo, skillLogo } from "./skillLogo";
 
 type IconComponent = ComponentType<{ className?: string }>;
 
@@ -66,33 +67,64 @@ export function StorePreview(props: {
   );
 }
 
-/** The logo under a card's preview banner. */
-export function StoreLogoTile(props: {
+/** An item's icon: `src`, else a brand icon from its name, else (or when an image fails) a monogram. */
+function useStoreIcon(props: StoreIconProps) {
+  const [failed, setFailed] = useState<string | null>(null);
+  const preferred = props.src || skillLogo(props.name, props.description);
+  const src = failed === preferred ? monogramLogo(props.name) : preferred;
+  return {
+    src,
+    monogram: src.startsWith("data:"),
+    onError: () => setFailed(preferred),
+  };
+}
+
+interface StoreIconProps {
+  readonly name: string;
+  readonly description?: string | undefined;
   readonly src?: string | null | undefined;
-  readonly fallback: IconComponent;
-}) {
-  const [failed, setFailed] = useState(false);
-  const Fallback = props.fallback;
-  const showImage = !!props.src && !failed;
+}
+
+/** The logo under a card's preview banner. */
+export function StoreLogoTile(props: StoreIconProps) {
+  const icon = useStoreIcon(props);
   return (
     <span
       className={cn(
         "mt-3 flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-lg",
-        showImage ? "bg-white p-1.5" : "bg-muted",
+        !icon.monogram && "bg-white p-1.5",
       )}
     >
-      {showImage ? (
-        <img
-          src={props.src ?? undefined}
-          alt=""
-          className="size-full rounded-md"
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <Fallback className="size-5 text-foreground" />
+      <img
+        src={icon.src}
+        alt=""
+        className="size-full rounded-md"
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={icon.onError}
+      />
+    </span>
+  );
+}
+
+/** A list row's icon, the same choice as a card's. */
+export function StoreItemIcon(props: StoreIconProps) {
+  const icon = useStoreIcon(props);
+  return (
+    <span
+      className={cn(
+        "flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg",
+        !icon.monogram && "border bg-white p-1.5",
       )}
+    >
+      <img
+        src={icon.src}
+        alt=""
+        className="size-full rounded-md"
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        onError={icon.onError}
+      />
     </span>
   );
 }

@@ -117,13 +117,18 @@ it("lists the model's levels and options, and keeps the agent's mode out of the 
   await expect.poll(() => trigger.element().textContent).toContain("Medium");
   await userEvent.click(trigger);
 
+  // The levels are one slider with a stop per level, not a list of rows.
   const levels = page.getByRole("group", { name: "Thinking" });
-  await expect.element(levels.getByRole("menuitemradio")).toHaveLength(3);
-  await userEvent.click(page.getByRole("menuitemradio", { name: "High" }));
-  await expect
-    .element(page.getByRole("menuitemradio", { name: "High" }))
-    .toHaveAttribute("aria-checked", "true");
+  await expect.element(levels.getByRole("menuitemradio")).toHaveLength(0);
+  const slider = levels.getByRole("slider", { name: "Thinking" });
+  await expect.element(slider).toHaveAttribute("aria-valuemax", "2");
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "Medium");
+  (slider.element() as HTMLElement).focus();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "High");
   await expect.poll(() => trigger.element().textContent).toContain("High");
+  await userEvent.keyboard("{Home}");
+  await expect.element(slider).toHaveAttribute("aria-valuetext", "Low");
 
   // Other selects open beside the menu; a pick there applies it.
   await userEvent.click(page.getByRole("menuitem", { name: "Session Mode: Bypass Permissions" }));
@@ -166,12 +171,12 @@ it("leaves Plan out for providers without a plan turn and shows only the mode wi
   await expect.element(page.getByRole("group", { name: "Thinking" })).not.toBeInTheDocument();
 });
 
-it("opens on the checked level for composer.effort and the checked mode for composer.mode", async () => {
+it("opens on the effort slider for composer.effort and the checked mode for composer.mode", async () => {
   await using screen = await render(<EffortModeMenu />, { router: false }); // no routes involved
   const trigger = screen.getByRole("button", { name: /Mode: Supervised/ });
   markOpenToEffort(trigger.element() as HTMLElement);
   await userEvent.click(trigger);
-  await expect.element(page.getByRole("menuitemradio", { name: "Medium" })).toHaveFocus();
+  await expect.element(page.getByRole("slider", { name: "Thinking" })).toHaveFocus();
   await userEvent.keyboard("{Escape}");
 
   markOpenToPermissions(trigger.element() as HTMLElement);

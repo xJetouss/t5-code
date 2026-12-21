@@ -1,20 +1,19 @@
-// T5 Code: Connectors (MCP servers) and Skills. A store of MCP servers for apps, chat channels, media, data and dev tools; a
-// live search of the official MCP registry (thousands more); and a manager for every server the
-// agents have, including ones added by hand. Installing adds the server to Claude Code, Codex and
+// T5 Code: T5 Market. Connectors (MCP servers) for apps, chat channels, media, data and dev tools;
+// Claude Code plugins from the marketplaces Claude Code knows; skills; and a manager for everything
+// installed, including MCP servers added by hand. Installing adds the server to Claude Code, Codex and
 // OpenCode at once, so every agent and workflow can use it.
 import {
+  type EnvironmentId,
   MCP_CATALOG,
   SKILL_CATALOG,
   type McpCatalogCategory,
   type McpCatalogEntry,
-  type McpRegistryServer,
+  type MarketPlugin,
   type McpStoreAgent,
   type McpStoreInstallInput,
 } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
 import {
-  AppWindowIcon,
-  BlocksIcon,
   BrainIcon,
   BriefcaseIcon,
   CheckIcon,
@@ -28,6 +27,7 @@ import {
   MonitorIcon,
   PaletteIcon,
   PlusIcon,
+  StoreIcon,
   SearchIcon,
   Trash2Icon,
   WalletIcon,
@@ -50,12 +50,71 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { cn } from "~/lib/utils";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { AbilitiesView, InstalledSkillsSection } from "./AbilitiesStore";
-import { githubRepoOf, StoreLogoTile, StorePreview } from "./StorePreview";
+import { githubRepoOf, StoreItemIcon, StoreLogoTile, StorePreview } from "./StorePreview";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
+import { EXTRA_CONNECTORS, extraServerName, resolveExtraConnector } from "./marketExtraConnectors";
+
+const EXTRA_IDS = new Set(EXTRA_CONNECTORS.map((entry) => entry.id));
+const CATALOG: ReadonlyArray<McpCatalogEntry> = [
+  ...MCP_CATALOG,
+  ...EXTRA_CONNECTORS.filter((extra) => !MCP_CATALOG.some((entry) => entry.id === extra.id)),
+];
+
+/** Pictures for an item's detail view: its repository card and a shot of its homepage. */
+function galleryOf(homepage: string): ReadonlyArray<string> {
+  const repo = githubRepoOf(homepage);
+  return [
+    ...(repo ? [`https://opengraph.githubassets.com/t5/${repo}`] : []),
+    `https://image.thum.io/get/width/1200/crop/750/${homepage}`,
+  ];
+}
+
+function Gallery(props: { readonly images: ReadonlyArray<string>; readonly name: string }) {
+  const [current, setCurrent] = useState(0);
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  const images = props.images.filter((image) => !failed.has(image));
+  const shown = images[Math.min(current, images.length - 1)];
+  if (!shown) return null;
+  return (
+    <div className="flex flex-col gap-2">
+      <img
+        src={shown}
+        alt={props.name}
+        referrerPolicy="no-referrer"
+        className="aspect-video w-full rounded-lg bg-muted object-cover"
+        onError={() => setFailed(new Set([...failed, shown]))}
+      />
+      {images.length > 1 ? (
+        <div className="flex gap-2">
+          {images.map((image, index) => (
+            <button
+              key={image}
+              type="button"
+              aria-label={`${props.name} ${index + 1}`}
+              className={cn(
+                "h-12 w-20 overflow-hidden rounded-md opacity-60 ring-inset transition-opacity hover:opacity-100",
+                image === shown && "opacity-100 ring-2 ring-ring",
+              )}
+              onClick={() => setCurrent(index)}
+            >
+              <img
+                src={image}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="size-full object-cover"
+              />
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 type IconComponent = ComponentType<{ className?: string }>;
 
@@ -85,61 +144,12 @@ const AGENT_LABEL: Record<McpStoreAgent, string> = {
 
 type CustomServer = NonNullable<McpStoreInstallInput["custom"]>;
 
-// Packages the connectors above already offer, so the registry does not list them twice.
-const CONNECTOR_PACKAGES = new Set(
-  MCP_CATALOG.flatMap((entry) => [
-    ...(entry.args ?? []).map((arg) => arg.replace(/@latest$/, "")),
-    ...(entry.url ? [entry.url] : []),
-  ]),
-);
-
-/**
- * Registry results without the duplicates of a connector and without the old reference servers
- * (modelcontextprotocol/servers): those share one repository picture and the useful ones are
- * connectors already.
- */
-function registryResults(
-  servers: ReadonlyArray<McpRegistryServer>,
-): ReadonlyArray<McpRegistryServer> {
-  return servers.filter((server) => {
-    if (/modelcontextprotocol\/servers/i.test(server.repository ?? "")) return false;
-    if (server.package && CONNECTOR_PACKAGES.has(server.package.identifier)) return false;
-    if (server.remote && CONNECTOR_PACKAGES.has(server.remote.url)) return false;
-    return Boolean(server.package ?? server.remote);
-  });
-}
-
 function logoUrl(logo: string): string {
   return logo.startsWith("https://") ? logo : `https://cdn.simpleicons.org/${logo}`;
 }
 
-/** The app's logo (Simple Icons) on a white tile, or the category icon. */
-function PluginLogo(props: {
-  readonly logo?: string | undefined;
-  readonly fallback: IconComponent;
-}) {
-  const [failed, setFailed] = useState(false);
-  const Fallback = props.fallback;
-  if (props.logo && !failed) {
-    return (
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-white p-1.5">
-        <img
-          src={logoUrl(props.logo)}
-          alt=""
-          className="size-full"
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-        />
-      </span>
-    );
-  }
-  return (
-    <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted">
-      <Fallback className="size-4" />
-    </span>
-  );
-}
+/** An MCP server's name without the prefix T5 gives the ones it installs. */
+const serverDisplayName = (name: string) => name.replace(/^t5-/, "");
 
 function openLink(url: string) {
   void ensureLocalApi().shell.openExternal(url);
@@ -184,20 +194,41 @@ function StoreCard(props: {
   const { entry } = props;
   const [env, setEnv] = useState<Record<string, string>>({});
   const [asking, setAsking] = useState(false);
+  const [details, setDetails] = useState(false);
   const needsEnv = (entry.env?.length ?? 0) > 0;
   return (
     <div className="group flex flex-col overflow-hidden rounded-xl bg-muted/40 transition-colors hover:bg-muted/70">
-      <StorePreview
-        toneKey={entry.category}
-        repo={entry.homepage.includes("/tree/") ? null : githubRepoOf(entry.homepage)}
-        fallback={CATEGORY[entry.category].icon}
-      />
+      <Dialog open={details} onOpenChange={setDetails}>
+        <DialogPopup className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{entry.name}</DialogTitle>
+            <DialogDescription>{entry.description}</DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <Gallery images={galleryOf(entry.homepage)} name={entry.name} />
+            {entry.command ? (
+              <code className="mt-3 block rounded-md bg-muted px-2 py-1.5 text-xs">
+                {[entry.command, ...(entry.args ?? [])].join(" ")}
+              </code>
+            ) : null}
+          </DialogPanel>
+        </DialogPopup>
+      </Dialog>
+      <button
+        type="button"
+        aria-label={gt`Details for ${{ name: entry.name }}`}
+        className="text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        onClick={() => setDetails(true)}
+      >
+        <StorePreview
+          toneKey={entry.category}
+          repo={entry.homepage.includes("/tree/") ? null : githubRepoOf(entry.homepage)}
+          fallback={CATEGORY[entry.category].icon}
+        />
+      </button>
       <div className="flex flex-1 flex-col gap-2 px-3 pb-3">
         <div className="flex items-end justify-between gap-2">
-          <StoreLogoTile
-            src={entry.logo ? logoUrl(entry.logo) : null}
-            fallback={CATEGORY[entry.category].icon}
-          />
+          <StoreLogoTile src={entry.logo ? logoUrl(entry.logo) : null} name={entry.name} />
           <span className="flex items-center gap-1 pt-2">
             {props.installed ? (
               <Badge variant="success">
@@ -262,115 +293,8 @@ function StoreCard(props: {
   );
 }
 
-/** A server name the agents accept, from a registry name such as `io.github.owner/server`. */
-function serverNameFor(server: McpRegistryServer): string {
-  const last = server.name.split("/").at(-1) ?? server.name;
-  return last
-    .toLowerCase()
-    .replaceAll(/[^a-z0-9_-]+/g, "-")
-    .replaceAll(/^-+|-+$/g, "")
-    .slice(0, 60);
-}
-
-function registryInstall(server: McpRegistryServer, env: Record<string, string>): CustomServer {
-  const name = serverNameFor(server) || "plugin";
-  if (server.package) {
-    const pkg = server.package;
-    return {
-      name,
-      command: pkg.registry === "npm" ? "npx" : "uvx",
-      args: pkg.registry === "npm" ? ["-y", pkg.identifier] : [pkg.identifier],
-      env,
-    };
-  }
-  return { name, url: server.remote?.url ?? "" };
-}
-
-function RegistryCard(props: {
-  readonly server: McpRegistryServer;
-  readonly installed: boolean;
-  readonly busy: boolean;
-  readonly onInstall: (custom: CustomServer) => void;
-}) {
-  const gt = useGT();
-  const { server } = props;
-  const [env, setEnv] = useState<Record<string, string>>({});
-  const [asking, setAsking] = useState(false);
-  const fields = (server.package?.env ?? []).map((variable) => ({
-    name: variable.name,
-    label: variable.required ? variable.name : `${variable.name} (${gt`optional`})`,
-  }));
-  const installable = Boolean(server.package ?? server.remote);
-  return (
-    <div className="flex flex-col overflow-hidden rounded-xl bg-muted/40 transition-colors hover:bg-muted/70">
-      <StorePreview
-        toneKey={server.name}
-        repo={githubRepoOf(server.repository ?? undefined)}
-        fallback={BlocksIcon}
-      />
-      <div className="flex flex-1 flex-col gap-2 p-3">
-        <div className="flex items-start gap-3">
-          <PluginLogo fallback={BlocksIcon} />
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
-              {server.title ?? server.name}
-              {props.installed ? (
-                <Badge variant="secondary">
-                  <CheckIcon className="me-0.5 size-3" aria-hidden />
-                  {gt`Installed`}
-                </Badge>
-              ) : null}
-              {server.package ? (
-                <Badge variant="outline">{server.package.registry}</Badge>
-              ) : server.remote ? (
-                <Badge variant="outline">{gt`Hosted`}</Badge>
-              ) : null}
-            </span>
-            <span className="truncate text-xs text-muted-foreground">{server.name}</span>
-            <span className="line-clamp-2 text-xs text-muted-foreground">{server.description}</span>
-          </div>
-          {server.repository ? (
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`Website`}
-              onClick={() => {
-                if (server.repository) openLink(server.repository);
-              }}
-            >
-              <ExternalLinkIcon className="size-3.5" aria-hidden />
-            </Button>
-          ) : null}
-        </div>
-        {asking && fields.length > 0 ? (
-          <EnvFields fields={fields} values={env} onChange={setEnv} />
-        ) : null}
-        <div className="mt-auto flex justify-end">
-          <Button
-            size="xs"
-            disabled={props.busy || !installable}
-            onClick={() => {
-              if (fields.length > 0 && !asking) {
-                setAsking(true);
-                return;
-              }
-              const filled = Object.fromEntries(
-                Object.entries(env).filter(([, value]) => value.trim().length > 0),
-              );
-              props.onInstall(registryInstall(server, filled));
-            }}
-          >
-            {installable ? gt`Install` : gt`No package`}
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 type CustomTransport = "stdio" | "http" | "sse";
 
-/** "KEY=value" (or "Name: value" for headers) per line into a record; blank lines skipped. */
 function parsePairs(text: string, separator: "=" | ":"): Record<string, string> {
   const pairs: Record<string, string> = {};
   for (const line of text.split("\n")) {
@@ -554,7 +478,7 @@ function CustomServerForm(props: {
   );
 }
 
-type View = "store" | "abilities" | "registry" | "installed";
+type View = "plugins" | "abilities" | "installed";
 
 export function McpStoreSettingsPanel() {
   const gt = useGT();
@@ -566,17 +490,14 @@ export function McpStoreSettingsPanel() {
   );
   const install = useAtomCommand(serverEnvironment.mcpStoreInstall, { reportFailure: false });
   const uninstall = useAtomCommand(serverEnvironment.mcpStoreUninstall, { reportFailure: false });
-  const [view, setView] = useState<View>("store");
+  const [view, setView] = useState<View>("plugins");
   const [customOpen, setCustomOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<McpCatalogCategory | null>(null);
-  const [registryQuery, setRegistryQuery] = useState("");
-  const registry = useEnvironmentQuery(
-    environmentId === null || view !== "registry"
-      ? null
-      : serverEnvironment.mcpStoreSearch({ environmentId, input: { query: registryQuery } }),
+  const pluginsQuery = useEnvironmentQuery(
+    environmentId === null ? null : serverEnvironment.marketPlugins({ environmentId, input: {} }),
     resolve,
   );
 
@@ -608,7 +529,7 @@ export function McpStoreSettingsPanel() {
   };
 
   const needle = search.trim().toLowerCase();
-  const entries = MCP_CATALOG.filter(
+  const entries = CATALOG.filter(
     (entry) =>
       (category === null || entry.category === category) &&
       (!needle ||
@@ -618,8 +539,40 @@ export function McpStoreSettingsPanel() {
   );
   const agents = query.data?.agents ?? [];
   const servers = query.data?.servers ?? [];
+  const isInstalled = (id: string) =>
+    EXTRA_IDS.has(id) && !MCP_CATALOG.some((entry) => entry.id === id)
+      ? servers.some((server) => server.name === extraServerName(id))
+      : (query.data?.installed[id]?.length ?? 0) > 0;
+  const installEntry = (entry: McpCatalogEntry, values: Record<string, string>) => {
+    if (environmentId === null) return;
+    if (!MCP_CATALOG.some((candidate) => candidate.id === entry.id)) {
+      const missing = (entry.env ?? []).find((field) => !values[field.name]?.trim());
+      if (missing) {
+        setStatus(gt`${{ field: missing.label }} is missing.`);
+        return;
+      }
+      const { args, env } = resolveExtraConnector(entry, values);
+      void change(entry.id, () =>
+        install({
+          environmentId,
+          input: {
+            id: "",
+            custom: {
+              name: extraServerName(entry.id),
+              agents,
+              enabled: true,
+              command: entry.command ?? "",
+              args: [...args],
+              env,
+            },
+          },
+        }),
+      );
+      return;
+    }
+    void change(entry.id, () => install({ environmentId, input: { id: entry.id, env: values } }));
+  };
   const others = query.data?.others ?? [];
-  const serverNames = new Set(servers.map((server) => server.name));
   const skillsQuery = useEnvironmentQuery(
     environmentId === null ? null : serverEnvironment.skillsList({ environmentId, input: {} }),
     resolve,
@@ -631,8 +584,8 @@ export function McpStoreSettingsPanel() {
       <SettingsSection
         id="mcp-store"
         variant="plain"
-        title={gt`Connectors`}
-        icon={<BlocksIcon className="size-4" aria-hidden />}
+        title={gt`T5 Market`}
+        icon={<StoreIcon className="size-4" aria-hidden />}
       >
         <div className="flex flex-col gap-3 px-3 sm:px-4">
           <p className="text-sm text-muted-foreground">
@@ -640,31 +593,54 @@ export function McpStoreSettingsPanel() {
               ? gt`Connectors link your agents to apps and services; skills teach them how to do a job. Installs for: ${{ agents: agents.map((agent) => AGENT_LABEL[agent]).join(", ") }}. New threads pick them up.`
               : gt`No agent CLI (Claude Code, Codex, OpenCode) was found on this computer yet.`}
           </p>
-          <ToggleGroup
-            value={[view]}
-            onValueChange={(value) => {
-              const next = value[0];
-              if (
-                next === "store" ||
-                next === "abilities" ||
-                next === "registry" ||
-                next === "installed"
-              )
-                setView(next);
-            }}
-          >
-            <Toggle value="store">{gt`Connectors (${{ count: MCP_CATALOG.length }})`}</Toggle>
-            <Toggle value="abilities">{gt`Skills (${{ count: SKILL_CATALOG.length }})`}</Toggle>
-            <Toggle value="registry">{gt`MCP registry`}</Toggle>
-            <Toggle value="installed">
-              {gt`Installed (${{ count: servers.length + others.length + installedSkillCount }})`}
-            </Toggle>
-          </ToggleGroup>
+          <div className="flex flex-wrap items-center gap-2">
+            <ToggleGroup
+              value={[view]}
+              onValueChange={(value) => {
+                const next = value[0];
+                if (next === "plugins" || next === "abilities" || next === "installed")
+                  setView(next);
+              }}
+            >
+              <Toggle value="plugins">
+                {gt`Plugins (${{ count: CATALOG.length + (pluginsQuery.data?.plugins.length ?? 0) }})`}
+              </Toggle>
+              <Toggle value="abilities">{gt`Skills (${{ count: SKILL_CATALOG.length }})`}</Toggle>
+              <Toggle value="installed">
+                {gt`Installed (${{ count: servers.length + others.length + installedSkillCount + (pluginsQuery.data?.plugins.filter((plugin) => plugin.installed).length ?? 0) }})`}
+              </Toggle>
+            </ToggleGroup>
+            <Button size="sm" variant="outline" onClick={() => setCustomOpen(true)}>
+              <PlusIcon className="size-3.5" aria-hidden />
+              {gt`Custom MCP`}
+            </Button>
+          </div>
+          <Dialog open={customOpen} onOpenChange={setCustomOpen}>
+            <DialogPopup className="max-w-2xl">
+              <DialogHeader>
+                <DialogTitle>{gt`Add custom MCP server`}</DialogTitle>
+                <DialogDescription>
+                  {gt`A command that runs on this machine (stdio) or a server URL (HTTP or SSE). It is added to the agents you pick.`}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogPanel>
+                <CustomServerForm
+                  key={agents.join(",")}
+                  busy={busy}
+                  agents={agents}
+                  onAdd={(custom) => {
+                    setCustomOpen(false);
+                    addCustom(custom);
+                  }}
+                />
+              </DialogPanel>
+            </DialogPopup>
+          </Dialog>
           {status ? <p className="text-sm">{status}</p> : null}
-          {view === "store" ? (
+          {view === "plugins" ? (
             <>
               <Input
-                placeholder={gt`Search ${{ count: MCP_CATALOG.length }} connectors`}
+                placeholder={gt`Search ${{ count: CATALOG.length + (pluginsQuery.data?.plugins.length ?? 0) }} connectors and plugins`}
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
               />
@@ -696,126 +672,53 @@ export function McpStoreSettingsPanel() {
                   <StoreCard
                     key={entry.id}
                     entry={entry}
-                    installed={(query.data?.installed[entry.id]?.length ?? 0) > 0}
+                    installed={isInstalled(entry.id)}
                     busy={busy}
-                    onInstall={(env) => {
-                      if (environmentId === null) return;
-                      void change(entry.id, () =>
-                        install({ environmentId, input: { id: entry.id, env } }),
-                      );
-                    }}
+                    onInstall={(env) => installEntry(entry, env)}
                     onRemove={() => {
                       if (environmentId === null) return;
-                      void change(entry.id, () =>
-                        uninstall({ environmentId, input: { id: entry.id } }),
-                      );
+                      const id = MCP_CATALOG.some((candidate) => candidate.id === entry.id)
+                        ? entry.id
+                        : extraServerName(entry.id);
+                      void change(entry.id, () => uninstall({ environmentId, input: { id } }));
                     }}
                   />
                 ))}
               </div>
               {entries.length === 0 ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => {
-                    setRegistryQuery(search);
-                    setView("registry");
-                  }}
-                >
-                  {gt`Search the MCP registry for ${{ query: search }}`}
-                </Button>
+                <p className="text-sm text-muted-foreground">
+                  {gt`No connector matches. Add any MCP server with Custom MCP.`}
+                </p>
               ) : null}
             </>
           ) : null}
           {view === "abilities" ? <AbilitiesView /> : null}
-          {view === "registry" ? (
-            <>
-              <form
-                className="flex gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  setRegistryQuery(String(new FormData(event.currentTarget).get("q") ?? ""));
-                }}
-              >
-                <Input
-                  name="q"
-                  defaultValue={registryQuery}
-                  placeholder={gt`Search thousands of MCP servers, e.g. calendar, spotify, home assistant`}
-                />
-                <Button type="submit">
-                  <SearchIcon className="size-4" aria-hidden />
-                  {gt`Search`}
-                </Button>
-              </form>
-              <p className="text-xs text-muted-foreground">
-                {gt`From registry.modelcontextprotocol.io; only your search words are sent. Check a server before you install it.`}
-              </p>
-              {registry.data?.error ? (
-                <p className="text-sm text-destructive">{registry.data.error}</p>
-              ) : null}
-              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {registryResults(registry.data?.servers ?? []).map((server) => (
-                  <RegistryCard
-                    key={server.name}
-                    server={server}
-                    installed={serverNames.has(serverNameFor(server))}
-                    busy={busy}
-                    onInstall={addCustom}
-                  />
-                ))}
-              </div>
-              {registry.data &&
-              registryResults(registry.data.servers).length === 0 &&
-              !registry.data.error ? (
-                <p className="text-sm text-muted-foreground">{gt`Nothing found.`}</p>
-              ) : null}
-            </>
+          {view === "plugins" ? (
+            <h3 className="mt-2 text-sm font-medium">{gt`Claude Code plugins`}</h3>
+          ) : null}
+          {view === "plugins" ? (
+            <PluginsView
+              plugins={pluginsQuery.data?.plugins}
+              canInstall={pluginsQuery.data?.canInstall ?? false}
+              search={search}
+              onChanged={() => pluginsQuery.refresh()}
+              environmentId={environmentId}
+            />
           ) : null}
           {view === "installed" ? (
             <>
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-medium">
-                  {gt`Connectors (${{ count: servers.length }})`}
-                </h3>
-                <Button size="xs" onClick={() => setCustomOpen(true)}>
-                  <PlusIcon className="size-3.5" aria-hidden />
-                  {gt`Add custom MCP`}
-                </Button>
-              </div>
-              <Dialog open={customOpen} onOpenChange={setCustomOpen}>
-                <DialogPopup className="max-w-2xl">
-                  <DialogHeader>
-                    <DialogTitle>{gt`Add custom MCP server`}</DialogTitle>
-                    <DialogDescription>
-                      {gt`A command that runs on this machine (stdio) or a server URL (HTTP or SSE). It is added to the agents you pick.`}
-                    </DialogDescription>
-                  </DialogHeader>
-                  <DialogPanel>
-                    <CustomServerForm
-                      key={agents.join(",")}
-                      busy={busy}
-                      agents={agents}
-                      onAdd={(custom) => {
-                        setCustomOpen(false);
-                        addCustom(custom);
-                      }}
-                    />
-                  </DialogPanel>
-                </DialogPopup>
-              </Dialog>
+              <h3 className="text-sm font-medium">{gt`Connectors (${{ count: servers.length }})`}</h3>
               {servers.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{gt`No connectors yet.`}</p>
               ) : (
                 <ul className="flex flex-col divide-y divide-border/50 rounded-xl bg-muted/40">
                   {servers.map((server) => {
-                    const entry = MCP_CATALOG.find(
-                      (candidate) => `t5-${candidate.id}` === server.name,
-                    );
+                    const entry = CATALOG.find((candidate) => `t5-${candidate.id}` === server.name);
                     return (
                       <li key={server.name} className="flex items-center gap-3 px-3 py-2">
-                        <PluginLogo
-                          logo={entry?.logo}
-                          fallback={entry ? CATEGORY[entry.category].icon : AppWindowIcon}
+                        <StoreItemIcon
+                          src={entry?.logo ? logoUrl(entry.logo) : null}
+                          name={entry?.name ?? serverDisplayName(server.name)}
                         />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-sm font-medium">
@@ -857,7 +760,7 @@ export function McpStoreSettingsPanel() {
                         key={`${other.source}:${other.name}`}
                         className="flex items-center gap-3 px-3 py-2"
                       >
-                        <PluginLogo fallback={AppWindowIcon} />
+                        <StoreItemIcon name={other.name} />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate text-sm font-medium">{other.name}</span>
                           <span className="truncate text-xs text-muted-foreground">
@@ -869,11 +772,155 @@ export function McpStoreSettingsPanel() {
                   </ul>
                 </>
               ) : null}
+              <InstalledPlugins
+                plugins={(pluginsQuery.data?.plugins ?? []).filter((plugin) => plugin.installed)}
+              />
               <InstalledSkillsSection />
             </>
           ) : null}
         </div>
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function PluginCard(props: {
+  readonly plugin: MarketPlugin;
+  readonly busy: boolean;
+  readonly canInstall: boolean;
+  readonly onChange: (action: "install" | "uninstall") => void;
+}) {
+  const gt = useGT();
+  const { plugin } = props;
+  return (
+    <div className="flex min-w-0 flex-col gap-2 rounded-xl bg-muted/40 p-3 transition-colors hover:bg-muted/70">
+      <div className="flex items-start gap-3">
+        <StoreLogoTile name={plugin.name} description={plugin.description} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5 pt-3">
+          <span className="truncate text-sm font-semibold">{plugin.name}</span>
+          <span className="truncate text-xs text-muted-foreground">
+            {[plugin.author, plugin.marketplace].filter(Boolean).join(" · ")}
+          </span>
+        </div>
+        {plugin.installed ? (
+          <Badge variant="success" className="mt-3 shrink-0">
+            <CheckIcon aria-hidden />
+            {gt`Installed`}
+          </Badge>
+        ) : null}
+      </div>
+      <span className="line-clamp-2 text-xs text-muted-foreground">{plugin.description}</span>
+      <div className="mt-auto flex items-center justify-end gap-2">
+        {plugin.category ? (
+          <span className="me-auto truncate text-xs text-muted-foreground">{plugin.category}</span>
+        ) : null}
+        {plugin.homepage ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Website`}
+            onClick={() => openLink(plugin.homepage ?? "")}
+          >
+            <ExternalLinkIcon className="size-3.5" aria-hidden />
+          </Button>
+        ) : null}
+        <Button
+          size="xs"
+          variant={plugin.installed ? "outline" : "default"}
+          disabled={props.busy || !props.canInstall}
+          onClick={() => props.onChange(plugin.installed ? "uninstall" : "install")}
+        >
+          {plugin.installed ? gt`Remove` : gt`Install`}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Claude Code plugins from every marketplace Claude Code knows; one click installs one. */
+function PluginsView(props: {
+  readonly plugins: ReadonlyArray<MarketPlugin> | undefined;
+  readonly canInstall: boolean;
+  readonly environmentId: EnvironmentId | null;
+  readonly onChanged: () => void;
+  /** The market's one search box, shared with the connectors. */
+  readonly search: string;
+}) {
+  const gt = useGT();
+  const change = useAtomCommand(serverEnvironment.marketPluginChange, { reportFailure: false });
+  const { search } = props;
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const needle = search.trim().toLowerCase();
+  const plugins = (props.plugins ?? []).filter(
+    (plugin) =>
+      !needle ||
+      plugin.name.toLowerCase().includes(needle) ||
+      plugin.description.toLowerCase().includes(needle) ||
+      (plugin.category ?? "").toLowerCase().includes(needle),
+  );
+  const run = async (plugin: MarketPlugin, action: "install" | "uninstall") => {
+    if (props.environmentId === null) return;
+    setBusyId(plugin.id);
+    setStatus(null);
+    const result = await change({
+      environmentId: props.environmentId,
+      input: { id: plugin.id, action },
+    });
+    setBusyId(null);
+    setStatus(result._tag === "Success" ? result.value.message : gt`That did not work.`);
+    props.onChanged();
+  };
+  if (!props.plugins)
+    return <p className="text-sm text-muted-foreground">{gt`Loading plugins…`}</p>;
+  return (
+    <>
+      {props.canInstall ? null : (
+        <p className="text-xs text-warning-foreground">
+          {gt`Plugins install through Claude Code. Install Claude Code to add them.`}
+        </p>
+      )}
+      {status ? <p className="text-sm">{status}</p> : null}
+      {props.plugins.length > 0 && plugins.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{gt`No plugin matches.`}</p>
+      ) : null}
+      {props.plugins.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {gt`No plugin marketplace yet. Add one in Claude Code with /plugin marketplace add.`}
+        </p>
+      ) : null}
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {plugins.map((plugin) => (
+          <PluginCard
+            key={plugin.id}
+            plugin={plugin}
+            busy={busyId !== null}
+            canInstall={props.canInstall}
+            onChange={(action) => void run(plugin, action)}
+          />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function InstalledPlugins(props: { readonly plugins: ReadonlyArray<MarketPlugin> }) {
+  const gt = useGT();
+  if (props.plugins.length === 0) return null;
+  return (
+    <>
+      <h3 className="text-sm font-medium">{gt`Plugins (${{ count: props.plugins.length }})`}</h3>
+      <ul className="flex flex-col divide-y divide-border/50 rounded-xl bg-muted/40">
+        {props.plugins.map((plugin) => (
+          <li key={plugin.id} className="flex items-center gap-3 px-3 py-2">
+            <StoreItemIcon name={plugin.name} description={plugin.description} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-sm font-medium">{plugin.name}</span>
+              <span className="truncate text-xs text-muted-foreground">{plugin.marketplace}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

@@ -14,7 +14,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { StoreLogoTile, StorePreview } from "./StorePreview";
+import { StoreItemIcon, StoreLogoTile, StorePreview } from "./StorePreview";
 
 const AGENT_LABEL: Record<string, string> = {
   agents: "Shared",
@@ -47,16 +47,12 @@ function SkillCard(props: {
   const gt = useGT();
   const { entry } = props;
   const repo = entry.source.includes("/") ? entry.source : null;
-  const owner = repo ? repo.split("/")[0] : null;
   return (
     <div className="flex flex-col overflow-hidden rounded-xl bg-muted/40 transition-colors hover:bg-muted/70">
       <StorePreview toneKey={entry.source} repo={repo} fallback={BookOpenIcon} />
       <div className="flex flex-1 flex-col gap-2 px-3 pb-3">
         <div className="flex items-end justify-between gap-2">
-          <StoreLogoTile
-            src={owner ? `https://github.com/${owner}.png?size=96` : null}
-            fallback={BookOpenIcon}
-          />
+          <StoreLogoTile name={entry.id} description={entry.description} />
           {props.installed ? (
             <Badge variant="success" size="sm">
               <CheckIcon aria-hidden />
@@ -108,9 +104,7 @@ function InstalledSkillRow(props: {
   const removable = skill.agents.some((agent) => !agent.startsWith("claude plugin"));
   return (
     <li className="flex items-start gap-3 px-3 py-2">
-      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
-        <BookOpenIcon className="size-4" aria-hidden />
-      </span>
+      <StoreItemIcon name={skill.name} description={skill.description} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-sm font-medium">{skill.name}</span>
         {skill.description ? (

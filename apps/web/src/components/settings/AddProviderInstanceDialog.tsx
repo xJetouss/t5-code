@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m as resolveMessage } from "~/i18n/messages";
+
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
@@ -30,7 +30,6 @@ import {
 } from "../../hooks/useSettings";
 
 import { cn } from "../../lib/utils";
-import { normalizeProviderAccentColor } from "../../providerInstances";
 import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { Button } from "../ui/button";
@@ -41,7 +40,6 @@ import { Input } from "../ui/input";
 import { RadioGroup } from "../ui/radio-group";
 import { toastManager } from "../ui/toast";
 import { providerClients } from "./providerDriverMeta";
-import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
 import { ProviderSettingsForm, deriveProviderSettingsFields } from "./ProviderSettingsForm";
@@ -66,6 +64,7 @@ import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 import { CustomProviderPresetGrid, CustomProviderQuickAddForm } from "./CustomProviderQuickAdd";
 import type { CustomProviderPreset } from "../../customProviderPresets";
+import { OH_MY_PI_LOGO } from "../../providerLogo";
 
 const INSTANCE_ID_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -77,6 +76,10 @@ const DRIVER_OPTIONS = providerClients.definitions.filter(
 const FEATURED_DRIVER_OPTIONS = DRIVER_OPTIONS.filter((option) => option.featured !== false);
 const MORE_DRIVER_OPTIONS = DRIVER_OPTIONS.filter((option) => option.featured === false);
 const EMPTY_CONFIG_DRAFT: Record<string, unknown> = {};
+const PI_DRIVER_KIND = ProviderDriverKind.make("pi");
+/** Oh My Pi's radio value; it is a Pi instance whose binary is `omp`. */
+const OH_MY_PI_OPTION = "ohmypi";
+const OH_MY_PI_BINARY = "omp";
 function validateInstanceId(
   id: string,
   existing: ReadonlySet<string>,
@@ -95,13 +98,16 @@ function validateInstanceId(
 
 function ProviderOptionGrid({
   options,
+  extraOption,
   value,
   disabled,
   onValueChange,
   ...labelProps
 }: {
   readonly options: ReadonlyArray<ProviderClientDefinition>;
-  readonly value: ProviderDriverKind;
+  /** A featured entry that is a preset of a driver rather than a driver of its own. */
+  readonly extraOption?: { readonly value: string; readonly label: string; readonly logo: string };
+  readonly value: string;
   readonly disabled: boolean;
   readonly onValueChange: (value: string) => void;
   readonly "aria-label"?: string;
@@ -142,6 +148,23 @@ function ProviderOptionGrid({
           ) : null}
         </RadioPrimitive.Root>
       ))}
+      {extraOption ? (
+        <RadioPrimitive.Root
+          value={extraOption.value}
+          className="relative flex cursor-pointer items-center gap-3 rounded-lg bg-card px-3 py-3 text-left text-muted-foreground outline-none ring-1 ring-black/5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-checked:bg-primary/8 data-checked:text-foreground data-checked:ring-2 data-checked:ring-inset data-checked:ring-primary data-checked:hover:bg-primary/8 dark:bg-white/3 dark:ring-white/5 dark:hover:bg-white/5 dark:data-checked:bg-primary/15 dark:data-checked:ring-primary dark:data-checked:hover:bg-primary/15"
+        >
+          <img src={extraOption.logo} alt="" className="size-4 shrink-0 rounded-sm" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+            {extraOption.label}
+          </span>
+          <RadioPrimitive.Indicator
+            className="grid size-5 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground"
+            aria-hidden
+          >
+            <CheckIcon className="size-3.5 shrink-0" />
+          </RadioPrimitive.Indicator>
+        </RadioPrimitive.Root>
+      ) : null}
     </RadioGroup>
   );
 }
@@ -200,6 +223,8 @@ export function AddProviderInstanceDialog({
   const [isManualAcpConfiguration, setIsManualAcpConfiguration] = useState(false);
   const [showMoreProviders, setShowMoreProviders] = useState(initialShowMoreProviders);
   const [configByDriver, setConfigByDriver] = useState<Record<string, Record<string, unknown>>>({});
+  const isOhMyPi =
+    driver === PI_DRIVER_KIND && configByDriver[PI_DRIVER_KIND]?.binaryPath === OH_MY_PI_BINARY;
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [createdInstanceId, setCreatedInstanceId] = useState<ProviderInstanceId | null>(null);
@@ -225,10 +250,9 @@ export function AddProviderInstanceDialog({
   const isPreparingRegistryAgent = registry.preparingId !== null;
   const defaultIdentity: ProviderIdentityDraft = {
     label: driverOption.label,
-    accentColor: "",
     instanceIdOverride: null,
   };
-  const { label, accentColor, instanceIdOverride } = identityByDriver[driver] ?? defaultIdentity;
+  const { label, instanceIdOverride } = identityByDriver[driver] ?? defaultIdentity;
   const instanceId =
     instanceIdOverride ??
     deriveAvailableInstanceId(
@@ -277,6 +301,22 @@ export function AddProviderInstanceDialog({
     });
   };
   const selectDriver = (value: string) => {
+    if (value === OH_MY_PI_OPTION) {
+      handleOhMyPi();
+      return;
+    }
+    if (value === PI_DRIVER_KIND && isOhMyPi) {
+      setConfigByDriver((existing) => {
+        const { binaryPath: _omp, ...rest } = existing[PI_DRIVER_KIND] ?? {};
+        return { ...existing, [PI_DRIVER_KIND]: rest };
+      });
+      setIdentityByDriver((existing) =>
+        updateProviderIdentityDraft(existing, PI_DRIVER_KIND, {
+          label: "",
+          instanceIdOverride: null,
+        }),
+      );
+    }
     setDriver(ProviderDriverKind.make(value));
     setIsManualAcpConfiguration(false);
     setHasAttemptedSubmit(false);
@@ -365,6 +405,21 @@ export function AddProviderInstanceDialog({
     setHasAttemptedSubmit(false);
   };
 
+  // T5 Code: Oh My Pi (omp) is a Pi fork that speaks the same RPC, so it runs on the Pi driver.
+  function handleOhMyPi() {
+    const pi = PI_DRIVER_KIND;
+    setDriver(pi);
+    setIsManualAcpConfiguration(false);
+    setConfigByDriver((existing) => ({
+      ...existing,
+      [pi]: { ...existing[pi], binaryPath: OH_MY_PI_BINARY },
+    }));
+    setIdentityByDriver((existing) =>
+      updateProviderIdentityDraft(existing, pi, { label: gt`Oh My Pi`, instanceIdOverride: null }),
+    );
+    setHasAttemptedSubmit(false);
+  }
+
   const handleLocalAcpConfiguration = () => {
     setDriver(ACP_REGISTRY_DRIVER_KIND);
     setSelectedAcp(null);
@@ -398,13 +453,12 @@ export function AddProviderInstanceDialog({
         ? { ...configByDriver[driver], setupMode: "existing" }
         : (configByDriver[driver] ?? {});
     const hasConfig = Object.keys(config).length > 0;
-    const normalizedAccentColor = normalizeProviderAccentColor(accentColor);
 
     const nextInstance: ProviderInstanceConfig = {
       driver,
       enabled: true,
       ...(label.trim().length > 0 ? { displayName: label.trim() } : {}),
-      ...(normalizedAccentColor ? { accentColor: normalizedAccentColor } : {}),
+      ...(isOhMyPi ? { logoUrl: OH_MY_PI_LOGO } : {}),
       ...(hasConfig ? { config } : {}),
       ...(isLocalAcp && localEnvironment.length > 0 ? { environment: localEnvironment } : {}),
     };
@@ -423,7 +477,7 @@ export function AddProviderInstanceDialog({
         title: gt`Could not add provider instance`,
         description:
           error instanceof Error
-            ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+            ? (thrownErrorMessage(error, m) ?? error.message)
             : gt`The settings update failed.`,
       });
       return;
@@ -526,7 +580,16 @@ export function AddProviderInstanceDialog({
                 </div>
                 <ProviderOptionGrid
                   options={featuredDriverOptions}
-                  value={driver}
+                  {...(isManagedDriverAllowed(managedPolicy, PI_DRIVER_KIND)
+                    ? {
+                        extraOption: {
+                          value: OH_MY_PI_OPTION,
+                          label: gt`Oh My Pi`,
+                          logo: OH_MY_PI_LOGO,
+                        },
+                      }
+                    : {})}
+                  value={isOhMyPi ? OH_MY_PI_OPTION : driver}
                   disabled={isPreparingRegistryAgent}
                   onValueChange={selectDriver}
                   aria-labelledby="add-instance-driver-label"
@@ -619,7 +682,9 @@ export function AddProviderInstanceDialog({
                             ) : null}
                           </SettingsGroup>
                           {isAcpRegistry && hasAttemptedSubmit && acpSelectionError ? (
-                            <p className="text-2xs text-destructive">{acpSelectionError}</p>
+                            <p role="alert" className="text-2xs text-destructive">
+                              {acpSelectionError}
+                            </p>
                           ) : null}
                         </div>
                       ) : (
@@ -633,7 +698,9 @@ export function AddProviderInstanceDialog({
                             onLocalConfiguration={handleLocalAcpConfiguration}
                           />
                           {isAcpRegistry && hasAttemptedSubmit && acpSelectionError ? (
-                            <p className="mt-2 text-2xs text-destructive">{acpSelectionError}</p>
+                            <p role="alert" className="mt-2 text-2xs text-destructive">
+                              {acpSelectionError}
+                            </p>
                           ) : null}
                         </>
                       )}
@@ -697,6 +764,7 @@ export function AddProviderInstanceDialog({
                   control={
                     <Input
                       id="add-provider-label"
+                      dir="auto"
                       aria-describedby="add-provider-label-description"
                       size="sm"
                       className="w-full @min-[32rem]/settings-row:w-56"
@@ -746,18 +814,6 @@ export function AddProviderInstanceDialog({
                       }}
                       onKeyDown={handleIdentityKeyDown}
                       aria-invalid={showInstanceIdError}
-                    />
-                  }
-                />
-                <SettingsRow
-                  title={gt`Accent color`}
-                  description={gt`Optional marker shown in the picker.`}
-                  control={
-                    <ProviderAccentColorPicker
-                      displayName={label || driverOption.label}
-                      value={accentColor || undefined}
-                      onCommit={(value) => setIdentityDraft({ accentColor: value })}
-                      layout="inline"
                     />
                   }
                 />

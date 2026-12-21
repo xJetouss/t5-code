@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalFetch:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch -- reads local config files and calls external registries outside Effect platform services.
 // T5 Code: installs plugins (MCP servers) from the store, the MCP registry or by hand into the
 // agents' own user configs. Claude Code and
 // Codex go through their CLIs (`mcp add`), which own their config files; OpenCode's global JSON
@@ -17,6 +17,10 @@ import {
   type McpStoreListResult,
   type McpRegistrySearchInput,
   type McpRegistrySearchResult,
+  type MarketPlugin,
+  type MarketPluginChangeInput,
+  type MarketPluginChangeResult,
+  type MarketPluginsResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
@@ -326,7 +330,10 @@ async function install(input: McpStoreInstallInput): Promise<McpStoreChangeResul
   const env: Record<string, string> = {};
   for (const variable of entry.env ?? []) {
     const value = input.env?.[variable.name]?.trim() ?? "";
-    if (!value) return failure(`${variable.label} is missing.`);
+    if (!value) {
+      if (variable.optional) continue;
+      return failure(`${variable.label} is missing.`);
+    }
     if (!SAFE.test(value)) return failure(`${variable.label} has characters T5 cannot pass.`);
     env[variable.name] = value;
   }
@@ -530,7 +537,79 @@ async function ensureDefaultDesktopControl(): Promise<void> {
 
 if (!process.env.VITEST) void ensureDefaultDesktopControl().catch(() => undefined);
 
+// ── Plugins (Claude Code marketplaces) ─────────────────────────────────────────────────────────
+
+const PLUGINS_DIR = NodePath.join(NodeOS.homedir(), ".claude", "plugins");
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+const asText = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim() ? value.trim() : undefined;
+
+/** Every plugin of every marketplace Claude Code has added, and which are installed. */
+async function plugins(): Promise<MarketPluginsResult> {
+  const known = asRecord(await readJson(NodePath.join(PLUGINS_DIR, "known_marketplaces.json")));
+  // installed_plugins.json: { version, plugins: { "name@market": [...] } }
+  const installed = new Set(
+    Object.keys(
+      asRecord(
+        asRecord(await readJson(NodePath.join(PLUGINS_DIR, "installed_plugins.json"))).plugins,
+      ),
+    ),
+  );
+  const found: MarketPlugin[] = [];
+  for (const [marketplace, entry] of Object.entries(known)) {
+    const location =
+      asText(asRecord(entry).installLocation) ??
+      NodePath.join(PLUGINS_DIR, "marketplaces", marketplace);
+    const manifest = asRecord(
+      await readJson(NodePath.join(location, ".claude-plugin", "marketplace.json")),
+    );
+    for (const raw of Array.isArray(manifest.plugins) ? manifest.plugins : []) {
+      const plugin = asRecord(raw);
+      const name = asText(plugin.name);
+      if (!name || !/^[\w.-]+$/.test(name)) continue;
+      const id = `${name}@${marketplace}`;
+      const author = asText(asRecord(plugin.author).name);
+      const category = asText(plugin.category);
+      const homepage = asText(plugin.homepage) ?? asText(plugin.repository);
+      found.push({
+        id,
+        name,
+        marketplace,
+        description: asText(plugin.description) ?? "",
+        ...(category ? { category } : {}),
+        ...(author ? { author } : {}),
+        ...(homepage ? { homepage } : {}),
+        installed: installed.has(id),
+      });
+    }
+  }
+  const canInstall = await which("claude");
+  return {
+    plugins: found.toSorted(
+      (a, b) => Number(b.installed) - Number(a.installed) || a.name.localeCompare(b.name),
+    ),
+    canInstall,
+  };
+}
+
+async function pluginChange(input: MarketPluginChangeInput): Promise<MarketPluginChangeResult> {
+  if (!/^[\w.-]+@[\w.-]+$/.test(input.id)) return { ok: false, message: "Unknown plugin." };
+  const result = await run("claude", ["plugin", input.action, input.id], 180_000);
+  return {
+    ok: result.ok,
+    message: result.ok
+      ? input.action === "install"
+        ? `${input.id} is installed. New threads pick it up.`
+        : `${input.id} was removed.`
+      : result.output.trim().slice(-400) || "Claude Code could not change the plugin.",
+  };
+}
+
 export const McpStore = {
+  plugins: Effect.promise(plugins),
+  pluginChange: (input: MarketPluginChangeInput) => Effect.promise(() => pluginChange(input)),
   list: Effect.promise(list),
   install: (input: McpStoreInstallInput) => Effect.promise(() => install(input)),
   uninstall: (input: { readonly id: string }) => Effect.promise(() => uninstall(input.id)),

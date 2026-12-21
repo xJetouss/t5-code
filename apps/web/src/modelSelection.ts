@@ -38,6 +38,7 @@ import {
   resolveProjectDefaultProviderModelSelection,
 } from "./providerInstances";
 import { sortModelsForProviderInstance } from "./modelOrdering";
+import { customModelKey, sameModelSlug } from "@t3tools/shared/customModelSlug";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 
 export const MAX_CUSTOM_MODEL_LENGTH = 256;
@@ -87,7 +88,7 @@ function appendUnavailableDynamicModelSelection(
   if (isRuntimeModelDefaultAlias(provider, slug)) return options;
 
   if (resolveSelectableModel(provider, slug, rawModels) !== null) return options;
-  if (hiddenModels.includes(slug)) return options;
+  if (hiddenModels.some((hidden) => sameModelSlug(hidden, slug))) return options;
   if (options.some((option) => option.slug === slug)) return options;
 
   return [...options, { slug, name: slug, isCustom: false, isUnavailable: true }];
@@ -126,10 +127,16 @@ function applyInstanceModelPreferences(
     readonly hiddenModels: ReadonlyArray<string>;
     readonly modelOrder: ReadonlyArray<string>;
   },
+  keptSlug?: string | null,
 ): AppModelOption[] {
-  const hiddenModels = new Set(preferences.hiddenModels);
+  const hiddenModels = new Set(preferences.hiddenModels.map(customModelKey));
   return sortModelsForProviderInstance(
-    options.filter((option) => option.isCustom || !hiddenModels.has(option.slug)),
+    options.filter(
+      (option) =>
+        option.isCustom ||
+        !hiddenModels.has(customModelKey(option.slug)) ||
+        option.slug === keptSlug,
+    ),
     { modelOrder: preferences.modelOrder },
   );
 }
@@ -206,6 +213,8 @@ export function getAppModelOptionsForInstance(
   settings: UnifiedSettings,
   entry: ProviderInstanceEntry,
   selectedModel?: string | null,
+  // A started thread keeps a model the user hid after picking it; hiding only affects new choices.
+  listOptions?: { readonly keepHiddenSelection?: boolean },
 ): AppModelOption[] {
   const options: AppModelOption[] = entry.models
     .filter((model) => !model.isCustom)
@@ -235,7 +244,11 @@ export function getAppModelOptionsForInstance(
 
   const preferences = readInstanceModelPreferences(settings, entry.instanceId);
   return appendUnavailableDynamicModelSelection(
-    applyInstanceModelPreferences(options, preferences),
+    applyInstanceModelPreferences(
+      options,
+      preferences,
+      listOptions?.keepHiddenSelection ? selectedModel : null,
+    ),
     entry.models,
     entry.driverKind,
     selectedModel,
@@ -262,7 +275,10 @@ export function resolveAppModelSelectionForInstance(
   settings: UnifiedSettings,
   providers: ReadonlyArray<ServerProvider>,
   selectedModel: string | null | undefined,
-  resolutionOptions?: { readonly preserveUnavailableSelection?: boolean },
+  resolutionOptions?: {
+    readonly preserveUnavailableSelection?: boolean;
+    readonly preserveHiddenSelection?: boolean;
+  },
 ): string | null {
   const entry = deriveProviderInstanceEntries(providers).find(
     (candidate) => candidate.instanceId === instanceId,
@@ -271,7 +287,10 @@ export function resolveAppModelSelectionForInstance(
   const options = getAppModelOptionsForInstance(
     settings,
     entry,
-    resolutionOptions?.preserveUnavailableSelection ? selectedModel : null,
+    resolutionOptions?.preserveUnavailableSelection || resolutionOptions?.preserveHiddenSelection
+      ? selectedModel
+      : null,
+    { keepHiddenSelection: resolutionOptions?.preserveHiddenSelection === true },
   );
   const resolvedSelection = resolveSelectableModel(entry.driverKind, selectedModel, options);
   if (resolvedSelection) {
@@ -282,7 +301,7 @@ export function resolveAppModelSelectionForInstance(
     const hiddenModels = readInstanceModelPreferences(settings, entry.instanceId).hiddenModels;
     if (
       unavailableSelection &&
-      !hiddenModels.includes(unavailableSelection) &&
+      !hiddenModels.some((hidden) => sameModelSlug(hidden, unavailableSelection)) &&
       resolveSelectableModel(entry.driverKind, selectedModel, entry.models) === null &&
       !isRuntimeModelDefaultAlias(entry.driverKind, unavailableSelection)
     ) {

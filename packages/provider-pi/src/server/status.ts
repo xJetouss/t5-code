@@ -1,7 +1,6 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   ProviderDriverKind,
-  type CustomModelSetting,
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
@@ -49,6 +48,7 @@ import {
   enrichProviderSnapshotWithVersionAdvisory,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
+import { CUSTOM_API_PROVIDER, isLoopbackBaseUrl } from "./customApi.ts";
 import { EMPTY_PI_MODEL_CAPABILITIES, piModelCapabilities } from "./modelCapabilities.ts";
 import {
   parsePiDiscoveredCommands,
@@ -80,6 +80,8 @@ const PI_DEFAULT_MODEL: ServerProviderModel = {
 
 interface PiDiscovery extends PiDiscoveredCommands {
   readonly models: ReadonlyArray<ServerProviderModel>;
+  /** Pi default runs Pi's active model, so it offers that model's options. */
+  readonly defaultModelCapabilities: ServerProviderModel["capabilities"];
   readonly authenticated: boolean;
   /** Pi's active model when Pi lists no model of its provider, so it cannot start a turn. */
   readonly unavailableActiveModel: { readonly provider: string; readonly id: string } | undefined;
@@ -88,11 +90,23 @@ interface PiDiscovery extends PiDiscoveredCommands {
 }
 
 function piModelsFromSettings(
-  customModels: ReadonlyArray<CustomModelSetting> | undefined,
+  piSettings: Pick<PiSettings, "customModels" | "customProviderBaseUrl">,
   discovered: ReadonlyArray<ServerProviderModel> = [],
+  defaultModelCapabilities: ServerProviderModel["capabilities"] = PI_DEFAULT_MODEL.capabilities,
 ): ReadonlyArray<ServerProviderModel> {
+  const { customModels } = piSettings;
+  // A custom API's instance runs only that API's models; Pi's own default belongs to another provider.
+  const customApi = Boolean(piSettings.customProviderBaseUrl?.trim());
+  const inherited = customApi ? [] : [PI_DEFAULT_MODEL];
+  // Oh My Pi also lists its built-in catalog (OpenCode's free models); only the API's own count.
+  const own = customApi
+    ? discovered.filter((model) => model.slug.startsWith(`${CUSTOM_API_PROVIDER}/`))
+    : discovered;
   return providerModelsFromSettings(
-    [PI_DEFAULT_MODEL, ...discovered],
+    [
+      ...inherited.map((model) => ({ ...model, capabilities: defaultModelCapabilities })),
+      ...own,
+    ],
     customModels ?? [],
     EMPTY_PI_MODEL_CAPABILITIES,
   );
@@ -291,6 +305,9 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
               ? model
               : { ...model, supportsTextGeneration: false },
           ),
+    defaultModelCapabilities:
+      discoveredModels.find((model) => model.slug === `${activeProvider}/${activeModelId}`)
+        ?.capabilities ?? PI_DEFAULT_MODEL.capabilities,
     slashCommands: withPiBuiltinSlashCommands(slashCommands),
     skills,
     authenticated: discoveredModels.length > 0,
@@ -405,7 +422,7 @@ export const buildInitialPiProviderSnapshot = Effect.fn(
   "PiProviderStatus.buildInitialPiProviderSnapshot",
 )(function* (piSettings: PiSettings): Effect.fn.Return<ServerProviderDraft> {
   const checkedAt = yield* Effect.map(DateTime.now, DateTime.formatIso);
-  const models = piModelsFromSettings(piSettings.customModels);
+  const models = piModelsFromSettings(piSettings);
   if (!piSettings.enabled) {
     return buildServerProvider({
       presentation: PI_PRESENTATION,
@@ -427,7 +444,7 @@ export const buildInitialPiProviderSnapshot = Effect.fn(
     checkedAt,
     models,
     probe: {
-      installed: true,
+      installed: false,
       version: null,
       status: "warning",
       auth: { status: "unknown" },
@@ -443,7 +460,7 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
   compatibility: ProviderCompatibilityLookup = noCompatibilityPolicy,
 ): Effect.fn.Return<ServerProviderDraft, never, ChildProcessSpawner.ChildProcessSpawner> {
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
-  const fallbackModels = piModelsFromSettings(piSettings.customModels);
+  const fallbackModels = piModelsFromSettings(piSettings);
 
   if (!piSettings.enabled) {
     return buildServerProvider({
@@ -630,10 +647,23 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
     });
   }
 
-  const discovery = discoveryExit.value.value;
-  const models = piModelsFromSettings(piSettings.customModels, discovery.models);
+  const discovered = discoveryExit.value.value;
+  const models = piModelsFromSettings(
+    piSettings,
+    discovered.models,
+    discovered.defaultModelCapabilities,
+  );
+  const discovery = piSettings.customProviderBaseUrl?.trim()
+    ? { ...discovered, authenticated: models.length > 0 }
+    : discovered;
   const message = !discovery.authenticated
-    ? "Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent."
+    ? piSettings.customProviderBaseUrl && isLoopbackBaseUrl(piSettings.customProviderBaseUrl)
+      ? `No local model found at ${piSettings.customProviderBaseUrl}. Download a model under Local models, or start your local engine (Ollama, LM Studio) and refresh.`
+      : piSettings.customProviderBaseUrl && piSettings.freeModelsOnly
+        ? `${piSettings.customProviderBaseUrl} lists no free models. Turn off "Free models only" for this provider to use its other models.`
+        : piSettings.customProviderBaseUrl
+          ? `${piSettings.customProviderBaseUrl} listed no models. Check the URL and API key, then refresh.`
+          : "Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent."
     : discovery.unavailableActiveModel === undefined
       ? undefined
       : yield* describeUnavailablePiModel(

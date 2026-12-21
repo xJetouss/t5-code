@@ -27,9 +27,6 @@ const state = vi.hoisted(() => ({
   shellLive: true,
 }));
 
-vi.mock(import("./workflows/useWorkflowEnvironmentIds"), () => ({
-  readWorkflowEnvironmentIds: () => state.workflowIds.map((id) => EnvironmentId.make(id)),
-}));
 vi.mock(import("./preview/openPreviewSession"), async (original) => ({
   ...(await original()),
   openPreviewSession: state.openPreview,
@@ -283,5 +280,14 @@ describe("root reopen shortcut", () => {
       selectedHost: "github.com",
       selectedEnvironmentId: "remote",
     });
+  });
+
+  it("forwards thread.copyReference to the desktop preview bridge", async () => {
+    setup();
+    await using _view = await renderShortcut();
+
+    expect(state.setShortcuts).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ command: "thread.copyReference" })]),
+    );
   });
 });

@@ -15,6 +15,10 @@
       "types": "./src/server.ts",
       "import": "./src/server.ts"
     },
+    "./server/driver": {
+      "types": "./src/server/driver.ts",
+      "import": "./src/server/driver.ts"
+    },
     "./testing": {
       "types": "./src/testing.ts",
       "import": "./src/testing.ts"
@@ -22,6 +26,10 @@
     "./server/usageRelay": {
       "types": "./src/server/usageRelay.ts",
       "import": "./src/server/usageRelay.ts"
+    },
+    "./server/customProvider": {
+      "types": "./src/server/customProvider.ts",
+      "import": "./src/server/customProvider.ts"
     },
     "./server/localServices": {
       "types": "./src/server/localServices.ts",
@@ -53,7 +61,6 @@
     }
   },
   "scripts": {
-    "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {

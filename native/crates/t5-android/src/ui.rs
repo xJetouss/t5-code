@@ -23,6 +23,8 @@ pub enum Request {
     /// Ask for the camera if needed, then send frames to [`App::camera_frame`].
     StartCamera,
     StopCamera,
+    /// Light or dark status and navigation bar icons, to match the app's background.
+    SystemBars { dark: bool },
 }
 
 /// Room taken by the status bar above and the navigation bar or keyboard below, in px.
@@ -41,6 +43,9 @@ enum Screen {
     Chat,
     /// Plain chats without an agent, and the model they use.
     Chats,
+    /// Subscription limits per provider.
+    Usage,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,11 +69,13 @@ enum Action {
     Send,
     Stop,
     SignOut,
-    OpenChats,
     /// Opens a plain chat; None starts a new one.
     OpenPlainChat(Option<String>),
     PickPlainModel(String),
     DeletePlainChat(String),
+    Tab(Screen),
+    RefreshUsage,
+    PickAppearance(tabs::AppearanceChoice),
 }
 
 enum Background {
@@ -139,6 +146,11 @@ pub struct App {
     markdown: std::collections::HashMap<String, (usize, std::rc::Rc<Vec<Block>>)>,
     /// Plain chats (the Chats screen); the chat screen shows one while `plain.open`.
     plain: plain::PlainState,
+    tabs: tabs::TabsState,
+    usage_scroll: Scroll,
+    settings_scroll: Scroll,
+    /// What the system bars were last asked to be, so the request goes out on change only.
+    bars_dark: Option<bool>,
 }
 
 /// One drawn line of an answer.
@@ -165,6 +177,7 @@ struct Run {
 }
 
 mod plain;
+mod tabs;
 
 const FIELD_PLACEHOLDER: &str = "Pairing link (http://…#token=…)";
 
@@ -205,7 +218,14 @@ impl App {
             dirty: true,
             markdown: std::collections::HashMap::new(),
             plain: plain::PlainState::default(),
+            tabs: tabs::TabsState::default(),
+            usage_scroll: Scroll::new(false),
+            settings_scroll: Scroll::new(false),
+            bars_dark: None,
         };
+        app.tabs.system_dark = dark;
+        app.tabs.appearance = tabs::AppearanceChoice::load(&app.data_dir);
+        app.apply_appearance();
         app.plain.load(&app.data_dir);
         if let Some(session) = std::fs::read_to_string(app.session_file())
             .ok()
@@ -216,12 +236,10 @@ impl App {
         app
     }
 
+    /// The phone switched between light and dark mode.
     pub fn set_dark(&mut self, dark: bool) {
-        self.palette = if dark {
-            t5_theme::DARK
-        } else {
-            t5_theme::LIGHT
-        };
+        self.tabs.system_dark = dark;
+        self.apply_appearance();
         self.dirty = true;
     }
 
@@ -264,6 +282,9 @@ impl App {
         self.shell = Shell::default();
         self.chat = None;
         self.open_thread = None;
+        self.tabs.limits.clear();
+        self.tabs.limits_loaded = false;
+        self.tabs.server = Default::default();
         self.screen = Screen::Pair;
         self.status.clear();
         self.dirty = true;
@@ -304,7 +325,12 @@ impl App {
             self.event(event);
             self.dirty = true;
         }
-        for scroll in [&mut self.threads_scroll, &mut self.chat_scroll] {
+        for scroll in [
+            &mut self.threads_scroll,
+            &mut self.chat_scroll,
+            &mut self.usage_scroll,
+            &mut self.settings_scroll,
+        ] {
             if self.touch.is_none() && scroll.velocity.abs() > 0.5 {
                 scroll.offset -= scroll.velocity / 60.0;
                 scroll.velocity *= 0.95;
@@ -325,7 +351,14 @@ impl App {
     /// True while something moves, so the platform keeps drawing frames.
     pub fn animating(&self) -> bool {
         self.touch.is_none()
-            && (self.threads_scroll.velocity.abs() > 0.5 || self.chat_scroll.velocity.abs() > 0.5)
+            && [
+                &self.threads_scroll,
+                &self.chat_scroll,
+                &self.usage_scroll,
+                &self.settings_scroll,
+            ]
+            .iter()
+            .any(|scroll| scroll.velocity.abs() > 0.5)
             || self.screen == Screen::Scan
     }
 
@@ -349,7 +382,20 @@ impl App {
             }
             Event::Host(host) => self.host = Some(host),
             Event::Models(models) => self.models = models,
-            Event::Reply { key, result } => self.plain.reply(&key, &result),
+            Event::Reply { key, result } => {
+                if !self.tabs_reply(&key) {
+                    self.plain.reply(&key, &result);
+                }
+            }
+            Event::Theme(theme) => {
+                self.tabs.desktop_theme = theme;
+                self.apply_appearance();
+            }
+            Event::Limits(limits) => {
+                self.tabs.limits = limits;
+                self.tabs.limits_loaded = true;
+            }
+            Event::Server(server) => self.tabs.server = server,
             Event::PlainChat(progress) => {
                 if let Some(error) = self.plain.progress(progress) {
                     self.failure = Some(error);
@@ -368,7 +414,11 @@ impl App {
 
     /// Whether [`App::back`] would handle the back key.
     pub fn can_go_back(&self) -> bool {
-        self.focus != Focus::None || self.screen == Screen::Chat
+        self.focus != Focus::None
+            || matches!(
+                self.screen,
+                Screen::Chat | Screen::Chats | Screen::Usage | Screen::Settings
+            )
     }
 
     pub fn request_paste(&mut self) {
@@ -418,12 +468,14 @@ impl App {
                     id: "p1".into(),
                     title: "t3code-fork".into(),
                     archived: false,
+                    workspace_root: String::new(),
                     default_model: None,
                 },
                 Project {
                     id: "p2".into(),
                     title: "Blender scenes".into(),
                     archived: false,
+                    workspace_root: String::new(),
                     default_model: None,
                 },
             ],
@@ -460,6 +512,18 @@ impl App {
         self.status.clear();
         match screen {
             "threads" => self.screen = Screen::Threads,
+            "usage" => {
+                self.demo_tabs(false);
+                self.screen = Screen::Usage;
+            }
+            "settings" => {
+                self.demo_tabs(false);
+                self.screen = Screen::Settings;
+            }
+            "themed" => {
+                self.demo_tabs(true);
+                self.screen = Screen::Threads;
+            }
             "chats" => {
                 self.plain.demo(false);
                 self.screen = Screen::Chats;
@@ -476,6 +540,7 @@ impl App {
                     thread_id: "t1".into(),
                     title: "Rust version: chat view on Android".into(),
                     loaded: true,
+                    context: None,
                     messages: vec![
                         ChatMessage { id: "m1".into(), role: "user".into(), text: "Show the chat on the phone, with the same colours as the desktop.".into(), streaming: false, created_at: iso(120), tool: None },
                         ChatMessage { id: "m2".into(), role: "assistant".into(), text: "Done. The phone draws the chat itself: user messages on the right in a bubble, answers as plain text, and the composer at the bottom stays above the keyboard.\n\nUmlaute wie ä, ö, ü und ß gehen auch.".into(), streaming: false, created_at: iso(100), tool: None },
@@ -520,6 +585,8 @@ impl App {
         match self.screen {
             Screen::Chat => &mut self.chat_scroll,
             Screen::Chats => &mut self.plain.scroll,
+            Screen::Usage => &mut self.usage_scroll,
+            Screen::Settings => &mut self.settings_scroll,
             _ => &mut self.threads_scroll,
         }
     }
@@ -633,10 +700,12 @@ impl App {
                 }
             }
             Action::SignOut => self.sign_out(),
-            Action::OpenChats => self.open_chats(),
             Action::OpenPlainChat(id) => self.open_plain_chat(id),
             Action::PickPlainModel(key) => self.plain.pick(&key, &self.data_dir),
             Action::DeletePlainChat(id) => self.plain.delete(&id, &self.data_dir),
+            Action::Tab(screen) => self.open_tab(screen),
+            Action::RefreshUsage => self.refresh_usage(true),
+            Action::PickAppearance(choice) => self.pick_appearance(choice),
         }
     }
 
@@ -755,7 +824,7 @@ impl App {
             self.screen = Screen::Chats;
             return true;
         }
-        if self.screen == Screen::Chats {
+        if matches!(self.screen, Screen::Chats | Screen::Usage | Screen::Settings) {
             self.screen = Screen::Threads;
             return true;
         }
@@ -850,12 +919,26 @@ impl App {
     pub fn draw(&mut self, pixmap: &mut Pixmap, insets: Insets) {
         self.hits.clear();
         pixmap.fill(color(self.palette.background));
+        let tabs = self.tabs_visible();
+        let content = if tabs {
+            Insets {
+                top: insets.top,
+                bottom: insets.bottom + tabs::TAB_BAR_DP * self.dp,
+            }
+        } else {
+            insets
+        };
         match self.screen {
-            Screen::Pair => self.draw_pair(pixmap, insets),
-            Screen::Scan => self.draw_scan(pixmap, insets),
-            Screen::Threads => self.draw_threads(pixmap, insets),
-            Screen::Chat => self.draw_chat(pixmap, insets),
-            Screen::Chats => self.draw_plain_chats(pixmap, insets),
+            Screen::Pair => self.draw_pair(pixmap, content),
+            Screen::Scan => self.draw_scan(pixmap, content),
+            Screen::Threads => self.draw_threads(pixmap, content),
+            Screen::Chat => self.draw_chat(pixmap, content),
+            Screen::Chats => self.draw_plain_chats(pixmap, content),
+            Screen::Usage => self.draw_usage(pixmap, content),
+            Screen::Settings => self.draw_settings(pixmap, content),
+        }
+        if tabs {
+            self.draw_tab_bar(pixmap, insets);
         }
     }
 
@@ -1673,16 +1756,13 @@ impl App {
         // Rows: (height, kind)
         enum Row {
             Status(String),
-            Chats,
             Project(String, String),
             Thread(t5_client::ThreadSummary),
-            SignOut,
         }
         let mut rows = Vec::new();
         if !self.status.is_empty() {
             rows.push(Row::Status(self.status.clone()));
         }
-        rows.push(Row::Chats);
         let mut projects: Vec<(String, String)> = self
             .shell
             .projects
@@ -1732,14 +1812,11 @@ impl App {
                 "No projects yet. Add one on your computer.".into(),
             ));
         }
-        rows.push(Row::SignOut);
 
         let row_height = |row: &Row| match row {
             Row::Status(_) => 48.0 * dp,
-            Row::Chats => 52.0 * dp,
             Row::Project(..) => 40.0 * dp,
             Row::Thread(_) => 56.0 * dp,
-            Row::SignOut => 64.0 * dp,
         };
         let total: f32 = rows.iter().map(row_height).sum::<f32>() + 8.0 * dp;
         self.threads_scroll.max = (total - (view_bottom - view_top)).max(0.0);
@@ -1768,41 +1845,6 @@ impl App {
                             Weight::Regular,
                             p.muted_foreground,
                         );
-                    }
-                    Row::Chats => {
-                        let rect = Rect::from_xywh(
-                            8.0 * dp,
-                            y + 4.0 * dp,
-                            width - 16.0 * dp,
-                            h - 8.0 * dp,
-                        )
-                        .unwrap();
-                        round_rect(pixmap, rect, 10.0 * dp, p.card);
-                        stroke_round_rect(pixmap, rect, 10.0 * dp, p.border, dp);
-                        let size = 15.0 * dp;
-                        let baseline = y + h / 2.0 + self.fonts.ascent(size) / 2.0 - 2.0 * dp;
-                        self.fonts.draw(
-                            pixmap,
-                            "Chats",
-                            margin + 8.0 * dp,
-                            baseline,
-                            size,
-                            Weight::Medium,
-                            p.foreground,
-                        );
-                        let hint = "Plain chats with any model";
-                        let small = 13.0 * dp;
-                        let hint_width = self.fonts.width(hint, small, Weight::Regular);
-                        self.fonts.draw(
-                            pixmap,
-                            hint,
-                            width - margin - 8.0 * dp - hint_width,
-                            baseline,
-                            small,
-                            Weight::Regular,
-                            p.muted_foreground,
-                        );
-                        self.hits.push((rect, Action::OpenChats));
                     }
                     Row::Project(project_id, title) => {
                         let size = 13.0 * dp;
@@ -1899,29 +1941,6 @@ impl App {
                         );
                         self.hits
                             .push((rect, Action::OpenThread(thread.id.clone())));
-                    }
-                    Row::SignOut => {
-                        let size = 14.0 * dp;
-                        let label = "Sign out of this computer";
-                        let label_width = self.fonts.width(label, size, Weight::Regular);
-                        let x = (width - label_width) / 2.0;
-                        self.fonts.draw(
-                            pixmap,
-                            label,
-                            x,
-                            y + 36.0 * dp,
-                            size,
-                            Weight::Regular,
-                            p.destructive,
-                        );
-                        let rect = Rect::from_xywh(
-                            x - 16.0 * dp,
-                            y + 8.0 * dp,
-                            label_width + 32.0 * dp,
-                            44.0 * dp,
-                        )
-                        .unwrap();
-                        self.hits.push((rect, Action::SignOut));
                     }
                 }
             }

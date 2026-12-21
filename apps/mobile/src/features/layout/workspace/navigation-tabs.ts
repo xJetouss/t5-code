@@ -18,7 +18,6 @@ export const WORKSPACE_TAB_LABELS = {
   ...NAVIGATION_TAB_LABELS,
   ...(Platform.OS === "ios"
     ? {
-        threads: msg({ context: "navigation tab, list of chat threads" })`Chats`,
         pullRequests: msg({ context: "navigation tab, pull requests" })`PRs`,
       }
     : {}),
@@ -30,6 +29,7 @@ export const NAVIGATION_TAB_ICONS = {
   issues: "git.issue",
   workflows: "point.3.connected.trianglepath.dotted",
   usage: "chart.bar.xaxis",
+  chats: "quote.bubble",
 } as const satisfies Readonly<Record<NavigationTab, AppSymbolName>>;
 
 export function useNavigationTabOrder() {

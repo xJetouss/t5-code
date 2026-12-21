@@ -417,6 +417,16 @@ fn run(glue: Arc<Glue>) {
                         unsafe { ffi::ANativeActivity_hideSoftInput(activity, 0) };
                     }
                 }
+                Request::SystemBars { dark } => {
+                    if let Some(env) = env.as_mut() {
+                        call_activity(
+                            env,
+                            activity,
+                            "setSystemBars",
+                            Some(if dark { "dark" } else { "light" }),
+                        );
+                    }
+                }
                 Request::StartCamera => {
                     let allowed = env
                         .as_mut()

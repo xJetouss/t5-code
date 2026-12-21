@@ -2,7 +2,10 @@ import { T, useGT, useLocale, Var, plural, part } from "gt-react";
 import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
 
-import { mergeAnsweredUsage, type EnvironmentUsageStatus } from "../../state/usage";
+import {
+  mergeAnsweredUsage,
+  type EnvironmentUsageStatus,
+} from "@t3tools/client-runtime/state/usage-selection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Button } from "../ui/button";
 import {
@@ -16,6 +19,7 @@ import {
 } from "../ui/dialog";
 import { UsageProviderChart, type UsageChartMetric } from "./UsageProviderChart";
 import { UsageShareBar } from "./UsageShareBar";
+import { useCustomApiModelMark } from "./useCustomApiModelMark";
 import {
   cacheHitRate,
   costPerMillionTokens,
@@ -57,6 +61,7 @@ export function UsageModelDialog({
   );
   const providers = [model.provider];
   const presentation = PROVIDER_PRESENTATION[model.provider];
+  const customApi = useCustomApiModelMark(model.provider, model.model);
   const costUnknown = isModelCostUnknown(model);
   const hitRate = cacheHitRate(model);
   const perMillion = costPerMillionTokens(model);
@@ -80,8 +85,9 @@ export function UsageModelDialog({
         <DialogHeader>
           <div className="flex items-center gap-2">
             <ProviderInstanceIcon
-              driverKind={presentation.driverKind}
-              displayName={presentation.label}
+              driverKind={customApi?.driverKind ?? presentation.driverKind}
+              displayName={customApi?.displayName ?? presentation.label}
+              acpRegistryIconUrl={customApi?.logo}
               iconClassName="size-5"
             />
             <DialogTitle>{model.model}</DialogTitle>

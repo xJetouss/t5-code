@@ -1,8 +1,9 @@
-// @effect-diagnostics nodeBuiltinImport:off - Probes the server's native SQLite ownership lock and an SSH-launched server's command line.
+// oxlint-disable effecttsgo/node-builtin-import -- Probes the server's native SQLite ownership lock and an SSH-launched server's command line.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -163,9 +164,10 @@ export const reclaimHomeFromSshServer = Effect.fn("DesktopHomeOwner.reclaimHomeF
     const { baseDir } = yield* DesktopEnvironment.DesktopEnvironment;
     const lockPath = path.join(baseDir, "ssh-launch", ".launch.lock");
     const lockContents = `${process.pid}\n`;
-    const takeLock = fs
-      .writeFileString(lockPath, lockContents, { flag: "wx" })
-      .pipe(Effect.retry(Schedule.spaced("250 millis")));
+    const takeLock = fs.writeFileString(lockPath, lockContents, { flag: "wx" }).pipe(
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- lock wait while another launch holds the lock; the SSH_LAUNCH_LOCK_WAIT timeout where takeLock runs ends it
+      Effect.retry(Schedule.spaced("250 millis")),
+    );
     const releaseLock = fs.readFileString(lockPath).pipe(
       Effect.flatMap((contents) => (contents === lockContents ? fs.remove(lockPath) : Effect.void)),
       Effect.ignore,
@@ -219,14 +221,89 @@ export const awaitHomeAvailable = Effect.fn("DesktopHomeOwner.awaitHomeAvailable
   return true;
 });
 
-export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
-  Option.match(owner, {
-    onNone: () =>
-      m(
+const POWERSHELL_TIMEOUT_MS = 5_000;
+
+const runPowerShell = (script: string) =>
+  Effect.tryPromise({
+    try: () =>
+      execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+        windowsHide: true,
+        timeout: POWERSHELL_TIMEOUT_MS,
+      }),
+    catch: () => undefined,
+  });
+
+/**
+ * T5 Code: on Windows, the process id of T5 Code's native app when it started the server that
+ * owns this home (the server is its child, or a grandchild through a launcher).
+ */
+const nativeAppOwningHome = Effect.fn("DesktopHomeOwner.nativeAppOwningHome")(function* (
+  owner: HomeOwner,
+) {
+  if ((yield* HostProcess.Platform) !== "win32") return Option.none<number>();
+  return yield* runPowerShell(
+    `$c = ${owner.pid}; for ($i = 0; $i -lt 3; $i++) { ` +
+      `$p = Get-CimInstance Win32_Process -Filter "ProcessId=$c"; if (-not $p) { break }; ` +
+      `$q = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)"; if (-not $q) { break }; ` +
+      `if ($q.Name -match '^t5' -and $q.Name -notmatch 'electron') { $q.ProcessId; break }; $c = $q.ProcessId }`,
+  ).pipe(
+    Effect.match({
+      onFailure: () => Option.none<number>(),
+      onSuccess: ({ stdout }) => {
+        const pid = Number.parseInt(stdout.trim(), 10);
+        return Number.isInteger(pid) && pid > 0 ? Option.some(pid) : Option.none<number>();
+      },
+    }),
+  );
+});
+
+/**
+ * What to tell someone whose home another server owns. When T5 Code's native app owns it, that
+ * app wins (it serves this PC and the paired phones): its window comes to the front instead.
+ */
+export const homeOwnedNotice = Effect.fn("DesktopHomeOwner.homeOwnedNotice")(function* (
+  owner: Option.Option<HomeOwner>,
+  baseDir: string,
+) {
+  if (Option.isSome(owner)) {
+    const native = yield* nativeAppOwningHome(owner.value);
+    if (Option.isSome(native)) {
+      yield* runPowerShell(
+        `(New-Object -ComObject WScript.Shell).AppActivate(${native.value}) | Out-Null`,
+      ).pipe(Effect.ignore);
+      return {
+        title: m(msg("T5 Code is already open")),
+        message: m(
+          msg(
+            "The native T5 Code app is running and serves this T3 home, so it is the one in use: your threads, settings and paired phones all work there. Its window was brought to the front. To use T5 Code Electron instead, quit the native app first.",
+          ),
+        ),
+      };
+    }
+  }
+  return { title: m(msg("This T3 home is unavailable")), message: homeOwnedMessage(owner, baseDir) };
+});
+
+/**
+ * For a home whose owner is unknown. `baseDir` is the T3 home itself (not its `userdata`), or null
+ * when the backend's home is not known here, as for a WSL distro without an absolute T3CODE_HOME.
+ */
+export const unknownHomeOwnerMessage = (baseDir: string | null): string =>
+  baseDir === null
+    ? m(
         msg(
           "Another T5 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's T3 home to each command. Then reopen T5 Code. You can also set a separate T3CODE_HOME and pair with the running server.",
         ),
-      ),
+      )
+    : m(
+        msg`Another T5 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try \`t3 update\`. If the older launcher cannot update, run \`t3 service uninstall\` and optionally reinstall with \`t3 service install\` from a current CLI. Use \`npx t3@latest\` if \`t3\` is missing or outdated, and pass \`${{ flag: `--base-dir "${baseDir}"` }}\` to each command. Then reopen T5 Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
+      );
+
+/** `baseDir` is the T3 home itself, not its `userdata` state directory. */
+export const homeOwnedMessage = (owner: Option.Option<HomeOwner>, baseDir: string): string => {
+  const uninstallCommand = `t3 service uninstall --base-dir "${baseDir}"`;
+  return Option.match(owner, {
+    onNone: () => unknownHomeOwnerMessage(baseDir),
     onSome: (owner) => {
       const variables = {
         pid: String(owner.pid),
@@ -236,10 +313,10 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
       if (owner.serviceManaged) {
         return owner.serverVersion
           ? m(
-              msg`The T5 Code background service is using this T3 home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). Stop it with \`t3 service uninstall\`, passing \`--base-dir\` with this T3 home, and reopen T5 Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
+              msg`The T5 Code background service is using this T3 home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}, version ${{ version: variables.version }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen T5 Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
             )
           : m(
-              msg`The T5 Code background service is using this T3 home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). Stop it with \`t3 service uninstall\`, passing \`--base-dir\` with this T3 home, and reopen T5 Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
+              msg`The T5 Code background service is using this T3 home (PID ${{ pid: variables.pid }}, port ${{ port: variables.port }}). Stop it with \`${{ command: uninstallCommand }}\` and reopen T5 Code. You can also set a separate T3CODE_HOME and pair with the running server.`,
             );
       }
       return owner.serverVersion
@@ -251,3 +328,4 @@ export const homeOwnedMessage = (owner: Option.Option<HomeOwner>): string =>
           );
     },
   });
+};

@@ -75,7 +75,7 @@ export function ComposerContextBar({
   usage,
   modelWindowTokens,
 }: {
-  readonly usage: ContextWindowSnapshot | null;
+  readonly usage: Pick<ContextWindowSnapshot, "usedTokens" | "maxTokens"> | null;
   readonly modelWindowTokens: number | null;
 }) {
   const gt = useGT();

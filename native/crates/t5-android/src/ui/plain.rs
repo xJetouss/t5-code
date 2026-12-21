@@ -250,6 +250,7 @@ impl PlainState {
             title: plain.map_or_else(|| "New chat".to_owned(), |chat| chat.title.clone()),
             messages,
             loaded: true,
+            context: None,
         };
         (chat, subtitle)
     }
@@ -526,7 +527,7 @@ impl App {
             }
             y += h;
         }
-        self.top_bar(pixmap, insets, "Chats", "", true);
+        self.top_bar(pixmap, insets, "Chats", "", false);
         fill_rect(
             pixmap,
             0.0,

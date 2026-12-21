@@ -112,6 +112,37 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("persists and revokes one Codex tool approval without losing another", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const approval = {
+        projectId: ProjectId.make("project-first"),
+        instanceId: ProviderInstanceId.make("codex"),
+        server: "t3-code-direct",
+        tool: "delegate_task",
+      } as const;
+      const other = { ...approval, projectId: ProjectId.make("project-other") };
+      yield* Effect.all(
+        [
+          service.updateSettings({ rememberCodexMcpToolApproval: approval }),
+          service.updateSettings({ rememberCodexMcpToolApproval: other }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const saved = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      assert.sameDeepMembers([...saved.codexMcpToolApprovals], [approval, other]);
+      const secondTool = { ...approval, tool: "t3_thread_wait" };
+      yield* service.updateSettings({ rememberCodexMcpToolApproval: secondTool });
+      yield* service.updateSettings({ revokeCodexMcpToolApprovals: [approval, secondTool] });
+      const revoked = yield* decodeServerSettingsJson(
+        yield* fs.readFileString(config.settingsPath),
+      );
+      assert.deepEqual(revoked.codexMcpToolApprovals, [other]);
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1232,6 +1263,113 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect("a saved API key follows an instance switched to another driver", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const store = yield* ServerSecretStore.ServerSecretStore;
+      const instanceId = ProviderInstanceId.make("opencode_router");
+      const switchTo = (driver: string, customProviderBaseUrl: string, key: string) =>
+        service.updateProviderInstance({
+          operation: "upsert",
+          instanceId,
+          instance: {
+            driver: ProviderDriverKind.make(driver),
+            config: { customProviderBaseUrl, customProviderApiKey: key },
+          },
+        });
+      const apiKey = (settings: ServerSettings) =>
+        (settings.providerInstances[instanceId]?.config as { customProviderApiKey?: unknown })
+          ?.customProviderApiKey;
+      const slot = (driver: string) =>
+        `provider-config-${Buffer.from(instanceId).toString("base64url")}-${Buffer.from(driver).toString("base64url")}-${Buffer.from("customProviderApiKey").toString("base64url")}`;
+
+      yield* switchTo("opencode", "https://router.test/v1", "key-fixture");
+      assert.equal(
+        apiKey(yield* switchTo("pi", "https://router.test/v1", SECRET_REDACTED)),
+        "key-fixture",
+      );
+      assert.isTrue(Option.isNone(yield* store.get(slot("opencode"))));
+      assert.equal(
+        apiKey(yield* switchTo("opencode", "https://router.test/v1/", SECRET_REDACTED)),
+        "key-fixture",
+      );
+      assert.equal(apiKey(yield* switchTo("pi", "https://elsewhere.test/v1", SECRET_REDACTED)), "");
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("moves custom APIs put on Pi back to OpenCode once, with their keys", () =>
+    Effect.gen(function* () {
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const secrets = yield* ServerSecretStore.ServerSecretStore;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const slot = (instanceId: string, driver: string) =>
+        `provider-config-${Buffer.from(instanceId).toString("base64url")}-${Buffer.from(driver).toString("base64url")}-${Buffer.from("customProviderApiKey").toString("base64url")}`;
+      yield* secrets.set(slot("groq", "pi"), new TextEncoder().encode("gsk-saved"));
+      yield* fileSystem.writeFileString(
+        serverConfig.settingsPath,
+        JSON.stringify({
+          providerInstances: {
+            groq: {
+              driver: "pi",
+              displayName: "Groq",
+              config: {
+                customProviderBaseUrl: "https://api.groq.com/openai/v1",
+                customProviderApiKey: SECRET_REDACTED,
+                customModels: ["t5custom/llama-4"],
+              },
+            },
+            omp_api: {
+              driver: "pi",
+              config: { customProviderBaseUrl: "https://omp.test/v1", binaryPath: "omp" },
+            },
+            pi: { driver: "pi", config: { customProviderBaseUrl: "https://pi.test/v1" } },
+          },
+        }),
+      );
+
+      const settings = yield* service.getSettings;
+      const groq = settings.providerInstances[ProviderInstanceId.make("groq")];
+      assert.equal(groq?.driver, ProviderDriverKind.make("opencode"));
+      assert.deepEqual(groq?.config, {
+        customProviderBaseUrl: "https://api.groq.com/openai/v1",
+        customProviderApiKey: "gsk-saved",
+        customModels: ["t3custom/llama-4"],
+      });
+      assert.equal(
+        settings.providerInstances[ProviderInstanceId.make("omp_api")]?.driver,
+        ProviderDriverKind.make("pi"),
+      );
+      assert.equal(
+        settings.providerInstances[ProviderInstanceId.make("pi")]?.driver,
+        ProviderDriverKind.make("pi"),
+      );
+      assert.isTrue(settings.customApiOpenCodeRestored);
+      const raw = yield* fileSystem.readFileString(serverConfig.settingsPath);
+      assert.include(raw, '"customApiOpenCodeRestored": true');
+
+      // A deliberate switch to Pi afterwards stays.
+      const switched = yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId: ProviderInstanceId.make("groq"),
+        instance: {
+          driver: ProviderDriverKind.make("pi"),
+          config: {
+            customProviderBaseUrl: "https://api.groq.com/openai/v1",
+            customProviderApiKey: SECRET_REDACTED,
+          },
+        },
+      });
+      assert.equal(
+        switched.providerInstances[ProviderInstanceId.make("groq")]?.driver,
+        ProviderDriverKind.make("pi"),
+      );
+      const reread = JSON.parse(yield* fileSystem.readFileString(serverConfig.settingsPath));
+      assert.equal(reread.providerInstances.groq.driver, "pi");
+      assert.isTrue(reread.customApiOpenCodeRestored);
+    }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
   it.effect("removing a secret provider unsets every field that read from it", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
@@ -1538,6 +1676,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           docs: { enabled: false },
         },
       });
+
+      const removal = { removeProjectMcpServer: { projectId: project, name: "linear" } };
+      yield* serverSettings.updateProjectMcpServer(project, "docs", null);
+      const removed = yield* serverSettings.updateSettings(removal);
+      assert.deepStrictEqual(removed.projectSettingsOverrides[project], {
+        defaultAutoPull: false,
+        mcpServers: {},
+      });
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
@@ -1564,6 +1710,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               command: "npx",
               args: ["-y", "docs-mcp"],
               env: { DOCS_TOKEN: "${DOCS_TOKEN}" },
+              disabled: true,
             },
           },
           projectSettingsOverrides: {
@@ -1598,7 +1745,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             },
           },
           docs: {
-            enabled: true,
+            enabled: false,
             transport: {
               type: "stdio",
               command: "npx",
@@ -1868,6 +2015,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.isTrue(settings.requireConnectDeviceApproval);
       assert.isFalse(settings.enablePreviewTunnel);
       assert.isFalse(settings.enableAgentBrowserAccess);
+      assert.isFalse(settings.promptSuggestionsEnabled);
       assert.equal(settings.defaultRuntimeMode, "approval-required");
       assert.deepEqual(settings.projectSettingsOverrides, {});
 

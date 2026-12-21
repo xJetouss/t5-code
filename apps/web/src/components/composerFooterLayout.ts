@@ -77,6 +77,8 @@ function restingComposerControlsWidth(
 
 const RESTING_CONTROLS_SLACK_PX = 1;
 
+const TRUNCATED_MODEL_PICKER_PX = 112;
+
 export function resolveRestingComposerControlsLayout(
   input: RestingComposerControlsMeasurement & {
     hostWidth: number;
@@ -91,7 +93,12 @@ export function resolveRestingComposerControlsLayout(
       : Math.min(previous.iconOnlyCount ?? 0, iconSteps)
     : 0;
   let step = 0;
-  const widthAtStep = (candidate: number, fixedWidth = input.naturalFixedWidth) =>
+  // T5 Code: the model name truncates down to a short label before any control is hidden.
+  const truncatedFixedWidth = Math.min(
+    input.naturalFixedWidth,
+    Math.max(input.minimumFixedWidth, TRUNCATED_MODEL_PICKER_PX),
+  );
+  const widthAtStep = (candidate: number, fixedWidth = truncatedFixedWidth) =>
     restingComposerControlsWidth(
       input,
       Math.max(0, candidate - iconSteps),

@@ -12,6 +12,7 @@ import {
   requiredScopesForProjectMutation,
   ProjectMutation,
   SecretRequestAnswerInput,
+  SecretStorePastedInput,
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
   AuthEnvironmentMaintainScope,
@@ -140,19 +141,20 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.mcpStoreInstall]: AuthProvidersManageScope,
   [WS_METHODS.mcpStoreUninstall]: AuthProvidersManageScope,
   [WS_METHODS.mcpStoreSearch]: AuthProvidersManageScope,
+  [WS_METHODS.marketPlugins]: AuthProvidersManageScope,
+  [WS_METHODS.marketPluginChange]: AuthProvidersManageScope,
   [WS_METHODS.skillsList]: AuthProvidersManageScope,
   [WS_METHODS.skillsInstall]: AuthProvidersManageScope,
-  [WS_METHODS.promptImprove]: AuthProvidersManageScope,
   [WS_METHODS.localModelsSnapshot]: AuthProvidersManageScope,
   [WS_METHODS.localModelsDownload]: AuthProvidersManageScope,
   [WS_METHODS.localModelsSearch]: AuthProvidersManageScope,
-  [WS_METHODS.trainingStatus]: AuthProvidersManageScope,
-  [WS_METHODS.trainingSetup]: AuthProvidersManageScope,
-  [WS_METHODS.trainingStart]: AuthProvidersManageScope,
-  [WS_METHODS.trainingStop]: AuthProvidersManageScope,
   [WS_METHODS.plainChatStart]: AuthProvidersManageScope,
   [WS_METHODS.plainChatPoll]: AuthProvidersManageScope,
   [WS_METHODS.plainChatStop]: AuthProvidersManageScope,
+  [WS_METHODS.providerApiKeysReveal]: AuthProvidersManageScope,
+  // The file carries every API key in plain text once decrypted, like revealing them.
+  [WS_METHODS.settingsBackupExport]: AuthProvidersManageScope,
+  [WS_METHODS.settingsBackupImport]: AuthSettingsWriteScope,
   [WS_METHODS.skillsUninstall]: AuthProvidersManageScope,
   [WS_METHODS.serverGetProcessResourceHistory]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverGetResourceTelemetryHistory]: AuthDiagnosticsReadScope,
@@ -162,12 +164,14 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverSignalProcess]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverReportClientActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.scheduledTasksSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.homeWidgetsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsAbout]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGetDefinition]: AuthFilesystemReadScope,
   [WS_METHODS.secretsAnswerRequest]: AuthOrchestrationOperateScope,
+  [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
   // Delivery logs hold request bodies, so they need the same scope as the URL.
   [WS_METHODS.scheduledTasksListWebhookDeliveries]: AuthOrchestrationOperateScope,
@@ -184,6 +188,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.pullRequestsLinkedThreads]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsDetail]: AuthOrchestrationReadScope,
   [WS_METHODS.issuesList]: AuthOrchestrationReadScope,
+  [WS_METHODS.issuesSummaries]: AuthOrchestrationReadScope,
   [WS_METHODS.issuesDetail]: AuthOrchestrationReadScope,
   [WS_METHODS.issuesComments]: AuthOrchestrationReadScope,
   [WS_METHODS.issuesTemplates]: AuthOrchestrationReadScope,
@@ -195,6 +200,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.pullRequestsPreview]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsChecks]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsActivity]: AuthOrchestrationReadScope,
+  [WS_METHODS.pullRequestsArtifacts]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsReviewGuide]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsThreadComments]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsDiffFileContents]: AuthOrchestrationReadScope,
@@ -207,6 +213,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.pullRequestsReviewerCandidates]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsLabelCandidates]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlLookupRepository]: AuthOrchestrationReadScope,
+  [WS_METHODS.sourceControlPublishHost]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlAppAccess]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlStarred]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeProjectClones]: AuthOrchestrationReadScope,
@@ -321,6 +328,7 @@ const requiredScopesForSettingsUpdate = (payload: unknown) => {
 const decodeProjectMutation = Schema.decodeUnknownSync(ProjectMutation);
 const decodeAssetCreateUrlInput = Schema.decodeUnknownSync(AssetCreateUrlInput);
 const decodeSecretRequestAnswer = Schema.decodeUnknownSync(SecretRequestAnswerInput);
+const decodeSecretStorePasted = Schema.decodeUnknownSync(SecretStorePastedInput);
 
 /**
  * A queued edit that omits `attachments` keeps the queued ones, which a payload cannot show;
@@ -382,6 +390,9 @@ const requiredScopesForRpcCall = (
     method === WS_METHODS.secretsAnswerRequest &&
     decodeSecretRequestAnswer(payload).answer.type === "reference"
   ) {
+    return [AuthOrchestrationOperateScope, AuthProvidersManageScope];
+  }
+  if (method === WS_METHODS.secretsStorePasted && "reference" in decodeSecretStorePasted(payload)) {
     return [AuthOrchestrationOperateScope, AuthProvidersManageScope];
   }
   if (method === WS_METHODS.projectsMutate) {

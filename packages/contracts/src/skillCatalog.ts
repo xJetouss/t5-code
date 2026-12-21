@@ -526,6 +526,27 @@ export const SKILL_CATALOG: ReadonlyArray<SkillCatalogEntry> = [
     stars: 206245,
   },
   {
+    id: "webapp-testing",
+    description: "Tests local web apps with Playwright: screenshots, logs and UI checks.",
+    source: "anthropics/skills",
+    installsK: 0,
+    stars: 206245,
+  },
+  {
+    id: "mcp-builder",
+    description: "Guides building high-quality MCP servers in TypeScript or Python.",
+    source: "anthropics/skills",
+    installsK: 0,
+    stars: 206245,
+  },
+  {
+    id: "canvas-design",
+    description: "Creates posters and visual art as PNG or PDF from a design philosophy.",
+    source: "anthropics/skills",
+    installsK: 0,
+    stars: 206245,
+  },
+  {
     id: "pdf",
     description: "Read, fill, merge, split and create PDF files.",
     source: "anthropics/skills",

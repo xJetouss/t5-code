@@ -1,8 +1,6 @@
 import { type CSSProperties, memo, useState } from "react";
 
 import {
-  normalizeProviderAccentColor,
-  providerAccentForegroundColor,
   providerInstanceGlyphs,
   providerInstanceInitials,
 } from "@t3tools/client-runtime/state/provider-instance-display";
@@ -94,47 +92,34 @@ function resolveProviderInstanceAcpRegistryIconUrl(input: {
 }
 
 const isCustomEndpointKind = (driverKind: ProviderDriverKind) => driverKind === "openaiCompatible";
+// Harnesses that can serve a custom API, whose instances carry their own logo.
+const OWN_LOGO_KINDS: ReadonlySet<string> = new Set(["opencode", "pi", "openaiCompatible"]);
 
 export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   driverKind: ProviderDriverKind;
   displayName: string;
-  accentColor?: string | undefined;
   acpRegistryAgentId?: string | undefined;
   acpRegistryIconUrl?: string | undefined;
-  showBadge?: boolean;
-  badgeContent?: "initials" | "none";
   size?: "default" | "compact";
   className?: string;
   iconClassName?: string;
-  badgeClassName?: string;
+  /** The background behind the custom endpoint's protocol mark, which it rings. */
   indicatorBackground?: string;
 }) {
   const Icon = PROVIDER_ICON_BY_PROVIDER[props.driverKind] ?? null;
   const packageIcon = providerClients.get(props.driverKind)?.icon;
   const indicatorBackground = props.indicatorBackground ?? "var(--card)";
-  const accentColor = normalizeProviderAccentColor(props.accentColor);
-  const accentStyle = accentColor
-    ? ({
-        "--provider-accent": accentColor,
-        "--provider-accent-foreground": providerAccentForegroundColor(accentColor),
-      } as CSSProperties)
-    : undefined;
-  const badgeContent = props.badgeContent ?? "initials";
   const iconClassName = cn(props.size === "compact" && "size-3.5", props.iconClassName);
   const isAcpRegistry = props.driverKind === "acpRegistry";
   // A custom OpenAI-compatible endpoint has no brand: show its name, marked with the protocol.
   const isCustomEndpoint = props.driverKind === "openaiCompatible";
-  // T5 Code: a custom API runs on OpenCode, but shows its own logo everywhere, never OpenCode's.
+  // T5 Code: a custom API shows its own logo everywhere, never its harness's (OpenCode or Pi).
   const ownLogo = usePrimarySettings((settings) => {
-    if (
-      props.acpRegistryIconUrl ||
-      (props.driverKind !== "opencode" && !isCustomEndpointKind(props.driverKind))
-    )
-      return null;
+    if (props.acpRegistryIconUrl || !OWN_LOGO_KINDS.has(props.driverKind)) return null;
     for (const instance of Object.values(settings.providerInstances ?? {})) {
       if (
         instance &&
-        instance.driver === props.driverKind &&
+        (instance.driver === props.driverKind || isCustomEndpointKind(props.driverKind)) &&
         instance.displayName === props.displayName
       ) {
         return resolveProviderInstanceLogo(instance);
@@ -165,8 +150,6 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
         "relative isolate z-30 inline-flex shrink-0 items-center justify-center overflow-visible",
         props.className,
       )}
-      style={accentStyle}
-      data-provider-accent-color={accentColor}
     >
       {showCustomLogo ? (
         <img
@@ -196,10 +179,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
           {firstGlyph}
           <span className="@max-[1.1rem]:hidden">{restGlyphs.join("")}</span>
           <span
-            className={cn(
-              "pointer-events-none absolute right-[-0.3125rem] bottom-[-0.3125rem] z-10 flex size-3 items-center justify-center rounded-full border bg-card text-foreground shadow-sm @max-[1.1rem]:hidden",
-              props.badgeClassName,
-            )}
+            className="pointer-events-none absolute right-[-0.3125rem] bottom-[-0.3125rem] z-10 flex size-3 items-center justify-center rounded-full border bg-card text-foreground shadow-sm @max-[1.1rem]:hidden"
             style={{ borderColor: indicatorBackground }}
           >
             <OpenAI className="size-2" />
@@ -223,25 +203,6 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
           {providerInstanceInitials(props.displayName)}
         </span>
       )}
-      {/* T5 Code: a provider with its own logo and the colour badge turned off shows the logo alone. */}
-      {/* Badges only for providers whose colour badge is turned on. */}
-      {(isCustomEndpoint && !showCustomLogo) || !accentColor ? null : props.showBadge ? (
-        <span
-          className={cn(
-            "pointer-events-none absolute right-0 bottom-0 z-10 flex h-3.5 min-w-3.5 items-center justify-center rounded-full border px-0.5 text-4xs font-semibold leading-none shadow-sm",
-            accentColor
-              ? "bg-(--provider-accent) text-(--provider-accent-foreground)"
-              : "bg-card text-muted-foreground",
-            props.size === "compact" &&
-              "right-[-0.1875rem] bottom-[-0.1875rem] h-3 min-w-3 px-0.5 text-5xs",
-            props.badgeClassName,
-          )}
-          style={{ borderColor: indicatorBackground }}
-          aria-hidden
-        >
-          {badgeContent === "initials" ? providerInstanceInitials(props.displayName) : null}
-        </span>
-      ) : null}
     </span>
   );
 });

@@ -4,6 +4,7 @@ import {
   getTraitSelectChange,
   replaceDescriptorCurrentValue,
   selectableProviderOptionChoices,
+  isReasoningControl,
   isReasoningSelect,
 } from "@t3tools/client-runtime/model-traits";
 import {
@@ -22,9 +23,9 @@ import {
   isClaudeUltrathinkPrompt,
   resolveSelectableModel,
 } from "@t3tools/shared/model";
-import { msg, T, useMessages, type Msg } from "gt-react";
-import { memo } from "react";
-import { GaugeIcon } from "lucide-react";
+import { type M, mSource as m, msg, T, useGT, useMessages, type Msg } from "gt-react";
+import { memo, useRef, useState } from "react";
+import { ChevronRightIcon, GaugeIcon, RotateCcwIcon } from "lucide-react";
 import {
   Menu,
   MenuGroup,
@@ -36,7 +37,7 @@ import {
 } from "../ui/menu";
 import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
 import { getProviderModelCapabilities, keepsUnavailableModelOptions } from "../../providerModels";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { ComposerControl, ComposerControlIcon, type ComposerControlSize } from "./ComposerControl";
@@ -245,17 +246,20 @@ export function getTraitsSectionVisibility(input: {
  * `withImplicitFastModeDefault`) so the persisted selection matches what the
  * picker would write.
  */
-export function getReasoningTraitStep(input: {
-  provider: ProviderDriverKind;
-  instanceId: ProviderInstanceId;
-  model: string;
-  models: ReadonlyArray<ServerProviderModel>;
-  modelOptions: ProviderOptions | undefined;
-  reportedModelSelection: ModelSelection | null | undefined;
-  prompt: string;
-  includePlanAgent?: boolean | undefined;
-  direction: 1 | -1;
-}) {
+export function getReasoningTraitStep(
+  input: {
+    provider: ProviderDriverKind;
+    instanceId: ProviderInstanceId;
+    model: string;
+    models: ReadonlyArray<ServerProviderModel>;
+    modelOptions: ProviderOptions | undefined;
+    reportedModelSelection: ModelSelection | null | undefined;
+    prompt: string;
+    includePlanAgent?: boolean | undefined;
+    direction: 1 | -1;
+  },
+  resolve: M,
+) {
   const selected = getSelectedTraits(
     input.provider,
     input.models,
@@ -264,6 +268,7 @@ export function getReasoningTraitStep(input: {
     input.modelOptions,
     true,
     input.includePlanAgent,
+    resolve,
   );
   if (selected.modelIsUnavailable || selected.ultrathinkInBodyText) return null;
   const descriptor = selected.selectDescriptors.find(isReasoningSelect);
@@ -289,6 +294,161 @@ export function getReasoningTraitStep(input: {
   );
   const change = next && getTraitSelectChange(selected, descriptor, input.prompt, next.id);
   return change?.modelOptions ? { prompt: change.prompt, modelOptions: change.modelOptions } : null;
+}
+
+/**
+ * T5 Code: reasoning as a Codex-style stop track. Not a native range input: a tap on a stop picks
+ * it, and a drag only commits on release while the track holds pointer capture, so a moving or
+ * rescaling window never changes the level by accident.
+ */
+export function ReasoningSlider(props: {
+  readonly choices: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly isDefault?: boolean | undefined;
+  }>;
+  readonly value: string | null | undefined;
+  readonly disabled: boolean;
+  readonly modelLabel?: string | undefined;
+  /** The control's accessible name, such as the descriptor's "Reasoning". */
+  readonly label?: string | undefined;
+  readonly onChange: (value: string) => void;
+}) {
+  const gt = useGT();
+  const trackRef = useRef<HTMLDivElement>(null);
+  // While dragging, the pointer's continuous position; the level snaps to a stop on release.
+  const [dragRatio, setDragRatio] = useState<number | null>(null);
+  const last = props.choices.length - 1;
+  const committed = Math.max(
+    0,
+    props.choices.findIndex((choice) => choice.id === props.value),
+  );
+  const index = dragRatio === null ? committed : Math.round(dragRatio * last);
+  const current = props.choices[index];
+  const defaultChoice = props.choices.find((choice) => choice.isDefault);
+  const percent = dragRatio !== null ? dragRatio * 100 : last > 0 ? (index / last) * 100 : 0;
+  const glide = dragRatio === null;
+  const ratioAt = (clientX: number) => {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || last <= 0) return last > 0 ? committed / last : 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  };
+  const indexAt = (clientX: number) => Math.round(ratioAt(clientX) * last);
+  const commit = (next: number) => {
+    const choice = props.choices[next];
+    if (choice && choice.id !== props.value) props.onChange(choice.id);
+  };
+  const resetDisabled = !defaultChoice || props.disabled || defaultChoice.id === props.value;
+  return (
+    <div className="flex flex-col gap-3 px-2.5 pt-2 pb-3" data-reasoning-slider>
+      {/* Centered title; the reset button sits right and an equal spacer balances it on the left. */}
+      <div className="flex items-center gap-1">
+        <span aria-hidden className="size-6 shrink-0" />
+        <span className="flex min-w-0 flex-1 items-center justify-center gap-1.5 text-sm">
+          {props.modelLabel ? (
+            <span className="truncate font-semibold text-foreground">{props.modelLabel}</span>
+          ) : null}
+          <span className="truncate font-medium text-primary">{current?.label}</span>
+          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        </span>
+        <button
+          type="button"
+          aria-label={gt({ context: "reset reasoning effort to the model default" })`Reset`}
+          disabled={resetDisabled}
+          className={cn(
+            "flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40",
+            !defaultChoice && "invisible",
+          )}
+          onClick={() => defaultChoice && props.onChange(defaultChoice.id)}
+        >
+          <RotateCcwIcon aria-hidden className="size-4" />
+        </button>
+      </div>
+      <div
+        ref={trackRef}
+        role="slider"
+        tabIndex={props.disabled ? -1 : 0}
+        aria-disabled={props.disabled}
+        aria-valuemin={0}
+        aria-valuemax={last}
+        aria-valuenow={index}
+        aria-valuetext={current?.label}
+        aria-label={props.label}
+        data-dragging={dragRatio !== null || undefined}
+        className={cn(
+          "group/slider relative h-7 w-full touch-none select-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          props.disabled ? "opacity-50" : "cursor-pointer",
+        )}
+        onKeyDown={(event) => {
+          const target =
+            event.key === "ArrowRight" || event.key === "ArrowUp"
+              ? committed + 1
+              : event.key === "ArrowLeft" || event.key === "ArrowDown"
+                ? committed - 1
+                : event.key === "Home"
+                  ? 0
+                  : event.key === "End"
+                    ? last
+                    : null;
+          if (target === null) return;
+          // Keep the menu's own arrow-key navigation from moving focus off the slider.
+          event.stopPropagation();
+          event.preventDefault();
+          if (props.disabled) return;
+          commit(Math.min(last, Math.max(0, target)));
+        }}
+        onPointerDown={(event) => {
+          if (props.disabled || event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          setDragRatio(ratioAt(event.clientX));
+        }}
+        onPointerMove={(event) => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          setDragRatio(ratioAt(event.clientX));
+        }}
+        onPointerUp={(event) => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          event.currentTarget.releasePointerCapture(event.pointerId);
+          const next = indexAt(event.clientX);
+          setDragRatio(null);
+          commit(next);
+        }}
+        onPointerCancel={() => setDragRatio(null)}
+        onLostPointerCapture={() => setDragRatio(null)}
+      >
+        {/* Stops are inset by the track's radius, so the end stops sit at its rounded caps. */}
+        <div className="pointer-events-none absolute inset-y-0 right-3 left-3">
+          <div className="absolute -inset-x-3 top-1/2 h-6 -translate-y-1/2 rounded-full bg-foreground/15" />
+          {/* Ends under the thumb's centre; follows the pointer, then eases onto the stop. */}
+          <div
+            className={cn(
+              "absolute top-1/2 -left-3 h-6 -translate-y-1/2 rounded-full bg-primary",
+              glide && "transition-[width] duration-300 ease-out motion-reduce:transition-none",
+            )}
+            style={{ width: `calc(${percent}% + 1.5rem)` }}
+          />
+          {props.choices.map((choice, position) => (
+            <span
+              key={choice.id}
+              className={cn(
+                "absolute top-1/2 size-1 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors duration-150 motion-reduce:transition-none",
+                position <= index ? "bg-primary-foreground/70" : "bg-foreground/35",
+              )}
+              style={{ left: `${last > 0 ? (position / last) * 100 : 0}%` }}
+            />
+          ))}
+          <span
+            className={cn(
+              "absolute top-1/2 size-6.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-md",
+              glide ? "transition-[left,scale] duration-300 ease-out" : "transition-[scale]",
+              "motion-reduce:transition-none group-data-dragging/slider:scale-105",
+            )}
+            style={{ left: `${percent}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export interface TraitsMenuContentProps {
@@ -353,8 +513,11 @@ export function useTraitsSelection({
     includePlanAgent,
     resolve,
   });
+  const modelEntry = models.find((entry) => entry.slug === model);
   return {
     ...selected,
+    /** The model's short name, for the reasoning slider's header. */
+    modelLabel: modelEntry?.shortName ?? modelEntry?.name,
     /** The option a select shows, where an Ultrathink prompt owns the primary select. */
     selectValue: (descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>) =>
       selected.ultrathinkPromptControlled && descriptor.id === selected.primarySelectDescriptor?.id
@@ -388,7 +551,12 @@ export const ULTRATHINK_IN_BODY_NOTE = msg(
   'Your prompt contains "ultrathink" in the text. Remove it to change this option.',
 );
 
-const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelectionInput) {
+type TraitsPickerProps = TraitsSelectionInput & { closeOnClick?: boolean };
+
+const TraitsMenuContent = memo(function TraitsMenuContentImpl({
+  closeOnClick = true,
+  ...props
+}: TraitsPickerProps) {
   const traits = useTraitsSelection(props);
   const resolve = useMessages();
   const {
@@ -433,40 +601,54 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
         <div key={descriptor.id}>
           {index > 0 ? <MenuDivider /> : null}
           <MenuGroup>
-            <div className="px-2 pt-1.5 pb-1 font-medium text-muted-foreground text-xs">
-              {descriptor.label}
-            </div>
+            {/* The reasoning slider titles itself with the model and level. */}
+            {isReasoningControl(descriptor) ? null : (
+              <div className="px-2 pt-1.5 pb-1 font-medium text-muted-foreground text-xs">
+                {descriptor.label}
+              </div>
+            )}
             {ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id ? (
               <div className="px-2 pb-1.5 text-muted-foreground/80 text-xs">
                 {resolve(ULTRATHINK_IN_BODY_NOTE)}
               </div>
             ) : null}
-            <MenuRadioGroup
-              value={traits.selectValue(descriptor)}
-              onValueChange={(value) => traits.changeSelect(descriptor, value)}
-            >
-              {selectableProviderOptionChoices(descriptor).map((option) => (
-                <MenuRadioItem
-                  key={option.id}
-                  value={option.id}
-                  hideIndicator
-                  closeOnClick
-                  disabled={ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id}
-                >
-                  <span className="flex w-full min-w-0 flex-col">
-                    <span className="flex min-w-0 items-center gap-1">
-                      <span className="min-w-0 truncate">{option.label}</span>
-                      {option.isDefault ? <DefaultBadge /> : null}
-                    </span>
-                    {option.description ? (
-                      <span className="max-w-56 text-pretty text-muted-foreground/80 text-xs">
-                        {option.description}
+            {isReasoningControl(descriptor) ? (
+              <ReasoningSlider
+                choices={selectableProviderOptionChoices(descriptor)}
+                value={traits.selectValue(descriptor)}
+                disabled={ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id}
+                modelLabel={traits.modelLabel}
+                label={descriptor.label}
+                onChange={(value) => traits.changeSelect(descriptor, value)}
+              />
+            ) : (
+              <MenuRadioGroup
+                value={traits.selectValue(descriptor)}
+                onValueChange={(value) => traits.changeSelect(descriptor, value)}
+              >
+                {selectableProviderOptionChoices(descriptor).map((option) => (
+                  <MenuRadioItem
+                    key={option.id}
+                    value={option.id}
+                    hideIndicator
+                    closeOnClick={closeOnClick}
+                    disabled={ultrathinkInBodyText && descriptor.id === primarySelectDescriptor?.id}
+                  >
+                    <span className="flex w-full min-w-0 flex-col">
+                      <span className="flex min-w-0 items-center gap-1">
+                        <span className="min-w-0 truncate">{option.label}</span>
+                        {option.isDefault ? <DefaultBadge /> : null}
                       </span>
-                    ) : null}
-                  </span>
-                </MenuRadioItem>
-              ))}
-            </MenuRadioGroup>
+                      {option.description ? (
+                        <span className="max-w-56 text-pretty text-muted-foreground/80 text-xs">
+                          {option.description}
+                        </span>
+                      ) : null}
+                    </span>
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            )}
           </MenuGroup>
         </div>
       ))}
@@ -482,7 +664,7 @@ const TraitsMenuContent = memo(function TraitsMenuContentImpl(props: TraitsSelec
               onValueChange={(value) => traits.changeBoolean(descriptor.id, value === "on")}
             >
               {(["on", "off"] as const).map((value) => (
-                <MenuRadioItem key={value} value={value} hideIndicator closeOnClick>
+                <MenuRadioItem key={value} value={value} hideIndicator closeOnClick={closeOnClick}>
                   <span className="flex w-full min-w-0 items-center justify-between gap-3">
                     <span>
                       {value === "on" ? (
@@ -507,7 +689,7 @@ export const TraitsPicker = memo(function TraitsPicker({
   hidden = false,
   disabled = false,
   ...props
-}: TraitsSelectionInput & {
+}: TraitsPickerProps & {
   size?: ComposerControlSize;
   hidden?: boolean;
   disabled?: boolean;

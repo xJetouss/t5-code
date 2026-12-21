@@ -83,7 +83,12 @@ export function resolvePiModelSlug(
   if (reported !== undefined) return reported;
   const separator = slug.indexOf("/");
   if (separator <= 0 || separator === slug.length - 1) return null;
-  return { provider: slug.slice(0, separator), modelId: slug.slice(separator + 1) };
+  const provider = slug.slice(0, separator);
+  // A custom API instance switched over from OpenCode keeps its threads' OpenCode model slugs.
+  return {
+    provider: provider === "t3custom" ? "t5custom" : provider,
+    modelId: slug.slice(separator + 1),
+  };
 }
 
 export interface PiRpcSpawnOptions {
@@ -91,6 +96,8 @@ export interface PiRpcSpawnOptions {
   readonly args: ReadonlyArray<string>;
   readonly cwd: string | undefined;
   readonly env: NodeJS.ProcessEnv;
+  /** Puts the running Pi in its agent scope, where the platform can only do that after spawn. */
+  readonly hold?: ((pid: number) => Effect.Effect<void>) | undefined;
 }
 
 export interface PiRpcConnection {
@@ -173,12 +180,37 @@ function summarizePiError(error: unknown): string {
     : text;
 }
 
+const PI_STDERR_TAIL_CHARS = 4_096;
+const PI_STDERR_DETAIL_CHARS = 600;
+const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[A-Za-z]`, "g");
+const SECRET_ASSIGNMENT = /\S*(?:key|token|secret|password|passwd|auth)\S*\s*[=:]\s*\S+/gi;
+const SECRET_VALUE = /\b(?:Bearer\s+\S+|sk-[\w-]{8,}|[A-Za-z0-9_-]{32,})/g;
+
+/** The last stderr lines, so an exit explains itself, with anything key-like removed. */
+export function summarizePiStderr(tail: string): string {
+  const lines = tail
+    .replace(ANSI_ESCAPE, "")
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(SECRET_ASSIGNMENT, "[redacted]")
+        .replace(SECRET_VALUE, "[redacted]")
+        .replace(/\[redacted\](?:\s*\[redacted\])+/g, "[redacted]")
+        .trim(),
+    )
+    .filter((line) => line.length > 0);
+  const text = lines.join(" ");
+  return text.length > PI_STDERR_DETAIL_CHARS ? `…${text.slice(-PI_STDERR_DETAIL_CHARS)}` : text;
+}
+
 // Pi 0.84+ may exit 1 during import without any protocol output.
-function describePiStdoutClosure(exitCode: number | undefined): string {
-  if (exitCode === undefined || !Number.isFinite(exitCode)) {
-    return "pi process closed stdout";
-  }
-  return `pi process exited with code ${exitCode}`;
+function describePiStdoutClosure(exitCode: number | undefined, stderrTail = ""): string {
+  const base =
+    exitCode === undefined || !Number.isFinite(exitCode)
+      ? "pi process closed stdout"
+      : `pi process exited with code ${exitCode}`;
+  const stderr = summarizePiStderr(stderrTail);
+  return stderr.length > 0 ? `${base}: ${stderr}` : base;
 }
 
 function parsePiRecord(line: string): PiRpcRecord | undefined {
@@ -234,6 +266,7 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
 
   let childExited = false;
   let diagnosingStdoutClose = false;
+  let stderrTail = "";
 
   const killProcessGroup = (signal: NodeJS.Signals): boolean => {
     try {
@@ -290,12 +323,14 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
 
   // Register teardown immediately after spawn so interrupted setup cannot leak a detached process.
   yield* Scope.addFinalizer(scope, terminateProcess.pipe(Effect.ignore, Effect.uninterruptible));
+  if (options.hold !== undefined) yield* options.hold(Number(child.pid));
 
   const pendingRequests = new Map<string, PendingPiRequest>();
   const events = yield* Queue.unbounded<PiRpcRecord, PiRpcError>();
   const outgoing = yield* Queue.unbounded<Uint8Array, PiRpcError>();
   const transportDown = yield* Deferred.make<never, PiRpcError>();
   const exitDeferred = yield* Deferred.make<number, PiRpcError>();
+  const stderrDone = yield* Deferred.make<void>();
   let nextRequestId = 0;
 
   const failTransport = Effect.fn("PiRpc.failTransport")(function* (error: PiRpcError) {
@@ -394,11 +429,17 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
               Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
               Effect.orElseSucceed(() => Option.none<number>()),
             );
+        // The reason for an exit usually arrives on stderr just after stdout closes.
+        yield* Deferred.await(stderrDone).pipe(
+          Effect.timeoutOption(Duration.millis(250)),
+          Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+        );
         return yield* failTransport(
           new PiRpcError({
             operation: "read",
             detail: describePiStdoutClosure(
               Option.isSome(maybeExitCode) ? maybeExitCode.value : undefined,
+              stderrTail,
             ),
           }),
         );
@@ -409,13 +450,15 @@ export const makePiRpcConnection = Effect.fnUntraced(function* (options: PiRpcSp
 
   yield* child.stderr.pipe(
     Stream.decodeText(),
-    Stream.runForEach((chunk) =>
-      chunk.trim().length === 0
+    Stream.runForEach((chunk) => {
+      // Only a bounded, redacted tail reaches an exit error; logs keep the length alone.
+      stderrTail = (stderrTail + chunk).slice(-PI_STDERR_TAIL_CHARS);
+      return chunk.trim().length === 0
         ? Effect.void
-        : // Log stderr length only; unbounded text may contain credentials or prompts.
-          Effect.logDebug("pi stderr", { stderrLength: chunk.length }),
-    ),
+        : Effect.logDebug("pi stderr", { stderrLength: chunk.length });
+    }),
     Effect.ignore,
+    Effect.ensuring(Deferred.succeed(stderrDone, undefined)),
     Effect.forkIn(scope),
   );
 

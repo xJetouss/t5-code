@@ -34,7 +34,8 @@ fn is_phi(name: &str) -> bool {
 
 /// `hy\d`.
 fn is_hy(name: &str) -> bool {
-    name.match_indices("hy").any(|(at, _)| after_is_digit(name, at, "hy"))
+    name.match_indices("hy")
+        .any(|(at, _)| after_is_digit(name, at, "hy"))
 }
 
 fn family(name: &str) -> Option<Source> {
@@ -96,7 +97,11 @@ fn fetch(icon: &'static str) -> Option<Arc<Image>> {
         .call()
         .ok()?;
     let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(response.into_reader(), 256 * 1024), &mut bytes).ok()?;
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(response.into_reader(), 256 * 1024),
+        &mut bytes,
+    )
+    .ok()?;
     let text = String::from_utf8(bytes).ok()?;
     if !text.starts_with("<svg") {
         return None;
@@ -105,7 +110,10 @@ fn fetch(icon: &'static str) -> Option<Arc<Image>> {
     let text = text
         .replacen("height=\"1em\"", "height=\"64\"", 1)
         .replacen("width=\"1em\"", "width=\"64\"", 1);
-    Some(Arc::new(Image::from_bytes(ImageFormat::Svg, text.into_bytes())))
+    Some(Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        text.into_bytes(),
+    )))
 }
 
 /// The family logo for the first of `names` that has one, or `None` (show the chip icon).
@@ -118,7 +126,9 @@ pub fn logo(names: &[&str]) -> Option<Arc<Image>> {
             Some(
                 bundled
                     .entry(bytes.as_ptr() as usize)
-                    .or_insert_with(|| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec())))
+                    .or_insert_with(|| {
+                        Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
+                    })
                     .clone(),
             )
         }

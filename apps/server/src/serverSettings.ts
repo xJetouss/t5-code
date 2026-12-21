@@ -50,11 +50,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
+import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as ServerConfig from "./config.ts";
 import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
   applyServerSettingsPatch,
+  setProjectMcpServer,
   deriveLegacyProjectOverrides,
   fallbackTextGenerationModelSelection,
   isModelSelectionProviderEnabled,
@@ -76,6 +78,7 @@ import {
 } from "./mcpServerSecrets.ts";
 
 import {
+  driverSwitchSecretCopies,
   mapSettingsSecrets,
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
@@ -152,6 +155,54 @@ function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
     ]),
   );
   return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
+}
+
+const PI_DRIVER = ProviderDriverKind.make("pi");
+const OPENCODE_DRIVER = ProviderDriverKind.make("opencode");
+// Keep a Pi model slug's id when moving to OpenCode, which names the API `t3custom`.
+const toOpenCodeCustomModel = (model: unknown): unknown =>
+  typeof model === "string"
+    ? model.replace(/^t5custom\//, "t3custom/")
+    : Predicate.isObject(model) && typeof (model as { slug?: unknown }).slug === "string"
+      ? { ...model, slug: (model as { slug: string }).slug.replace(/^t5custom\//, "t3custom/") }
+      : model;
+
+/**
+ * An older build moved every custom API (an OpenAI-compatible URL) from OpenCode to Pi. They move
+ * back once; Oh My Pi picks and default instances stay. Saved keys follow via the secret copies.
+ */
+export function restoreCustomApiOpenCodeDriver(settings: ServerSettings): ServerSettings {
+  if (settings.customApiOpenCodeRestored) return settings;
+  const original = new Set(Object.values(settings.providerInstances));
+  const providerInstances = Object.fromEntries(
+    Object.entries(settings.providerInstances).map(([instanceId, instance]) => {
+      const config = Predicate.isObject(instance.config)
+        ? (instance.config as Readonly<Record<string, unknown>>)
+        : undefined;
+      if (
+        instance.driver !== PI_DRIVER ||
+        instanceId === defaultInstanceIdForDriver(PI_DRIVER) ||
+        typeof config?.customProviderBaseUrl !== "string" ||
+        !config.customProviderBaseUrl.trim() ||
+        (typeof config.binaryPath === "string" &&
+          /(?:^|[\\/])omp(?:\.exe|\.cmd)?$/i.test(config.binaryPath.trim()))
+      ) {
+        return [instanceId, instance];
+      }
+      const { launchArgs: _launchArgs, binaryPath: _binaryPath, ...rest } = config;
+      const nextConfig = Array.isArray(rest.customModels)
+        ? { ...rest, customModels: rest.customModels.map(toOpenCodeCustomModel) }
+        : rest;
+      return [instanceId, { ...instance, driver: OPENCODE_DRIVER, config: nextConfig }];
+    }),
+  ) as ServerSettings["providerInstances"];
+  // Nothing to move keeps the same instances, so loading alone does not rewrite the file.
+  const moved = Object.values(providerInstances).some((instance) => !original.has(instance));
+  return {
+    ...settings,
+    providerInstances: moved ? providerInstances : settings.providerInstances,
+    customApiOpenCodeRestored: true,
+  };
 }
 
 const normalizeServerSettings = (
@@ -281,27 +332,6 @@ export function applyProviderInstanceMutation(
   return { ...settings, providerInstances, projectSettingsOverrides };
 }
 
-/** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
-function setProjectMcpServer(
-  settings: ServerSettings,
-  projectId: ProjectId,
-  name: McpServerName,
-  server: McpServerProjectOverride | null,
-): ServerSettings {
-  const entry = settings.projectSettingsOverrides[projectId];
-  const { [name]: _replaced, ...others } = entry?.mcpServers ?? {};
-  return {
-    ...settings,
-    projectSettingsOverrides: {
-      ...settings.projectSettingsOverrides,
-      [projectId]: {
-        ...entry,
-        mcpServers: server === null ? others : { ...others, [name]: server },
-      },
-    },
-  };
-}
-
 const secretProviderConfigGuards = new Map(
   secretProviderDefinitions.definitions.map((definition) => [
     definition.kind as string,
@@ -356,6 +386,21 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
+/** Applies an updater to one project's overrides without replacing concurrent changes. */
+function applyProjectSettingsOverridesUpdate(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  update: (current: ProjectSettingsOverrides | undefined) => ProjectSettingsOverrides,
+): ServerSettings {
+  return {
+    ...settings,
+    projectSettingsOverrides: {
+      ...settings.projectSettingsOverrides,
+      [projectId]: update(settings.projectSettingsOverrides[projectId]),
+    },
+  };
+}
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -370,6 +415,7 @@ export class ServerSettingsService extends Context.Service<
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
+      guard?: (current: ServerSettings) => boolean,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
@@ -382,6 +428,13 @@ export class ServerSettingsService extends Context.Service<
       projectId: ProjectId,
       name: McpServerName,
       server: McpServerProjectOverride | null,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /** Updates one project's overrides on the latest settings so no other change is lost. */
+    readonly updateProjectSettingsOverrides: (
+      projectId: ProjectId,
+      update: (current: ProjectSettingsOverrides | undefined) => ProjectSettingsOverrides,
+      patch?: ProjectSettingsOverrides,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly withSettingsSnapshot: <A, E, R>(
@@ -417,19 +470,25 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       : {}),
   });
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
+  const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const writeSemaphore = yield* Semaphore.make(1);
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    guard?: (current: ServerSettings) => boolean,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
-      Ref.get(currentSettingsRef).pipe(
-        Effect.flatMap(update),
-        Effect.flatMap(normalizeServerSettings),
-        Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
-        Effect.map(resolveTextGenerationProvider),
-      ),
+      Effect.gen(function* () {
+        const current = yield* Ref.get(currentSettingsRef);
+        if (guard && !guard(current)) return resolveTextGenerationProvider(current);
+        return yield* update(current).pipe(
+          Effect.flatMap(normalizeServerSettings),
+          Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
+          Effect.map(resolveTextGenerationProvider),
+          Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
+        );
+      }),
     );
 
   return {
@@ -437,9 +496,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch) =>
-      updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+    updateSettings: (patch, guard) =>
+      updateTestSettings(
+        (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        guard,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
@@ -453,10 +513,20 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
       ),
+    updateProjectSettingsOverrides: (projectId, update) =>
+      updateTestSettings((currentSettings) =>
+        Effect.succeed(applyProjectSettingsOverridesUpdate(currentSettings, projectId, update)),
+      ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
-    streamChanges: Stream.empty,
-    subscribeChanges: Effect.succeed(Stream.empty),
+    get streamChanges() {
+      return Stream.fromPubSub(changesPubSub);
+    },
+    get subscribeChanges() {
+      return PubSub.subscribe(changesPubSub).pipe(
+        Effect.map((subscription) => Stream.fromSubscription(subscription)),
+      );
+    },
   } satisfies ServerSettingsService["Service"];
 });
 
@@ -552,7 +622,13 @@ function readMcpServerSnippet(entry: unknown): unknown {
           ...(sensitive && { sensitive }),
         }))
       : values;
-  const enabled = "enabled" in entry ? { enabled: entry.enabled } : {};
+  // Other agents' configs write `disabled`; an explicit `enabled` still wins.
+  const enabled =
+    "enabled" in entry
+      ? { enabled: entry.enabled }
+      : entry.disabled === true
+        ? { enabled: false }
+        : {};
   if (typeof entry.command === "string") {
     const { args, env } = entry;
     const transport = { type: "stdio", command: entry.command, args, env: variables(env) };
@@ -657,6 +733,7 @@ function decodeSettingsFile(
           defaultRuntimeMode: "approval-required",
           sidebarAutoSettleAfterDays: null,
           sidebarAutoSettleOnMerge: false,
+          promptSuggestionsEnabled: false,
         };
   return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
 }
@@ -1074,6 +1151,28 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // Keys are copied before the new drivers are saved; a failed copy leaves the move for next load.
+  const restoreCustomApiOpenCode = Effect.fn("serverSettings.restoreCustomApiOpenCode")(function* (
+    settings: ServerSettings,
+  ) {
+    const restored = restoreCustomApiOpenCodeDriver(settings);
+    if (restored === settings) return settings;
+    const copied = yield* Effect.forEach(driverSwitchSecretCopies(settings, restored), (copy) =>
+      secretStore.get(copy.from).pipe(
+        Effect.flatMap((secret) =>
+          Option.isNone(secret) ? Effect.void : secretStore.set(copy.secretName, secret.value),
+        ),
+        Effect.as(true),
+        Effect.catch(() =>
+          Effect.logWarning("failed to copy a custom API key back to OpenCode", {
+            providerInstanceId: copy.providerInstanceId,
+          }).pipe(Effect.as(false)),
+        ),
+      ),
+    );
+    return copied.every(Boolean) ? restored : settings;
+  });
+
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = managed.defaults;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
@@ -1189,11 +1288,17 @@ const make = Effect.gen(function* () {
     const sourceControlMigration = hasLegacySourceControl
       ? migrateLegacySourceControlSettings(folded, legacySourceControl)
       : { settings: folded, secretMoves: [] };
-    const migrated = settingsFileTrusted
+    const secretsMoved = settingsFileTrusted
       ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
       : folded;
+    const migrated = settingsFileTrusted
+      ? yield* restoreCustomApiOpenCode(secretsMoved)
+      : secretsMoved;
+    // The restored flag alone waits for the next save; it is already set in memory.
+    const driversRestored = migrated.providerInstances !== secretsMoved.providerInstances;
     if (
-      migrated !== loaded ||
+      driversRestored ||
+      secretsMoved !== loaded ||
       (settingsFileTrusted && legacyProviders !== undefined) ||
       hasLegacySourceControl
     ) {
@@ -1386,6 +1491,10 @@ const make = Effect.gen(function* () {
       const kept = changes.filter(
         (change) => change.kind === "write" || !keptSecretNames.has(change.secretName),
       );
+      // After the filter: the target slot is claimed by its redacted row, which the copy fills.
+      for (const copy of driverSwitchSecretCopies(current, next)) {
+        kept.push({ kind: "copy", ...copy });
+      }
       // MCP server variables keep their own secret names, which follow a rename.
       const mcp = planMcpServerSecrets(current, settings);
       for (const change of mcp.changes) {
@@ -1508,6 +1617,7 @@ const make = Effect.gen(function* () {
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    guard?: (current: ServerSettings) => boolean,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1518,6 +1628,11 @@ const make = Effect.gen(function* () {
             operation: "read-file",
             cause: parseFailure.value,
           });
+        }
+        if (guard) {
+          // Stored settings contain redaction markers in place of the credentials being compared.
+          const snapshot = yield* getMaterializedSettings;
+          if (!guard(snapshot)) return snapshot;
         }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
@@ -1746,11 +1861,14 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    updateSettings: (patch) =>
-      updateAndPersistSettings(patch, (current) =>
-        ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
-        ),
+    updateSettings: (patch, guard) =>
+      updateAndPersistSettings(
+        patch,
+        (current) =>
+          ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
+            Effect.as(applyServerSettingsPatch(current, patch)),
+          ),
+        guard,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateAndPersistSettings(patch, (current) =>
@@ -1764,6 +1882,12 @@ const make = Effect.gen(function* () {
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
+      ),
+    updateProjectSettingsOverrides: (projectId, update, patch) =>
+      updateAndPersistSettings(
+        patch === undefined ? {} : { projectSettingsOverrides: { [projectId]: patch } },
+        (current) =>
+          Effect.succeed(applyProjectSettingsOverridesUpdate(current, projectId, update)),
       ),
     withSettingsSnapshot,
     get streamChanges() {
@@ -1779,7 +1903,10 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(ServerSettingsService, make);
 
-/** Whether the user turned off `server`'s MCP sign-in notice on this environment. */
+/**
+ * Whether the user turned off `server`'s MCP sign-in notice on this environment, or turned the
+ * agent's own server of that name off.
+ */
 export const mcpSignInNoticeDismissed = (
   settings: Option.Option<ServerSettingsService["Service"]>,
   server: string,
@@ -1787,6 +1914,9 @@ export const mcpSignInNoticeDismissed = (
   Option.isNone(settings)
     ? Effect.succeed(false)
     : settings.value.getSettings.pipe(
-        Effect.map((current) => current.dismissedMcpSignIns.includes(server)),
+        Effect.map(
+          (current) =>
+            current.dismissedMcpSignIns.includes(server) || isAgentMcpServerOff(current, server),
+        ),
         Effect.orElseSucceed(() => false),
       );

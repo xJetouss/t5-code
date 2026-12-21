@@ -33,7 +33,12 @@ export interface McpCatalogEntry {
   readonly url?: string;
   readonly transport?: "http" | "sse";
   /** Variables the user fills in, such as an API token; stored in each agent's config. */
-  readonly env?: ReadonlyArray<{ readonly name: string; readonly label: string }>;
+  readonly env?: ReadonlyArray<{
+    readonly name: string;
+    readonly label: string;
+    /** May stay empty: the server finds the value itself (Godot on PATH). */
+    readonly optional?: boolean;
+  }>;
   /** A program that must be installed first, such as `uvx` (from uv). */
   readonly requires?: string;
   /** Needs steps T5 cannot do (such as a bridge to pair); the card links to its guide. */
@@ -90,6 +95,47 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     command: "npx",
     args: ["-y", "@negokaz/excel-mcp-server"],
     homepage: "https://github.com/negokaz/excel-mcp-server",
+  },
+  {
+    id: "godot",
+    name: "Godot",
+    description: "Open the Godot editor, run projects, read debug output and build scenes.",
+    category: "design",
+    command: "npx",
+    args: ["-y", "@coding-solo/godot-mcp"],
+    env: [
+      {
+        name: "GODOT_PATH",
+        label: "Path to the Godot program (optional, found automatically)",
+        optional: true,
+      },
+    ],
+    logo: "godotengine",
+    homepage: "https://github.com/Coding-Solo/godot-mcp",
+  },
+  {
+    id: "unity",
+    name: "Unity",
+    description:
+      "Control the Unity editor: scenes, GameObjects, scripts and tests (needs its package).",
+    category: "design",
+    command: "npx",
+    args: ["-y", "mcp-unity"],
+    manual: true,
+    logo: "unity",
+    homepage: "https://github.com/CoderGamester/mcp-unity",
+  },
+  {
+    id: "unreal",
+    name: "Unreal Engine",
+    description: "Spawn actors, edit Blueprints and drive the Unreal editor (needs its plugin).",
+    category: "design",
+    command: "uvx",
+    args: ["unreal-mcp"],
+    requires: "uvx",
+    manual: true,
+    logo: "unrealengine",
+    homepage: "https://github.com/chongdashu/unreal-mcp",
   },
   {
     id: "blender",
@@ -904,6 +950,39 @@ export const McpRegistrySearchResult = Schema.Struct({
   error: Schema.optional(Schema.String),
 });
 export type McpRegistrySearchResult = typeof McpRegistrySearchResult.Type;
+
+/** T5 Code: a Claude Code plugin from a marketplace Claude Code knows (`~/.claude/plugins`). */
+export const MarketPlugin = Schema.Struct({
+  /** name@marketplace, what `claude plugin install` takes. */
+  id: Schema.String,
+  name: Schema.String,
+  marketplace: Schema.String,
+  description: Schema.String,
+  category: Schema.optional(Schema.String),
+  author: Schema.optional(Schema.String),
+  homepage: Schema.optional(Schema.String),
+  installed: Schema.Boolean,
+});
+export type MarketPlugin = typeof MarketPlugin.Type;
+
+export const MarketPluginsResult = Schema.Struct({
+  plugins: Schema.Array(MarketPlugin),
+  /** Whether the `claude` CLI was found, which installs and removes plugins. */
+  canInstall: Schema.Boolean,
+});
+export type MarketPluginsResult = typeof MarketPluginsResult.Type;
+
+export const MarketPluginChangeInput = Schema.Struct({
+  id: Schema.String.check(Schema.isMaxLength(200)),
+  action: Schema.Literals(["install", "uninstall"]),
+});
+export type MarketPluginChangeInput = typeof MarketPluginChangeInput.Type;
+
+export const MarketPluginChangeResult = Schema.Struct({
+  ok: Schema.Boolean,
+  message: Schema.String,
+});
+export type MarketPluginChangeResult = typeof MarketPluginChangeResult.Type;
 
 export const McpStoreChangeResult = Schema.Struct({
   changed: Schema.Array(McpStoreAgent),

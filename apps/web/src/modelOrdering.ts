@@ -1,6 +1,7 @@
 import type { ProviderInstanceId } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
+import { customModelKey } from "@t3tools/shared/customModelSlug";
 
 export interface ModelSlugItem {
   readonly slug: string;
@@ -11,7 +12,7 @@ export interface ProviderModelItem extends ModelSlugItem {
 }
 
 export function providerModelKey(instanceId: ProviderInstanceId, slug: string): string {
-  return `${instanceId}:${slug}`;
+  return `${instanceId}:${customModelKey(slug)}`;
 }
 
 function rankByValue(values: ReadonlyArray<string>): ReadonlyMap<string, number> {
@@ -40,15 +41,16 @@ export function sortModelsForProviderInstance<T extends ModelSlugItem>(
     readonly groupFavorites?: boolean;
   },
 ): T[] {
-  const modelOrder = options?.modelOrder ?? [];
-  const favoriteModels = toSet(options?.favoriteModels);
+  // Saved order and favorites match a custom API model under either harness prefix.
+  const modelOrder = Arr.map(options?.modelOrder ?? [], customModelKey);
+  const favoriteModels = new Set(Arr.map([...toSet(options?.favoriteModels)], customModelKey));
   const orderBySlug = rankByValue(modelOrder);
   const originalOrder = rankByValue(Arr.map(models, (model) => model.slug));
   const orders: Array<Order.Order<T>> = [
     ...(options?.groupFavorites === true
-      ? [byTrueFirst<T>((model) => favoriteModels.has(model.slug))]
+      ? [byTrueFirst<T>((model) => favoriteModels.has(customModelKey(model.slug)))]
       : []),
-    byOptionalRank((model) => orderBySlug.get(model.slug)),
+    byOptionalRank((model) => orderBySlug.get(customModelKey(model.slug))),
     byOptionalRank((model) => originalOrder.get(model.slug)),
   ];
 

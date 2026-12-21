@@ -1,10 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalFetch:off globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch, effecttsgo/global-timers -- Local model runtimes are plain Node: files, processes, HTTP and timers outside Effect.
 // T5 Code: local models. Finds the local runtimes (Ollama, LM Studio, Bionic, Jan, Strata,
 // Magnitude), the models they hold, and plans for each model how it spreads over the memory tiers:
 // VRAM (hot), RAM (warm) and SSD (cold). The speed estimate follows from how many bytes a token reads
 // from each tier. Strata (MIT) and Magnitude (Apache-2.0) do that tiering themselves for large and
 // mixture-of-experts models; T5 talks to them over their OpenAI-compatible APIs and uses no code of
 // theirs. Downloads go through Ollama. Plain chats send messages straight to a model, no agent.
+import { basaltDir, canInstallRuntime, installRuntime, launchRuntime } from "./Runtimes.ts";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -21,9 +22,12 @@ import type {
   LocalRuntimeId,
   LocalTierPlan,
   PlainChatMessage,
+  PlainChatOptions,
   PlainChatPollResult,
   PlainChatTarget,
 } from "@t3tools/contracts";
+import { isApiKeyFailoverStatus, parseApiKeys } from "@t3tools/shared/apiKeys";
+import { upstreamCustomModelId } from "@t3tools/shared/customModelSlug";
 import { ensureLocalService } from "@t3tools/provider-opencode/server/localServices";
 import { relayRouteUrl } from "@t3tools/provider-opencode/server/usageRelay";
 import * as Effect from "effect/Effect";
@@ -34,6 +38,7 @@ import {
   pickFile,
   repoFiles,
   searchRepos,
+  type HfRepo,
 } from "./HuggingFace.ts";
 import {
   ENGINE_BASE_URL,
@@ -42,6 +47,8 @@ import {
   gatewayAlive,
   installEngine,
   readGguf,
+  setBackendLauncher,
+  setEngineBackend,
   setEngineHardwareSource,
   startEngineGateway,
 } from "./T5Engine.ts";
@@ -177,6 +184,8 @@ interface RuntimeSpec {
   readonly websiteUrl: string;
   readonly tiered: boolean;
   readonly installPaths: ReadonlyArray<string>;
+  /** How its model list is read; Msty embeds Ollama. OpenAI-compatible by default. */
+  readonly protocol?: "ollama" | "openai";
 }
 
 const RUNTIMES: ReadonlyArray<RuntimeSpec> = [
@@ -233,10 +242,19 @@ const RUNTIMES: ReadonlyArray<RuntimeSpec> = [
     ],
   },
   {
+    id: "basalt",
+    name: "Basalt",
+    // Basalt's default is 8080, which Strata also uses; T5 starts Basalt on 8090.
+    origin: "http://127.0.0.1:8090",
+    websiteUrl: "https://github.com/jesdga95/basalt",
+    tiered: true,
+    installPaths: [basaltDir()],
+  },
+  {
     id: "magnitude",
     name: "Magnitude",
     origin: process.env.T5_MAGNITUDE_URL?.replace(/\/v1\/?$/, "") ?? "http://127.0.0.1:8000",
-    websiteUrl: "https://magnitude.dev",
+    websiteUrl: "https://github.com/magnitudedev/magnitude",
     tiered: true,
     installPaths: [
       NodePath.join(localAppData, "Programs", "Magnitude"),
@@ -244,7 +262,66 @@ const RUNTIMES: ReadonlyArray<RuntimeSpec> = [
       NodePath.join(home, ".magnitude"),
     ],
   },
+  {
+    id: "koboldcpp",
+    name: "KoboldCpp",
+    origin: "http://127.0.0.1:5001",
+    websiteUrl: "https://github.com/LostRuins/koboldcpp",
+    tiered: false,
+    installPaths: [
+      NodePath.join(localAppData, "Programs", "koboldcpp"),
+      NodePath.join(home, "koboldcpp"),
+      "/usr/local/bin/koboldcpp",
+    ],
+  },
+  {
+    id: "textgenwebui",
+    name: "text-generation-webui",
+    // Its OpenAI API listens on 5000 when started with --api.
+    origin: "http://127.0.0.1:5000",
+    websiteUrl: "https://github.com/oobabooga/text-generation-webui",
+    tiered: false,
+    installPaths: [
+      NodePath.join(home, "text-generation-webui"),
+      NodePath.join(home, "text-generation-webui-main"),
+    ],
+  },
+  {
+    id: "gpt4all",
+    name: "GPT4All",
+    // GPT4All's local API server, switched on in its settings.
+    origin: "http://127.0.0.1:4891",
+    websiteUrl: "https://www.nomic.ai/gpt4all",
+    tiered: false,
+    installPaths: [
+      NodePath.join(home, "gpt4all"),
+      NodePath.join(localAppData, "nomic.ai", "GPT4All"),
+      "/Applications/GPT4All.app",
+    ],
+  },
+  {
+    id: "sglang",
+    name: "SGLang",
+    origin: "http://127.0.0.1:30000",
+    websiteUrl: "https://github.com/sgl-project/sglang",
+    tiered: false,
+    installPaths: [],
+  },
+  {
+    id: "msty",
+    name: "Msty",
+    origin: "http://127.0.0.1:10000",
+    websiteUrl: "https://msty.app",
+    tiered: false,
+    protocol: "ollama",
+    installPaths: [NodePath.join(localAppData, "Programs", "Msty"), "/Applications/Msty.app"],
+  },
 ];
+
+// T5 Engine on another runtime: that runtime starts by itself when a chat needs it.
+setBackendLauncher((id, origin) =>
+  launchRuntime(id, origin, RUNTIMES.find((runtime) => runtime.id === id)?.installPaths ?? []),
+);
 
 async function getJson(url: string, timeoutMs = 1500): Promise<unknown> {
   const controller = new AbortController();
@@ -388,6 +465,70 @@ const MODEL_FOLDERS: Partial<Record<LocalRuntimeId, ReadonlyArray<string>>> = {
   ],
   jan: [NodePath.join(home, "jan", "models")],
 };
+
+/** Strata's data folder (its models live in <data>/models), from the desktop app's settings. */
+function strataDataDirs(): ReadonlyArray<string> {
+  const dirs = [NodePath.join(home, "Documents", "Strata")];
+  try {
+    const settings = record(
+      JSON.parse(
+        NodeFS.readFileSync(NodePath.join(localAppData, "Strata", "app-settings.json"), "utf8"),
+      ),
+    );
+    const dataDir = str(settings.data_dir);
+    if (dataDir) dirs.unshift(dataDir);
+  } catch {}
+  return [...new Set(dirs)];
+}
+
+/**
+ * Models Strata has set up: each run config (install/strata-<model>.json) names its weights, and
+ * a model whose file was deleted is left out. Files in Strata's models folder are added too.
+ */
+function strataInstalledModels(): ReadonlyArray<RawModel> {
+  const found = new Map<string, RawModel>();
+  for (const folder of MODEL_FOLDERS.strata ?? []) {
+    let names: string[] = [];
+    try {
+      names = NodeFS.readdirSync(folder).filter((name) => /^strata-.+\.json$/i.test(name));
+    } catch {}
+    for (const name of names) {
+      try {
+        const config = record(JSON.parse(NodeFS.readFileSync(NodePath.join(folder, name), "utf8")));
+        const weights = list(config.args).find(
+          (arg): arg is string => typeof arg === "string" && /\.(gguf|strata)$/i.test(arg),
+        );
+        if (!weights || !NodeFS.existsSync(weights)) continue;
+        const id = str(config.model_name) ?? name.replace(/^strata-|\.json$/gi, "");
+        found.set(id.toLowerCase(), {
+          id,
+          name: id,
+          sizeBytes: NodeFS.statSync(weights).size,
+          parameters: /(\d+(?:\.\d+)?)b/i.exec(id)?.[0]?.toUpperCase() ?? null,
+          quantization: /(q\d[_a-z0-9]*|iq\d[_a-z0-9]*)/i.exec(id)?.[0] ?? null,
+          loaded: false,
+        });
+      } catch {}
+    }
+  }
+  for (const dir of strataDataDirs()) {
+    for (const model of modelFilesIn(NodePath.join(dir, "models"))) {
+      if (!found.has(model.id.toLowerCase())) found.set(model.id.toLowerCase(), model);
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * Whether Strata's engine runs this model. Strata ships engines for a few model families only
+ * (Qwen3.5/3.6 MoE, DeepSeek V3/V4, Inkling, Hunyuan, Kimi, MiniMax, GLM-4, Ornith, Gemma 3/4);
+ * anything else has to run on llama.cpp, Ollama or LM Studio.
+ */
+export function runsOnStrata(name: string): boolean {
+  return /qwen[-_ ]?3[._-]?[5-9]|qwen3(5|6)moe|qwen3[-_.]?next|deepseek|inkling|hunyuan|\bhy[-_]?4|kimi|minimax|glm[-_]?4|ornith|gemma[-_]?[34]/i.test(
+    name,
+  );
+}
 
 function installed(spec: RuntimeSpec): boolean {
   return spec.installPaths.some((path) => NodeFS.existsSync(path));
@@ -823,7 +964,7 @@ async function downloadFromHf(id: string, repo: string, quant?: string, file?: s
       if (!chosen) throw new Error("No GGUF file in that repository suits this computer.");
       await downloadRepoFile(source, chosen, progress);
     },
-    "Ready in T5 Engine",
+    "Ready in Local models",
   );
 }
 
@@ -831,7 +972,29 @@ async function download(id: string): Promise<LocalModelActionResult> {
   if (downloads.get(id)?.status === "running") return { ok: true };
   if (id === "engine") {
     const hardware = readHardware();
-    return track(id, (progress) => installEngine(hardware, progress), "T5 Engine is installed");
+    return track(id, (progress) => installEngine(hardware, progress), "llama.cpp is installed");
+  }
+  // "runtime:<id>": install another runtime with the right build for this PC.
+  if (id.startsWith("runtime:")) {
+    const runtimeId = id.slice("runtime:".length);
+    const hardware = readHardware();
+    return track(
+      id,
+      (progress) => installRuntime(runtimeId, hardware, progress),
+      runtimeId === "basalt" ? "Basalt is installed" : "The installer is open",
+    );
+  }
+  // "use:<id>": the T5 Engine provider now runs on that runtime (t5engine: its own llama.cpp).
+  if (id.startsWith("use:")) {
+    const runtimeId = id.slice("use:".length);
+    if (runtimeId === "t5engine") {
+      setEngineBackend(null);
+      return { ok: true, message: "Local models now run on llama.cpp." };
+    }
+    const spec = RUNTIMES.find((candidate) => candidate.id === runtimeId);
+    if (!spec) return { ok: false, message: "Unknown runtime." };
+    setEngineBackend({ id: spec.id, origin: spec.origin });
+    return { ok: true, message: `Local models now run on ${spec.name}.` };
   }
   if (id.startsWith("hf:")) {
     const [repo, file] = id.slice(3).split("::");
@@ -909,11 +1072,43 @@ function maxContext(sizeGb: number, hardware: LocalHardware, native = 131_072): 
   return Math.max(4096, tokens);
 }
 
+/** Publishers whose GGUF builds are current and complete; their trending models are the picks. */
+const TRUSTED_GGUF_AUTHORS = ["unsloth", "ggml-org", "bartowski", "lmstudio-community"];
+const PICK_NOISE =
+  /uncensor|abliterat|nsfw|roleplay|\brp\b|merge|test|tiny-random|transcribe|tts|embed|rerank/i;
+
+/** What is trending this week at the trusted publishers, one repository per model. */
+async function trendingRepos(): Promise<ReadonlyArray<HfRepo>> {
+  const lists = await Promise.all(
+    TRUSTED_GGUF_AUTHORS.map((author) =>
+      searchRepos("", 12, { author, sort: "trendingScore" }).catch(() => []),
+    ),
+  );
+  const seen = new Set<string>();
+  const picked: HfRepo[] = [];
+  for (let index = 0; index < 12; index += 1) {
+    for (const list of lists) {
+      const repo = list[index];
+      if (!repo || PICK_NOISE.test(repo.id)) continue;
+      const key = repo.id
+        .split("/")[1]!
+        .replace(/-GGUF$/i, "")
+        .toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      picked.push(repo);
+    }
+  }
+  return picked.slice(0, 16);
+}
+
+/** ":best" lists the trending models that run well here; anything else searches Hugging Face. */
 async function search(query: string): Promise<ReadonlyArray<LocalCatalogModel>> {
   const text = query.trim();
   if (!text) return [];
   const hardware = readHardware();
-  const repos = await searchRepos(text, 10);
+  const best = text === ":best";
+  const repos = best ? await trendingRepos() : await searchRepos(text, 10);
   const enginePaths = engineModels().map((file) => file.path.toLowerCase());
   const rows = await Promise.all(
     repos.map(async (repo) => {
@@ -941,11 +1136,18 @@ async function search(query: string): Promise<ReadonlyArray<LocalCatalogModel>> 
         hfRepo: repo.id,
         quant: file.quant,
         downloads: repo.downloads,
+        strataSupported: runsOnStrata(repo.id),
       };
       return entry;
     }),
   );
-  return rows.filter((row) => row !== null);
+  const found = rows.filter((row) => row !== null);
+  if (!best) return found;
+  // Picks: fast enough to read along (8 tokens/s), the bigger (smarter) ones first.
+  return found
+    .filter((entry) => entry.plan.tokensPerSecond >= 8)
+    .sort((a, b) => b.sizeGb - a.sizeGb)
+    .map((entry, index) => ({ ...entry, recommended: index < 4 }));
 }
 
 // ── Snapshot ──────────────────────────────────────────────────────────────────────────────────
@@ -960,7 +1162,9 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
       if (!probed.has(spec.origin)) {
         probed.set(
           spec.origin,
-          spec.id === "ollama" ? await ollamaModels(spec.origin) : await openAiModels(spec.origin),
+          spec.id === "ollama" || spec.protocol === "ollama"
+            ? await ollamaModels(spec.origin)
+            : await openAiModels(spec.origin),
         );
       }
     }),
@@ -970,7 +1174,7 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
   const gatewayUp = await gatewayAlive();
   runtimes.push({
     id: "t5engine",
-    name: "T5 Engine",
+    name: "llama.cpp",
     installed: engine.installed,
     running: gatewayUp && engine.installed,
     baseUrl: ENGINE_BASE_URL,
@@ -991,6 +1195,7 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
       quantization: /(q\d[_a-z0-9]*|iq\d[_a-z0-9]*|mxfp4|f16|bf16)/i.exec(file.id)?.[0] ?? null,
       loaded: engine.loadedModel === file.id,
       plan: planTiers(sizeGb, hardware, planId),
+      strataSupported: runsOnStrata(`${file.id} ${info?.architecture ?? ""}`),
     });
   }
   const seenOrigins = new Set<string>();
@@ -999,7 +1204,21 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
     const isInstalled = installed(spec);
     // LM Studio and Bionic share a port; the one installed owns it.
     const running = live !== undefined && (!seenOrigins.has(spec.origin) || isInstalled);
-    if (!isInstalled && !running) continue;
+    if (!isInstalled && !running) {
+      // Listed so the runtime switch can offer a one-click install.
+      if (spec.id !== "bionic")
+        runtimes.push({
+          id: spec.id,
+          name: spec.name,
+          installed: false,
+          running: false,
+          baseUrl: `${spec.origin}/v1`,
+          websiteUrl: spec.websiteUrl,
+          tiered: spec.tiered,
+          installable: canInstallRuntime(spec.id),
+        });
+      continue;
+    }
     runtimes.push({
       id: spec.id,
       name: spec.name,
@@ -1009,16 +1228,18 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
       websiteUrl: spec.websiteUrl,
       tiered: spec.tiered,
     });
+    const liveModels = running && !seenOrigins.has(spec.origin) ? (live ?? []) : [];
+    // Strata serves one model at a time; the others it has set up are listed as well.
     const raw =
-      running && !seenOrigins.has(spec.origin)
-        ? live
-        : running
-          ? []
-          : spec.id === "strata"
-            ? (MODEL_FOLDERS.strata ?? []).flatMap((folder) =>
-                modelFilesIn(folder).filter((model) => !/gguf$/i.test(model.id)),
-              )
-            : [];
+      spec.id === "strata"
+        ? [
+            ...liveModels,
+            ...strataInstalledModels().filter(
+              (model) =>
+                !liveModels.some((entry) => entry.id.toLowerCase() === model.id.toLowerCase()),
+            ),
+          ]
+        : liveModels;
     if (running) seenOrigins.add(spec.origin);
     for (const model of raw ?? []) {
       const sizeGb =
@@ -1034,6 +1255,7 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
         quantization: model.quantization,
         loaded: model.loaded,
         plan: planTiers(sizeGb, hardware, model.id),
+        strataSupported: spec.id === "strata" || runsOnStrata(model.id),
       });
     }
   }
@@ -1054,6 +1276,7 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
       recommended: false,
       maxContextTokens: maxContext(entry.sizeGb, hardware, entry.contextTokens),
       nativeContextTokens: entry.contextTokens,
+      strataSupported: runsOnStrata(`${entry.id} ${entry.name} ${entry.hfRepo ?? ""}`),
     };
   });
   // Top picks: the best models that still run at a usable speed here.
@@ -1107,17 +1330,31 @@ function sweepJobs(): void {
   }
 }
 
-async function chatBaseUrl(target: PlainChatTarget): Promise<string> {
+/** The relay already fails over between an instance's keys, so only a direct call loops them. */
+async function chatBaseUrl(
+  target: PlainChatTarget,
+): Promise<{ readonly base: string; readonly relayed: boolean }> {
   if (target.providerInstanceId) {
     const relay = await relayRouteUrl(target.providerInstanceId);
-    if (relay) return relay;
+    if (relay) return { base: relay, relayed: true };
   }
-  return target.baseUrl.replace(/\/+$/, "");
+  return { base: directChatBaseUrl(target), relayed: false };
+}
+
+function directChatBaseUrl(target: PlainChatTarget): string {
+  const base = target.baseUrl.trim().replace(/\/+$/, "");
+  // Google AI Studio answers OpenAI-style requests only under /openai.
+  if (/generativelanguage\.googleapis\.com/i.test(base) && !/\/openai$/i.test(base)) {
+    return `${base}/openai`;
+  }
+  return base;
 }
 
 function startChat(
   target: PlainChatTarget,
   messages: ReadonlyArray<PlainChatMessage>,
+  options?: PlainChatOptions,
+  apiKey?: string,
 ): { jobId: string } {
   sweepJobs();
   jobCounter += 1;
@@ -1133,57 +1370,101 @@ function startChat(
   jobs.set(jobId, job);
   void (async () => {
     try {
-      const base = await chatBaseUrl(target);
+      const { base, relayed } = await chatBaseUrl(target);
       await ensureLocalService(base);
-      const response = await fetch(`${base}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          model: target.model,
-          messages,
-          stream: true,
-          stream_options: { include_usage: true },
-        }),
-        signal: job.controller.signal,
-      });
+      const keys = parseApiKeys(apiKey);
+      let keyIndex = 0;
+      const optional = {
+        stream_options: { include_usage: true },
+        ...(options?.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+      };
+      const request = (extra: object) =>
+        fetch(`${base}/chat/completions`, {
+          method: "POST",
+          // An API needs its key; the relay passes it on to the provider unchanged.
+          headers: {
+            "content-type": "application/json",
+            accept: "text/event-stream",
+            ...(keys[keyIndex] ? { authorization: `Bearer ${keys[keyIndex]}` } : {}),
+          },
+          body: JSON.stringify({
+            model: upstreamCustomModelId(target.model),
+            messages,
+            stream: true,
+            ...extra,
+            ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+            ...(options?.topP !== undefined ? { top_p: options.topP } : {}),
+            ...(options?.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
+          }),
+          signal: job.controller.signal,
+        });
+      const attempt = async () => {
+        const first = await request(optional);
+        // Many OpenAI-compatible APIs reject parameters they do not know (stream_options,
+        // reasoning_effort); the plain request is what they all understand.
+        if (first.status !== 400 && first.status !== 422) return first;
+        await first.body?.cancel().catch(() => undefined);
+        return request({});
+      };
+      let response = await attempt();
+      while (!relayed && isApiKeyFailoverStatus(response.status) && keyIndex + 1 < keys.length) {
+        await response.body?.cancel().catch(() => undefined);
+        keyIndex += 1;
+        response = await attempt();
+      }
       if (!response.ok || !response.body) {
         const detail = await response.text().catch(() => "");
-        throw new Error(`The model server answered ${response.status}. ${detail.slice(0, 300)}`);
+        throw new Error(`The model server answered ${response.status}. ${apiErrorText(detail)}`);
       }
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const line of lines) {
-          const data = line.replace(/^data:\s*/, "").trim();
-          if (!data || data === "[DONE]") continue;
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(data);
-          } catch {
-            continue;
-          }
-          const chunk = record(parsed);
-          const delta = record(record(list(chunk.choices)[0]).delta);
-          const piece = str(delta.content) ?? "";
-          // Thinking models stream their reasoning separately; it counts toward the speed.
-          const thinking = str(delta.reasoning_content) ?? str(delta.reasoning) ?? "";
-          if (piece || thinking) {
-            job.firstTokenAt ??= Date.now();
-            job.text += piece;
-            job.tokens += 1;
-          }
-          const completionTokens = num(record(chunk.usage).completion_tokens);
-          if (completionTokens) job.reportedTokens = completionTokens;
-          const predicted = num(record(chunk.timings).predicted_per_second);
-          if (predicted) job.reportedSpeed = predicted;
+      let thinkingText = "";
+      const take = (chunk: Record<string, unknown>) => {
+        const failure = apiErrorText(chunk.error);
+        if (failure) throw new Error(failure);
+        const choice = record(list(chunk.choices)[0]);
+        const delta = record(choice.delta ?? choice.message);
+        const piece = str(delta.content) ?? str(choice.text) ?? "";
+        // Thinking models stream their reasoning separately; it counts toward the speed.
+        const thinking = str(delta.reasoning_content) ?? str(delta.reasoning) ?? "";
+        if (piece || thinking) {
+          job.firstTokenAt ??= Date.now();
+          job.text += piece;
+          thinkingText += thinking;
+          job.tokens += 1;
         }
+        const completionTokens = num(record(chunk.usage).completion_tokens);
+        if (completionTokens) job.reportedTokens = completionTokens;
+        const predicted = num(record(chunk.timings).predicted_per_second);
+        if (predicted) job.reportedSpeed = predicted;
+      };
+      // Some servers ignore `stream` and answer with one JSON body.
+      if (!/event-stream/i.test(response.headers.get("content-type") ?? "")) {
+        const body = await response.text();
+        const whole = (() => {
+          try {
+            return record(JSON.parse(body));
+          } catch {
+            return null;
+          }
+        })();
+        if (whole) take(whole);
+        else parseStreamLines(body, take);
+      } else {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          parseStreamLines(lines.join("\n"), take);
+        }
+        parseStreamLines(buffer, take);
       }
+      // A thinking model cut off before its answer still shows what it thought.
+      if (!job.text.trim() && thinkingText.trim()) job.text = thinkingText.trim();
+      if (!job.text.trim()) throw new Error("The model sent no answer. Try another model.");
     } catch (cause) {
       if (!job.controller.signal.aborted) {
         job.error = cause instanceof Error ? cause.message : "The chat failed.";
@@ -1194,6 +1475,37 @@ function startChat(
     }
   })();
   return { jobId };
+}
+
+function parseStreamLines(text: string, take: (chunk: Record<string, unknown>) => void): void {
+  for (const line of text.split("\n")) {
+    const data = line.replace(/^data:\s*/, "").trim();
+    if (!data || data === "[DONE]" || data.startsWith(":") || data.startsWith("event:")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      continue;
+    }
+    take(record(parsed));
+  }
+}
+
+/** The readable part of an API error body or `error` field. */
+function apiErrorText(value: unknown): string {
+  if (value === undefined || value === null || value === "") return "";
+  if (typeof value === "string") {
+    try {
+      return apiErrorText(record(JSON.parse(value)).error) || value.slice(0, 300);
+    } catch {
+      return value.slice(0, 300);
+    }
+  }
+  const error = record(value);
+  return (str(error.message) ?? str(record(error.error).message) ?? JSON.stringify(value)).slice(
+    0,
+    300,
+  );
 }
 
 function pollChat(jobId: string): PlainChatPollResult {
@@ -1232,7 +1544,10 @@ export const LocalModels = {
   chatStart: (input: {
     readonly target: PlainChatTarget;
     readonly messages: ReadonlyArray<PlainChatMessage>;
-  }) => Effect.sync(() => startChat(input.target, input.messages)),
+    readonly options?: PlainChatOptions | undefined;
+    /** The provider instance's API key, read from its settings on the server. */
+    readonly apiKey?: string | undefined;
+  }) => Effect.sync(() => startChat(input.target, input.messages, input.options, input.apiKey)),
   chatPoll: (input: { readonly jobId: string }) => Effect.sync(() => pollChat(input.jobId)),
   chatStop: (input: { readonly jobId: string }) => Effect.sync(() => stopChat(input.jobId)),
 };

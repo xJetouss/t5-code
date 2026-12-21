@@ -49,7 +49,7 @@ if [[ ! -f android/.t5-prebuild || "$(cat android/.t5-prebuild)" != "$stamp" ]];
   echo "$stamp" > android/.t5-prebuild
 fi
 version_code="${version##*.}"
-version_code="$((10#$version_code))"
+version_code="$((2000 + 10#$version_code))"
 sed -i -E "s/versionCode [0-9]+/versionCode ${version_code}/; s/versionName \"[^\"]*\"/versionName \"${version}\"/" android/app/build.gradle
 # No release lint: it analysed ~47 modules on every build and only reports.
 if ! grep -q "checkReleaseBuilds" android/app/build.gradle; then

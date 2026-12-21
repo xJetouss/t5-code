@@ -10,6 +10,9 @@
 pub mod local;
 pub mod markdown;
 pub mod qr_code;
+pub mod agents;
+pub mod usage;
+pub mod workflows;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
@@ -163,6 +166,8 @@ pub struct Project {
     pub id: String,
     pub title: String,
     pub archived: bool,
+    /// The project's folder on the server's machine.
+    pub workspace_root: String,
     /// The project's default model selection, as the server sends it.
     pub default_model: Option<Value>,
 }
@@ -191,6 +196,8 @@ pub struct ModelChoice {
     pub name: String,
     /// The provider's own default model.
     pub is_default: bool,
+    /// The model's context window: its `contextWindow` option's current value, else the catalog's.
+    pub context_window_tokens: Option<f64>,
 }
 
 impl ModelChoice {
@@ -226,6 +233,7 @@ fn parse_models(config: &Value) -> Vec<ModelChoice> {
                 slug: slug.to_owned(),
                 name: model["name"].as_str().unwrap_or(slug).to_owned(),
                 is_default: model["isDefault"] == true,
+                context_window_tokens: declared_context_window(model),
             });
         }
     }
@@ -264,6 +272,219 @@ pub struct Chat {
     pub messages: Vec<ChatMessage>,
     /// The snapshot arrived; before that the chat is loading.
     pub loaded: bool,
+    /// How full the context is, as the provider last reported it.
+    pub context: Option<ContextUsage>,
+}
+
+/// The parts of `ContextWindowSnapshot` the composer's context bar shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ContextUsage {
+    pub used_tokens: f64,
+    pub max_tokens: Option<f64>,
+}
+
+/// `parseContextWindowTokens`: "200k", "1m", "128000".
+pub fn parse_context_window(value: &str) -> Option<f64> {
+    let trimmed = value.trim().to_lowercase();
+    let (number, scale) = match trimmed.strip_suffix('m') {
+        Some(rest) => (rest, 1_000_000.0),
+        None => match trimmed.strip_suffix('k') {
+            Some(rest) => (rest, 1_000.0),
+            None => (trimmed.as_str(), 1.0),
+        },
+    };
+    let number = number.trim();
+    if number.is_empty() || !number.chars().all(|ch| ch.is_ascii_digit() || ch == '.') {
+        return None;
+    }
+    let tokens = (number.parse::<f64>().ok()? * scale).round();
+    (tokens > 0.0 && tokens.is_finite()).then_some(tokens)
+}
+
+/// `modelContextWindowTokens` without an explicit option: the descriptor's current or default
+/// value, else the catalog's `contextWindowTokens`.
+fn declared_context_window(model: &Value) -> Option<f64> {
+    let descriptor = model["capabilities"]["optionDescriptors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| option["id"] == "contextWindow");
+    let value = descriptor.and_then(|descriptor| {
+        descriptor["currentValue"].as_str().map(str::to_owned).or_else(|| {
+            descriptor["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|option| option["isDefault"] == true)
+                .and_then(|option| option["id"].as_str().map(str::to_owned))
+        })
+    });
+    value
+        .as_deref()
+        .and_then(parse_context_window)
+        .or_else(|| model["contextWindowTokens"].as_f64())
+}
+
+/// The window the bar measures against for a selection: an explicit `contextWindow` option on
+/// it, else the model's declared window.
+pub fn selection_context_window(selection: &Value, models: &[ModelChoice]) -> Option<f64> {
+    let explicit = selection["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|option| option["id"] == "contextWindow");
+    if let Some(explicit) = explicit {
+        return explicit["value"].as_str().and_then(parse_context_window);
+    }
+    let slug = selection["model"].as_str().unwrap_or_default();
+    models
+        .iter()
+        .find(|choice| choice.slug == slug && selection["instanceId"] == choice.instance_id.as_str())
+        .or_else(|| models.iter().find(|choice| choice.slug == slug))
+        .and_then(|choice| choice.context_window_tokens)
+}
+
+/// `formatContextWindowTokens`: 950, 9.5k, 128k, 1m.
+pub fn format_context_tokens(value: f64) -> String {
+    let fraction = |value: f64| {
+        let text = format!("{value:.1}");
+        text.strip_suffix(".0").map(str::to_owned).unwrap_or(text)
+    };
+    if !value.is_finite() {
+        "0".into()
+    } else if value < 1_000.0 {
+        format!("{}", value.round() as i64)
+    } else if value < 10_000.0 {
+        format!("{}k", fraction((value / 100.0).round() / 10.0))
+    } else if value < 999_500.0 {
+        format!("{}k", (value / 1_000.0).round() as i64)
+    } else {
+        format!("{}m", fraction((value / 100_000.0).round() / 10.0))
+    }
+}
+
+/// `ComposerContextBar`: the label ("12k / 200k", "~" when the window is a guess) and the share
+/// used, 0 to 100.
+pub fn context_bar(usage: Option<&ContextUsage>, model_window: Option<f64>) -> (String, f64) {
+    let reported = usage.and_then(|usage| usage.max_tokens).filter(|max| *max > 0.0);
+    let estimated = model_window.is_none() && reported.is_none();
+    let max = model_window.or(reported).unwrap_or(200_000.0);
+    let used_tokens = usage.map_or(0.0, |usage| usage.used_tokens);
+    let used = (used_tokens / max * 100.0).clamp(0.0, 100.0).round();
+    let label = format!(
+        "{} / {}{}",
+        format_context_tokens(used_tokens),
+        if estimated { "~" } else { "" },
+        format_context_tokens(max)
+    );
+    (label, used)
+}
+
+fn millis(value: &Value) -> Option<i64> {
+    let text = value.as_str()?;
+    iso_millis(text)
+}
+
+/// ISO-8601 UTC ("2026-12-12T10:00:00.123Z") to milliseconds, enough to order reports.
+pub fn iso_millis(text: &str) -> Option<i64> {
+    let (date, time) = text.trim_end_matches('Z').split_once('T')?;
+    let mut parts = date.split('-').map(|part| part.parse::<i64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    let (clock, fraction) = time.split_once('.').unwrap_or((time, "0"));
+    let mut clock = clock.split(':').map(|part| part.parse::<i64>().ok());
+    let (hour, minute, second) = (clock.next()??, clock.next()??, clock.next()??);
+    let millis = format!("{:0<3}", &fraction[..fraction.len().min(3)]).parse::<i64>().ok()?;
+    // Days from civil (Howard Hinnant's algorithm).
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis)
+}
+
+/// `deriveLatestContextWindowSnapshot` over a thread projection: the newest token report of the
+/// active provider thread's kept turns, else the provider thread's own usage; a compaction that
+/// finished after that report wins with its after-count.
+pub fn context_usage(projection: &Value) -> Option<ContextUsage> {
+    let active = projection["thread"]["activeProviderThreadId"].as_str();
+    let provider_thread = projection["providerThreads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|thread| active.is_some() && thread["id"].as_str() == active);
+    let rolled_back: Vec<&str> = projection["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|run| run["status"] == "rolled_back")
+        .filter_map(|run| run["id"].as_str())
+        .collect();
+    let discarded: Vec<&str> = projection["attempts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|attempt| attempt["runId"].as_str().is_some_and(|run| rolled_back.contains(&run)))
+        .filter_map(|attempt| attempt["id"].as_str())
+        .collect();
+    let live = projection["providerTurns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|turn| turn["providerThreadId"].as_str() == active || active.is_none())
+        .filter(|turn| !turn["attemptId"].as_str().is_some_and(|attempt| discarded.contains(&attempt)))
+        .filter(|turn| turn["tokenUsage"].is_object())
+        .map(|turn| &turn["tokenUsage"])
+        .fold(None::<&Value>, |latest, usage| match latest {
+            Some(latest) if millis(&usage["updatedAt"]) < millis(&latest["updatedAt"]) => Some(latest),
+            _ => Some(usage),
+        });
+    let provider_usage = provider_thread
+        .map(|thread| &thread["contextUsage"])
+        .filter(|usage| usage.is_object());
+    let usage_at = live
+        .and_then(|usage| millis(&usage["updatedAt"]))
+        .or_else(|| provider_usage.and(provider_thread).and_then(|thread| millis(&thread["updatedAt"])));
+    let provider_id = provider_thread.and_then(|thread| thread["id"].as_str());
+    let compaction = projection["visibleTurnItems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            let item = &entry["item"];
+            item["type"] == "compaction"
+                && item["status"] == "completed"
+                && (provider_id.is_none()
+                    || item["providerThreadId"].is_null()
+                    || item["providerThreadId"].as_str() == provider_id)
+        })
+        .max_by_key(|entry| entry["position"].as_u64().unwrap_or(0))
+        .map(|entry| &entry["item"]);
+    if let Some(item) = compaction {
+        let at = millis(&item["completedAt"]).or_else(|| millis(&item["updatedAt"]));
+        if usage_at.is_none() || at > usage_at {
+            let max = live
+                .and_then(|usage| usage["maxTokens"].as_f64())
+                .or_else(|| provider_usage.and_then(|usage| usage["maxTokens"].as_f64()));
+            if let Some(used) = item["afterTokenCount"].as_f64().filter(|used| *used >= 0.0) {
+                return Some(ContextUsage {
+                    used_tokens: used,
+                    max_tokens: max,
+                });
+            }
+        }
+    }
+    if let Some(live) = live {
+        return Some(ContextUsage {
+            used_tokens: live["usedTokens"].as_f64().unwrap_or(0.0).max(0.0),
+            max_tokens: live["maxTokens"].as_f64(),
+        });
+    }
+    provider_usage.map(|usage| ContextUsage {
+        used_tokens: usage["usedTokens"].as_f64().unwrap_or(0.0),
+        max_tokens: usage["maxTokens"].as_f64(),
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -501,6 +722,11 @@ pub enum Command {
         thread_id: String,
         runtime_mode: String,
     },
+    /// `plan` or `default`: whether the thread plans before it changes anything.
+    SetInteractionMode {
+        thread_id: String,
+        interaction_mode: String,
+    },
     /// `model` switches the thread to another model with this message.
     Send {
         thread_id: String,
@@ -519,7 +745,8 @@ pub enum Command {
         thread_id: String,
     },
     /// Any unary method, e.g. `localModels.snapshot` or `plainChat.poll`; the answer comes back
-    /// as [`Event::Reply`] with the same `key`.
+    /// as [`Event::Reply`] with the same `key`. A stream method (`scheduledTasks.subscribe`)
+    /// replies once per chunk with its newest value, until the stream ends.
     Call {
         key: String,
         tag: String,
@@ -560,6 +787,62 @@ pub enum Event {
     },
     /// The plain chat answer so far; `done` once it ended.
     PlainChat(local::ChatProgress),
+    /// The theme the desktop shows, after connecting and whenever it changes there.
+    Theme(DesktopTheme),
+    /// Subscription limits per provider, as the Usage page shows them.
+    Limits(Vec<usage::ProviderLimits>),
+    /// Who the server is, from its config.
+    Server(ServerInfo),
+}
+
+/// `settings.desktopTheme`: the desktop's theme colours by role (`canvas`, `text`, …) per mode,
+/// and the mode it shows (`light`, `dark` or `system`). No colours means the stock theme.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DesktopTheme {
+    pub theme_id: Option<String>,
+    pub appearance: Option<String>,
+    pub light: Option<HashMap<String, String>>,
+    pub dark: Option<HashMap<String, String>>,
+}
+
+impl DesktopTheme {
+    pub fn parse(value: &Value) -> Self {
+        let colors = |value: &Value| {
+            value.as_object().map(|object| {
+                object
+                    .iter()
+                    .filter_map(|(role, color)| Some((role.clone(), color.as_str()?.to_owned())))
+                    .collect::<HashMap<_, _>>()
+            })
+        };
+        Self {
+            theme_id: value["themeId"].as_str().map(str::to_owned),
+            appearance: value["appearance"].as_str().map(str::to_owned),
+            light: colors(&value["light"]),
+            dark: colors(&value["dark"]),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub label: String,
+    pub version: String,
+    pub platform: String,
+}
+
+fn parse_server_info(config: &Value) -> ServerInfo {
+    let environment = &config["environment"];
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    ServerInfo {
+        label: text(&environment["label"]),
+        version: text(&environment["serverVersion"]),
+        platform: environment["platform"]["os"]
+            .as_str()
+            .or(environment["platform"].as_str())
+            .unwrap_or_default()
+            .to_owned(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -568,6 +851,37 @@ pub struct HostLoad {
     pub gpu: Option<f32>,
     pub cpu: Option<f32>,
     pub ram: f32,
+}
+
+/// One event of `subscribeServerConfig`; false once the UI is gone.
+fn config_event(value: &Value, events: &Sender<Event>) -> bool {
+    let mut out = Vec::new();
+    match value["type"].as_str() {
+        Some("snapshot") => {
+            let config = &value["config"];
+            out.push(Event::Models(parse_models(config)));
+            out.push(Event::Server(parse_server_info(config)));
+            out.push(Event::Theme(DesktopTheme::parse(
+                &config["settings"]["desktopTheme"],
+            )));
+            out.push(Event::Limits(usage::parse_limits(config)));
+        }
+        Some("settingsUpdated") => out.push(Event::Theme(DesktopTheme::parse(
+            &value["payload"]["settings"]["desktopTheme"],
+        ))),
+        Some("settingsPatched") if value["payload"].get("desktopTheme").is_some() => out.push(
+            Event::Theme(DesktopTheme::parse(&value["payload"]["desktopTheme"])),
+        ),
+        Some("providerStatuses") => {
+            let models = parse_models(&value["payload"]);
+            if !models.is_empty() {
+                out.push(Event::Models(models));
+            }
+            out.push(Event::Limits(usage::parse_limits(&value["payload"])));
+        }
+        _ => {}
+    }
+    out.into_iter().all(|event| events.send(event).is_ok())
 }
 
 fn parse_host(value: &Value) -> Option<HostLoad> {
@@ -684,6 +998,19 @@ pub fn run(
         .pending
         .insert(config_id.clone(), Pending::Config);
     connection.request(config_id, "server.getConfig", json!({}))?;
+    let stream_id = connection.fresh_id();
+    connection
+        .pending
+        .insert(stream_id.clone(), Pending::ConfigStream);
+    connection.request(
+        stream_id,
+        "subscribeServerConfig",
+        json!({
+            "omitKeybindings": true,
+            "workspaceSnapshotsOnDemand": true,
+            "providerCatalogsOnDemand": true,
+        }),
+    )?;
     let mut last_ping = Instant::now();
     let mut last_host = Instant::now() - HOST_EVERY;
     loop {
@@ -767,6 +1094,8 @@ enum Pending {
     Dispatch,
     Host,
     Config,
+    /// `subscribeServerConfig`: theme, limits and models as they change.
+    ConfigStream,
     /// `thread.create`; the first message goes out once it succeeded.
     Create {
         thread_id: String,
@@ -965,6 +1294,23 @@ impl Connection {
                     }),
                 )?;
             }
+            Command::SetInteractionMode {
+                thread_id,
+                interaction_mode,
+            } => {
+                let id = self.fresh_id();
+                self.pending.insert(id.clone(), Pending::Dispatch);
+                self.request(
+                    id,
+                    "orchestration.dispatchCommand",
+                    json!({
+                        "type": "thread.interaction-mode.set",
+                        "commandId": uuid(),
+                        "threadId": thread_id,
+                        "interactionMode": interaction_mode,
+                    }),
+                )?;
+            }
             Command::Stop { thread_id } => {
                 let id = self.fresh_id();
                 self.pending.insert(id.clone(), Pending::Dispatch);
@@ -1021,6 +1367,24 @@ impl Connection {
                     }
                 }
                 self.send(json!({ "_tag": "Ack", "requestId": id }))?;
+                if let Some(Pending::ConfigStream) = self.pending.get(&id) {
+                    for value in frame["values"].as_array().into_iter().flatten() {
+                        if !config_event(value, events) {
+                            return Ok(false);
+                        }
+                    }
+                }
+                if let Some(Pending::Call(key)) = self.pending.get(&id)
+                    && let Some(value) = frame["values"].as_array().and_then(|values| values.last())
+                    && events
+                        .send(Event::Reply {
+                            key: key.clone(),
+                            result: Ok(value.clone()),
+                        })
+                        .is_err()
+                {
+                    return Ok(false);
+                }
                 if shell_changed && events.send(Event::Shell(self.shell.view())).is_err() {
                     return Ok(false);
                 }
@@ -1057,7 +1421,13 @@ impl Connection {
                         }
                     }
                     Some(Pending::Config) if !failed => {
-                        let _ = events.send(Event::Models(parse_models(&frame["exit"]["value"])));
+                        let config = &frame["exit"]["value"];
+                        let _ = events.send(Event::Models(parse_models(config)));
+                        let _ = events.send(Event::Server(parse_server_info(config)));
+                        let _ = events.send(Event::Theme(DesktopTheme::parse(
+                            &config["settings"]["desktopTheme"],
+                        )));
+                        let _ = events.send(Event::Limits(usage::parse_limits(config)));
                     }
                     Some(Pending::ChatStart) => {
                         let value = &frame["exit"]["value"];
@@ -1266,6 +1636,7 @@ fn apply_chat(chat: &mut ChatState, item: &Value) -> bool {
                 .unwrap_or_default()
                 .to_owned();
             chat.view.messages = messages;
+            chat.view.context = context_usage(projection);
             chat.view.loaded = true;
             chat.reload_at = None;
             true
@@ -1399,6 +1770,7 @@ impl ShellState {
                     id: text(project, "id"),
                     title: text(project, "title"),
                     archived: !project["archivedAt"].is_null(),
+                    workspace_root: text(project, "workspaceRoot"),
                     default_model: project
                         .get("defaultModelSelection")
                         .filter(|value| value.is_object())
@@ -1413,6 +1785,54 @@ impl ShellState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_tokens_print_as_the_web_app() {
+        assert_eq!(format_context_tokens(950.0), "950");
+        assert_eq!(format_context_tokens(9_540.0), "9.5k");
+        assert_eq!(format_context_tokens(128_000.0), "128k");
+        assert_eq!(format_context_tokens(1_000_000.0), "1m");
+        assert_eq!(parse_context_window("200k"), Some(200_000.0));
+        assert_eq!(parse_context_window("1M"), Some(1_000_000.0));
+        assert_eq!(parse_context_window("auto"), None);
+        assert_eq!(context_bar(None, None), ("0 / ~200k".into(), 0.0));
+        let usage = ContextUsage { used_tokens: 50_000.0, max_tokens: Some(400_000.0) };
+        assert_eq!(context_bar(Some(&usage), Some(200_000.0)), ("50k / 200k".into(), 25.0));
+        assert_eq!(context_bar(Some(&usage), None), ("50k / 400k".into(), 13.0));
+    }
+
+    #[test]
+    fn context_usage_takes_the_newest_report_unless_a_compaction_came_later() {
+        let projection = json!({
+            "thread": {"activeProviderThreadId": "pt"},
+            "providerThreads": [{"id": "pt", "updatedAt": "2026-01-01T00:00:00Z",
+                "contextUsage": {"usedTokens": 10, "maxTokens": 100}}],
+            "runs": [], "attempts": [],
+            "providerTurns": [
+                {"providerThreadId": "pt", "tokenUsage": {"usedTokens": 30000, "maxTokens": 200000, "updatedAt": "2026-01-01T00:00:05Z"}},
+                {"providerThreadId": "pt", "tokenUsage": {"usedTokens": 20000, "maxTokens": 200000, "updatedAt": "2026-01-01T00:00:02Z"}},
+                {"providerThreadId": "old", "tokenUsage": {"usedTokens": 99999, "updatedAt": "2026-01-01T00:00:09Z"}}
+            ],
+            "visibleTurnItems": []
+        });
+        assert_eq!(
+            context_usage(&projection),
+            Some(ContextUsage { used_tokens: 30_000.0, max_tokens: Some(200_000.0) })
+        );
+        let mut compacted = projection.clone();
+        compacted["visibleTurnItems"] = json!([{"position": 3, "item": {"type": "compaction",
+            "status": "completed", "afterTokenCount": 4000, "completedAt": "2026-01-01T00:00:07Z"}}]);
+        assert_eq!(
+            context_usage(&compacted),
+            Some(ContextUsage { used_tokens: 4_000.0, max_tokens: Some(200_000.0) })
+        );
+        let mut provider_only = projection.clone();
+        provider_only["providerTurns"] = json!([]);
+        assert_eq!(
+            context_usage(&provider_only),
+            Some(ContextUsage { used_tokens: 10.0, max_tokens: Some(100.0) })
+        );
+    }
 
     #[test]
     fn pairing_links() {

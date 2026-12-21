@@ -11,11 +11,11 @@ import type {
 } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
-import { msg, useGT, useMessages } from "gt-react";
+import { mSource as m, msg, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, GaugeIcon, ListTodoIcon, WorkflowIcon } from "lucide-react";
 import { type ReactNode, useRef } from "react";
 
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import {
   Menu,
@@ -47,6 +47,7 @@ import {
   type TraitsSelectionInput,
   ULTRATHINK_IN_BODY_NOTE,
   useTraitsSelection,
+  ReasoningSlider,
 } from "./TraitsPicker";
 import { useComposerMenuState } from "./useComposerMenuState";
 
@@ -152,7 +153,6 @@ export function describeComposerEffort(
               modelSelection,
               traits.reportedModelSelection,
             ) ?? (reasoning.id === "thinking" ? reasoning.label : null));
-  const fast = display.speedLabel === "Fast" || display.speedLabel === "Ultrafast";
   // Agent options such as modes live in the picker; the trigger adds only the context window.
   const contextWindow =
     visibility.contextWindowDescriptor &&
@@ -161,7 +161,7 @@ export function describeComposerEffort(
       modelSelection,
       traits.reportedModelSelection,
     );
-  if (!word && !glyph && !fast && !display.ultracode && !contextWindow)
+  if (!word && !glyph && !display.speedIcon && !display.ultracode && !contextWindow)
     return { suffix: null, detail: display.label };
   return {
     detail: display.label,
@@ -180,7 +180,7 @@ export function describeComposerEffort(
         ) : glyph ? (
           <EffortGlyph count={glyph.count} filled={glyph.filled} size={size} />
         ) : null}
-        {fast ? <FastBolt ultra={display.speedLabel === "Ultrafast"} /> : null}
+        {display.speedIcon ? <FastBolt ultra={display.speedIcon === "ultrafast"} /> : null}
         {display.ultracode ? (
           <WorkflowIcon aria-hidden="true" data-composer-control-icon className="size-3" />
         ) : null}
@@ -240,7 +240,7 @@ function OptionChoiceText(props: {
   );
 }
 
-/** The model's reasoning levels, listed inline: they are what this menu is opened for most. */
+/** The model's reasoning levels as a stop track: they are what this menu is opened for most. */
 function EffortSection(props: { control: ColumnControl; traits: TraitsSelection }) {
   const gt = useGT();
   const messages = useMessages();
@@ -275,24 +275,18 @@ function EffortSection(props: { control: ColumnControl; traits: TraitsSelection 
           ))}
         </MenuRadioGroup>
       ) : (
-        <MenuRadioGroup
+        <ReasoningSlider
+          choices={selectableProviderOptionChoices(control.descriptor)}
           value={traits.selectValue(control.descriptor)}
-          onValueChange={(value: string) => {
+          disabled={Boolean(locked)}
+          modelLabel={traits.modelLabel}
+          label={control.descriptor.label}
+          onChange={(value) => {
             if (value !== traits.selectValue(control.descriptor)) {
               traits.changeSelect(control.descriptor, value);
             }
           }}
-        >
-          {selectableProviderOptionChoices(control.descriptor).map((option) => (
-            <MenuRadioItem key={option.id} value={option.id} disabled={locked}>
-              <OptionChoiceText
-                label={option.label}
-                description={option.description}
-                isDefault={option.isDefault}
-              />
-            </MenuRadioItem>
-          ))}
-        </MenuRadioGroup>
+        />
       )}
     </MenuGroup>
   );
@@ -368,7 +362,6 @@ function TraitsSections(props: { traits: TraitsSelectionInput }) {
             </MenuGroup>
           ) : null;
         })}
-        <MenuSeparator />
       </>
     );
   }
@@ -383,16 +376,13 @@ function TraitsSections(props: { traits: TraitsSelectionInput }) {
     ...(ultracodeToggle ? [{ kind: "boolean" as const, descriptor: ultracodeToggle }] : []),
     ...others,
   ];
+  // Separators only go between sections, never above the first or under the last.
   return (
     <>
-      {effort ? (
-        <>
-          <EffortSection control={effort} traits={traits} />
-          <MenuSeparator />
-        </>
-      ) : null}
+      {effort ? <EffortSection control={effort} traits={traits} /> : null}
       {options.length > 0 ? (
         <>
+          {effort ? <MenuSeparator /> : null}
           <MenuGroup>
             {options.map((control) =>
               control.kind === "boolean" ? (
@@ -410,7 +400,6 @@ function TraitsSections(props: { traits: TraitsSelectionInput }) {
               ),
             )}
           </MenuGroup>
-          <MenuSeparator />
         </>
       ) : null}
     </>
@@ -460,12 +449,13 @@ export function ComposerEffortModeSections(
   return (
     <div className="flex w-72 max-w-[calc(100vw-2rem)] flex-col">
       {part !== "mode" && props.traits ? <TraitsSections traits={props.traits} /> : null}
+      {part === "both" && props.traits ? <MenuSeparator /> : null}
       {part !== "effort" ? <ModeSection {...props} /> : null}
     </div>
   );
 }
 
-/** Opened by composer.effort or composer.mode: focus the checked level or mode. */
+/** Opened by composer.effort or composer.mode: focus the effort slider or the checked mode. */
 export function focusEffortModeTarget(open: boolean, trigger: HTMLElement | null): void {
   const target = takeOpenTarget(trigger);
   if (!open || !target) return;
@@ -476,7 +466,11 @@ export function focusEffortModeTarget(open: boolean, trigger: HTMLElement | null
       ? (popup?.querySelector("[data-composer-effort]") ??
         popup?.querySelector("[data-composer-permissions]"))
       : popup?.querySelector("[data-composer-permissions]");
-  section?.querySelector<HTMLElement>("[aria-checked='true']")?.focus({ preventScroll: true });
+  // The effort section is a slider; the permissions section focuses its checked mode.
+  (
+    section?.querySelector<HTMLElement>("[role='slider']") ??
+    section?.querySelector<HTMLElement>("[aria-checked='true']")
+  )?.focus({ preventScroll: true });
 }
 
 /**

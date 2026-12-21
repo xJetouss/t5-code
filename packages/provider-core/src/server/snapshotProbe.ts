@@ -229,7 +229,8 @@ export function providerModelsFromSettings(
     seen.add(entry.slug);
     customEntries.push({
       slug: entry.slug,
-      name: entry.name,
+      // T5 Code: OpenCode's custom-provider id is plumbing; show the model's own id.
+      name: entry.name.replace(/^t3custom\//, ""),
       isCustom: true,
       capabilities: entry.capabilities ?? customModelCapabilities,
     });

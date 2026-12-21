@@ -1,10 +1,6 @@
 // T5 Code: Settings → Routing. Which model handles which kind of task; "Other" is the fallback
 // when a provider's API fails.
-import {
-  IMPROVE_PROMPT_ROUTE_TASK,
-  type TaskRouting,
-  type TaskRoutingRoute,
-} from "@t3tools/contracts";
+import { type TaskRouting, type TaskRoutingRoute } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
@@ -60,7 +56,7 @@ export function TaskRoutingSettings() {
   const save = (next: Partial<TaskRouting>) =>
     updateSettings({ taskRouting: { ...routing, ...next } });
 
-  const setRoute = (task: RoutingTask | typeof IMPROVE_PROMPT_ROUTE_TASK, value: string | null) => {
+  const setRoute = (task: RoutingTask, value: string | null) => {
     const others = routing.routes.filter((route) => route.task !== task);
     if (!value || value === NONE) {
       save({ routes: others });
@@ -72,7 +68,7 @@ export function TaskRoutingSettings() {
     save({ routes: [...others, route] });
   };
 
-  const valueFor = (task: RoutingTask | typeof IMPROVE_PROMPT_ROUTE_TASK) => {
+  const valueFor = (task: RoutingTask) => {
     const route = routing.routes.find((candidate) => candidate.task === task);
     return route ? `${route.instanceId}${SEPARATOR}${route.model}` : NONE;
   };
@@ -153,31 +149,6 @@ export function TaskRoutingSettings() {
             }
           />
         ))}
-      </SettingsSection>
-
-      <SettingsSection id="routing-improve-prompt" title={gt`Improve prompt`}>
-        <SettingsRow
-          title={gt`Model that improves prompts`}
-          description={gt`Select text in the composer, right-click and choose Improve prompt: this model rewrites it.`}
-          control={
-            <Select
-              value={valueFor(IMPROVE_PROMPT_ROUTE_TASK)}
-              onValueChange={(value) => setRoute(IMPROVE_PROMPT_ROUTE_TASK, value)}
-            >
-              <SelectTrigger size="sm" className="min-w-56" aria-label={gt`Improve prompt model`}>
-                <SelectValue>{(value: string | null) => labelFor(value)}</SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem value={NONE}>
-                  <T>Not set (text generation model)</T>
-                </SelectItem>
-                {entries.map((entry) => (
-                  <ProviderModelGroup key={entry.instanceId} entry={entry} />
-                ))}
-              </SelectPopup>
-            </Select>
-          }
-        />
       </SettingsSection>
 
       <SettingsSection id="routing-test" title={gt`Try it`}>

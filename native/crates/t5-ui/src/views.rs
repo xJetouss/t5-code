@@ -10,9 +10,9 @@ use gpui::{
 
 use std::time::Duration;
 
-use crate::server::{Chat, Host, Request, Shell, Update};
+use crate::server::{Chat, Request, Shell, Update};
 use crate::text_input::{Submitted, TextInput};
-use crate::theme::{P, c};
+use crate::theme::{P, S, c};
 
 macro_rules! icon_path {
     ($name:literal) => {
@@ -23,15 +23,15 @@ macro_rules! icon_path {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Threads,
-    Workflows,
-    Agents,
     Chats,
-    /// The optional fifth tab: fine-tuning local models.
-    Training,
     /// Settings › Local models.
     LocalModels,
     /// Settings › Connections, with the Android app QR.
     Connections,
+    /// Settings › Labs: tabs.
+    Labs,
+    /// Subscription limits per provider.
+    Usage,
 }
 
 pub struct Workspace {
@@ -40,7 +40,6 @@ pub struct Workspace {
     search: Entity<TextInput>,
     status: String,
     pub(crate) shell: Shell,
-    host: Option<Host>,
     pub(crate) selected: Option<String>,
     pub(crate) chat: Option<Chat>,
     chat_scroll: gpui::ScrollHandle,
@@ -53,7 +52,8 @@ pub struct Workspace {
     pub(crate) access: &'static str,
     pub(crate) local: crate::local_views::LocalState,
     pub(crate) split: crate::split::SplitState,
-    pub(crate) training: crate::extra_views::TrainingState,
+    pub(crate) extras: crate::extra_views::ExtrasState,
+    pub(crate) usage: crate::usage_views::UsageState,
     pub(crate) tabs: crate::tabs::TabsState,
 }
 
@@ -81,7 +81,10 @@ impl Workspace {
                 let alive = this.update(cx, |this, cx| {
                     let showing = matches!(this.tab, Tab::Chats | Tab::LocalModels);
                     this.local.tick(showing, this.tab == Tab::Chats);
-                    this.training.tick(this.tab == Tab::Training);
+                    this.usage.tick(
+                        this.tab == Tab::Usage
+                            || (this.tab == Tab::Threads && this.selected.is_some()),
+                    );
                     if this.split.prune_windows(cx) {
                         this.sync_chats(cx);
                     }
@@ -94,13 +97,15 @@ impl Workspace {
                     for update in batch {
                         match update {
                             Update::Status(text) => this.status = text,
-                            Update::Connected => this.status = "Loading threads …".into(),
+                            Update::Connected => {
+                                this.status = "Loading threads …".into();
+                            }
                             Update::Shell(shell) => {
                                 this.status.clear();
                                 this.shell = shell;
                                 this.refresh_windows(cx);
                             }
-                            Update::Host(host) => this.host = Some(host),
+                            Update::Host(_) => {}
                             Update::Chat(chat) => {
                                 this.route_chat(&chat, cx);
                                 if this.selected.as_deref() == Some(chat.thread_id.as_str()) {
@@ -124,7 +129,7 @@ impl Workspace {
                             }
                             Update::Created(id) => this.select_thread(id, cx),
                             Update::Reply { key, result } => {
-                                if !this.training.reply(&key, &result) {
+                                if !this.usage.reply(&key, &result) {
                                     this.local.reply(&key, &result);
                                 }
                             }
@@ -150,14 +155,14 @@ impl Workspace {
         Self {
             split,
             local,
-            training: crate::extra_views::TrainingState::new(cx),
+            extras: crate::extra_views::ExtrasState::default(),
+            usage: crate::usage_views::UsageState::default(),
             tabs: crate::tabs::TabsState::default(),
             tab: Tab::Threads,
             main,
             search: cx.new(|cx| TextInput::new("Search threads", cx)),
             status: "Connecting to the T5 server …".into(),
             shell: Shell::default(),
-            host: None,
             selected: None,
             chat: None,
             chat_scroll: gpui::ScrollHandle::new(),
@@ -217,8 +222,9 @@ impl Workspace {
                     text,
                     model,
                     runtime_mode: self.access.to_owned(),
-                    interaction_mode: "default".into(),
+                    interaction_mode: if self.main.plan { "plan" } else { "default" }.into(),
                 });
+                self.main.plan = false;
             }
         }
         self.main.clear(cx);
@@ -226,7 +232,7 @@ impl Workspace {
     }
 
     /// The project a message without a selected thread starts a thread in.
-    fn new_thread_project(&self) -> Option<String> {
+    pub(crate) fn new_thread_project(&self) -> Option<String> {
         self.draft_project.clone().or_else(|| {
             self.shell
                 .projects
@@ -236,7 +242,7 @@ impl Workspace {
         })
     }
 
-    fn new_thread(&mut self, project_id: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn new_thread(&mut self, project_id: Option<String>, cx: &mut Context<Self>) {
         if self.selected.take().is_some() {
             self.sync_chats(cx);
         }
@@ -249,7 +255,13 @@ impl Workspace {
 
     /// The model the composer shows: the picked one, else the thread's, else the default.
     fn current_model_label(&self) -> String {
-        let selection = match &self.selected {
+        let selection = self.current_selection();
+        crate::composer::model_label(self.main.picked.as_ref(), selection.as_ref(), &self.models)
+    }
+
+    /// The model the main composer would send with when nothing is picked.
+    fn current_selection(&self) -> Option<serde_json::Value> {
+        match &self.selected {
             Some(id) => self
                 .shell
                 .threads
@@ -259,8 +271,7 @@ impl Workspace {
             None => self
                 .new_thread_project()
                 .and_then(|project| t5_client::default_model(&self.shell, &project, &self.models)),
-        };
-        crate::composer::model_label(self.main.picked.as_ref(), selection.as_ref(), &self.models)
+        }
     }
 
     /// The access mode the composer shows: the thread's, or the one for a new thread.
@@ -299,6 +310,7 @@ impl Workspace {
     /// Projects with their latest threads, filtered by the search field.
     fn project_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).text().to_lowercase();
+        let now = now_millis();
         let mut list = div().flex().flex_col().gap(px(2.));
         for project in self
             .shell
@@ -325,11 +337,13 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .text_size(px(13.))
+                    .h(px(32.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .text_size(px(14.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(icon(icon_path!("folder"), 14., P.muted_foreground))
+                    .text_color(c(S.muted_foreground))
+                    .child(icon(icon_path!("folder"), 16., S.muted_foreground))
                     .child(div().flex_1().truncate().child(project.title.clone()))
                     .child({
                         let project_id = project.id.clone();
@@ -340,8 +354,8 @@ impl Workspace {
                             .justify_center()
                             .size(px(22.))
                             .rounded(px(5.))
-                            .hover(|el| el.bg(c(P.sidebar_row_hover)))
-                            .child(icon(icon_path!("square-pen"), 13., P.muted_foreground))
+                            .hover(|el| el.bg(c(S.sidebar_row_hover)))
+                            .child(icon(icon_path!("square-pen"), 14., S.muted_foreground))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.new_thread(Some(project_id.clone()), cx);
                             }))
@@ -369,18 +383,16 @@ impl Workspace {
                         ))
                         .flex()
                         .items_center()
-                        .h(px(28.))
-                        .pl(px(28.))
-                        .pr(px(8.))
+                        .gap(px(10.))
+                        .h(px(36.))
+                        .pl(px(36.))
+                        .pr(px(10.))
                         .rounded(px(6.))
-                        .text_size(px(13.))
-                        .text_color(c(if selected {
-                            P.foreground
-                        } else {
-                            P.sidebar_foreground
-                        }))
-                        .when(selected, |el| el.bg(c(P.sidebar_row_active)))
-                        .hover(|el| el.bg(c(P.sidebar_row_hover)))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(c(S.sidebar_foreground))
+                        .when(selected, |el| el.bg(c(S.sidebar_row_active)))
+                        .hover(|el| el.bg(c(S.sidebar_row_hover)))
                         .child(div().flex_1().min_w_0().truncate().child(
                             if thread.title.is_empty() {
                                 "New thread".to_owned()
@@ -388,6 +400,19 @@ impl Workspace {
                                 thread.title.clone()
                             },
                         ))
+                        .when(!hovered, |el| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .min_w(px(32.))
+                                    .flex()
+                                    .justify_end()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(c(S.secondary_label))
+                                    .child(relative_time(&thread.updated_at, now)),
+                            )
+                        })
                         .when(hovered, |el| {
                             el.child(
                                 crate::split::icon_button(
@@ -440,89 +465,93 @@ impl Workspace {
         list
     }
 
-    fn tab_button(
-        &self,
-        tab: Tab,
-        path: &'static str,
-        id: &'static str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let active = self.tab == tab;
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .rounded(px(6.))
-            .when(active, |el| el.bg(c(P.secondary)))
-            .hover(|el| el.bg(c(P.accent)))
-            .child(icon(
-                path,
-                14.,
-                if active {
-                    P.foreground
-                } else {
-                    P.muted_foreground
-                },
-            ))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.tab = tab;
-                cx.notify();
-            }))
-    }
-
+    /// The title bar: the T5 mark and history arrows over the sidebar, the segmented
+    /// "Threads | Chats" toggle, a drag area and the window buttons.
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let segment = |tab: Tab, id: &'static str, path: &'static str, label: &'static str| {
+            let active =
+                self.tab == tab || (tab == Tab::Threads && !matches!(self.tab, Tab::Chats));
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(10.))
+                .rounded(px(5.))
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .map(|el| {
+                    if active {
+                        el.bg(c(S.accent)).text_color(c(S.foreground)).shadow_xs()
+                    } else {
+                        el.text_color(c(S.muted_foreground))
+                            .hover(|el| el.text_color(c(S.foreground)))
+                    }
+                })
+                .child(icon(
+                    path,
+                    14.,
+                    if active {
+                        S.foreground
+                    } else {
+                        S.muted_foreground
+                    },
+                ))
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.tab = tab;
+                    cx.notify();
+                }))
+        };
         div()
             .flex()
             .items_center()
-            .h(px(36.))
+            .h(px(40.))
             .flex_shrink_0()
-            .bg(c(P.sidebar))
+            .bg(c(S.sidebar))
             .border_b_1()
-            .border_color(c(P.sidebar_border))
+            .border_color(c(S.sidebar_border))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .pl(px(12.))
+                    .pl(px(14.))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .mr(px(6.))
-                            .child("T5 Code"),
+                            .mr(px(8.))
+                            .child("T5"),
                     )
-                    .child(icon(icon_path!("arrow-left"), 14., P.muted_foreground))
-                    .child(div().w(px(6.)))
-                    .child(icon(icon_path!("arrow-right"), 14., P.muted_foreground))
-                    .child(div().w(px(1.)).h(px(16.)).mx(px(8.)).bg(c(P.border)))
-                    .child(self.tab_button(
-                        Tab::Threads,
-                        icon_path!("messages-square"),
-                        "tab-threads",
-                        cx,
-                    ))
-                    .child(self.tab_button(
-                        Tab::Workflows,
-                        icon_path!("calendar-days"),
-                        "tab-workflows",
-                        cx,
-                    ))
-                    .child(self.tab_button(Tab::Agents, icon_path!("bot"), "tab-agents", cx))
-                    .child(self.tab_button(
-                        Tab::Chats,
-                        icon_path!("message-circle"),
-                        "tab-chats",
-                        cx,
-                    ))
-                    .child(self.tab_button(
-                        Tab::Training,
-                        icon_path!("graduation-cap"),
-                        "tab-training",
-                        cx,
-                    )),
+                    .child(icon(icon_path!("arrow-left"), 14., S.muted_foreground))
+                    .child(div().w(px(8.)))
+                    .child(icon(icon_path!("arrow-right"), 14., S.muted_foreground))
+                    .child(div().w(px(1.)).h(px(16.)).mx(px(10.)).bg(c(S.border)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .p(px(2.))
+                            .rounded(px(7.))
+                            .bg(c(S.muted))
+                            .border_1()
+                            .border_color(c(S.border))
+                            .child(segment(
+                                Tab::Threads,
+                                "seg-threads",
+                                icon_path!("messages-square"),
+                                "Threads",
+                            ))
+                            .child(segment(
+                                Tab::Chats,
+                                "seg-chats",
+                                icon_path!("message-circle"),
+                                "Chats",
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -536,48 +565,79 @@ impl Workspace {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.tab;
+        let footer_button =
+            |id: &'static str, path: &'static str, tab: Tab, cx: &mut Context<Self>| {
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(32.))
+                    .rounded(px(6.))
+                    .hover(|el| el.bg(c(S.sidebar_row_hover)))
+                    .when(current == tab, |el| el.bg(c(S.sidebar_row_active)))
+                    .child(icon(path, 16., S.muted_foreground))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.tab = tab;
+                        cx.notify();
+                    }))
+            };
         div()
             .flex()
             .flex_col()
-            .w(px(272.))
+            .w(px(256.))
             .h_full()
             .flex_shrink_0()
-            .bg(c(P.sidebar))
+            .bg(c(S.sidebar))
+            .text_color(c(S.sidebar_foreground))
             .border_r_1()
-            .border_color(c(P.sidebar_border))
+            .border_color(c(S.sidebar_border))
             .p(px(8.))
-            .gap(px(6.))
-            .child(gauges(self.host))
+            .gap(px(4.))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .bg(c(P.input))
-                    .child(icon(icon_path!("search"), 14., P.muted_foreground))
-                    .child(div().flex_1().child(self.search.clone())),
-            )
-            .child(sidebar_row(
-                "new-thread",
-                icon_path!("square-pen"),
-                "New thread",
-            ))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(c(P.muted_foreground))
-                    .px(px(8.))
-                    .pt(px(8.))
-                    .child("All projects"),
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(8.))
+                            .h(px(32.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .text_size(px(14.))
+                            .hover(|el| el.bg(c(S.sidebar_row_hover)))
+                            .child(icon(icon_path!("search"), 16., S.muted_foreground))
+                            .child(div().flex_1().min_w_0().child(self.search.clone())),
+                    )
+                    .child(
+                        div()
+                            .id("new-thread")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.))
+                            .flex_shrink_0()
+                            .rounded(px(6.))
+                            .hover(|el| el.bg(c(S.sidebar_row_hover)))
+                            .child(icon(icon_path!("square-pen"), 16., S.muted_foreground))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.new_thread(None, cx);
+                            })),
+                    ),
             )
             .when(!self.status.is_empty(), |el| {
                 el.child(
                     div()
                         .px(px(8.))
+                        .pt(px(6.))
                         .text_size(px(13.))
-                        .text_color(c(P.muted_foreground))
+                        .text_color(c(S.muted_foreground))
                         .child(self.status.clone()),
                 )
             })
@@ -586,17 +646,28 @@ impl Workspace {
                     .id("projects")
                     .flex_1()
                     .min_h_0()
+                    .pt(px(6.))
                     .overflow_y_scroll()
                     .child(self.project_list(cx)),
             )
             .child(
                 div()
-                    .id("open-settings")
-                    .child(sidebar_row("settings", icon_path!("settings"), "Settings"))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.tab = Tab::LocalModels;
-                        cx.notify();
-                    })),
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .pt(px(4.))
+                    .child(footer_button(
+                        "open-settings",
+                        icon_path!("settings"),
+                        Tab::LocalModels,
+                        cx,
+                    ))
+                    .child(footer_button(
+                        "open-usage",
+                        icon_path!("chart-no-axes-column"),
+                        Tab::Usage,
+                        cx,
+                    )),
             )
     }
 
@@ -619,8 +690,8 @@ impl Workspace {
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_size(px(24.))
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(28.))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .child("What should we build?"),
                 )
                 .when_some(
@@ -636,45 +707,13 @@ impl Workspace {
                     },
                 )
                 .into_any_element(),
-            (Some(_), Some(chat)) if chat.loaded => {
-                let mut column = div()
-                    .mx_auto()
-                    .w_full()
-                    .max_w(px(768.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.))
-                    .py(px(20.))
-                    .px(px(24.));
-                if chat.messages.is_empty() {
-                    column = column.child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(c(P.muted_foreground))
-                            .child("No messages yet."),
-                    );
-                }
-                for message in &chat.messages {
-                    column = column.child(message_view(message));
-                }
-                div()
-                    .id("chat")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.chat_scroll)
-                    .child(column)
-                    .into_any_element()
-            }
-            (Some(_), _) => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(13.))
-                .text_color(c(P.muted_foreground))
-                .child("Loading the chat …")
-                .into_any_element(),
+            (Some(thread), chat) => crate::timeline::chat_body(
+                "chat",
+                true,
+                chat,
+                thread.status != "idle",
+                &self.chat_scroll,
+            ),
         };
         let running = thread.is_some_and(|thread| thread.status != "idle");
         div()
@@ -686,7 +725,10 @@ impl Workspace {
             .when_some(thread, |el, thread| {
                 // In split view the left half's close button sits at the header's right end.
                 let split = self.split.thread_id.is_some();
-                el.child(self.thread_header(Some(thread), running).when(split, |el| el.pr(px(48.))))
+                el.child(
+                    self.thread_header(Some(thread), running)
+                        .when(split, |el| el.pr(px(48.))),
+                )
             })
             .child(body)
             .when_some(self.failure.clone(), |el, failure| {
@@ -694,7 +736,7 @@ impl Workspace {
                     div()
                         .mx_auto()
                         .w_full()
-                        .max_w(px(768.))
+                        .max_w(px(crate::timeline::CHAT_MAX_WIDTH))
                         .px(px(24.))
                         .pb(px(6.))
                         .text_size(px(12.))
@@ -714,7 +756,12 @@ impl Workspace {
         running: bool,
     ) -> gpui::Div {
         let project = thread
-            .and_then(|thread| self.shell.projects.iter().find(|project| project.id == thread.project_id))
+            .and_then(|thread| {
+                self.shell
+                    .projects
+                    .iter()
+                    .find(|project| project.id == thread.project_id)
+            })
             .map(|project| project.title.trim().to_owned())
             .filter(|title| !title.is_empty());
         let title = thread
@@ -749,7 +796,12 @@ impl Workspace {
                                 .text_color(c(P.muted_foreground))
                                 .child(project),
                         )
-                        .child(div().text_color(c(P.muted_foreground)).opacity(0.5).child("/"))
+                        .child(
+                            div()
+                                .text_color(c(P.muted_foreground))
+                                .opacity(0.5)
+                                .child("/"),
+                        )
                     })
                     .child(
                         div()
@@ -778,7 +830,23 @@ impl Workspace {
             &self.main,
             &self.models,
             self.current_model_label(),
+            crate::composer::context_for(
+                self.main.picked.as_ref(),
+                self.current_selection().as_ref(),
+                &self.models,
+                self.chat
+                    .as_ref()
+                    .filter(|chat| Some(&chat.thread_id) == self.selected.as_ref()),
+            ),
             access,
+            match &self.selected {
+                Some(id) => self
+                    .shell
+                    .threads
+                    .iter()
+                    .any(|thread| &thread.id == id && thread.interaction_mode == "plan"),
+                None => self.main.plan,
+            },
             running,
             crate::composer::Actions {
                 state: |this: &mut Self| &mut this.main,
@@ -788,333 +856,17 @@ impl Workspace {
                     let thread = this.selected.clone();
                     this.set_access(thread, mode);
                 },
+                set_plan: |this, plan, _| match this.selected.clone() {
+                    Some(thread_id) => crate::server::send(Request::SetInteractionMode {
+                        thread_id,
+                        interaction_mode: if plan { "plan" } else { "default" }.into(),
+                    }),
+                    None => this.main.plan = plan,
+                },
             },
             cx,
         )
     }
-}
-
-/// One chat message: the user's on the right in a bubble, the agent's as plain text.
-/// Adds alpha 0x26 to an `0xRRGGBBAA` colour, for diff bands.
-fn tint(rgba: u32) -> gpui::Hsla {
-    c((rgba & 0xffff_ff00) | 0x26)
-}
-
-/// A tool row: status mark, what ran, then output, a plan or the diff.
-fn tool_view(tool: &t5_client::ToolCall) -> AnyElement {
-    use t5_client::{DiffLine, ToolKind};
-    let failed = tool.status == "failed" || tool.status == "declined";
-    let running = tool.status == "inProgress" || tool.status == "in_progress";
-    let mono = |el: gpui::Div| {
-        el.font_family("Consolas")
-            .text_size(px(12.))
-            .line_height(px(18.))
-    };
-    let mut header = div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .text_size(px(13.))
-        .text_color(c(P.muted_foreground));
-    if tool.kind != ToolKind::Notice {
-        header = header.child(
-            div()
-                .text_color(c(if failed {
-                    P.destructive
-                } else {
-                    P.muted_foreground
-                }))
-                .child(if failed {
-                    "✕"
-                } else if running {
-                    "◌"
-                } else {
-                    "✓"
-                }),
-        );
-    }
-    if !tool.title.is_empty() {
-        header = header.child(
-            div()
-                .font_weight(FontWeight::MEDIUM)
-                .child(tool.title.clone()),
-        );
-    }
-    let detail = div()
-        .min_w_0()
-        .truncate()
-        .text_color(c(if tool.title == "Error" {
-            P.destructive
-        } else {
-            P.foreground
-        }))
-        .child(tool.detail.lines().next().unwrap_or_default().to_owned());
-    header = header.child(if tool.kind == ToolKind::Command {
-        mono(detail)
-    } else {
-        detail
-    });
-    if tool.kind == ToolKind::FileChange {
-        header = header
-            .child(
-                div()
-                    .text_color(c(P.success))
-                    .child(format!("+{}", tool.additions)),
-            )
-            .child(
-                div()
-                    .text_color(c(P.destructive))
-                    .child(format!("−{}", tool.deletions)),
-            );
-    }
-    let mut column = div().flex().flex_col().gap(px(4.)).child(header);
-    match tool.kind {
-        ToolKind::Command if !tool.output.is_empty() => {
-            column = column.child(
-                mono(div())
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .bg(c(P.muted))
-                    .text_color(c(P.muted_foreground))
-                    .child(tool.output.clone()),
-            );
-        }
-        ToolKind::Todo => {
-            column = column.child(
-                div()
-                    .text_size(px(13.))
-                    .pl(px(18.))
-                    .child(tool.output.clone()),
-            );
-        }
-        ToolKind::FileChange if !tool.diff.is_empty() => {
-            let mut lines = mono(div())
-                .flex()
-                .flex_col()
-                .py(px(4.))
-                .rounded(px(6.))
-                .bg(c(P.muted))
-                .overflow_hidden();
-            for diff in tool.diff.iter().take(200) {
-                let (text, color, band) = match diff {
-                    DiffLine::Hunk(text) => (text.clone(), P.info, None),
-                    DiffLine::Added(text) => {
-                        (format!("+ {text}"), P.foreground, Some(tint(P.success)))
-                    }
-                    DiffLine::Removed(text) => {
-                        (format!("- {text}"), P.foreground, Some(tint(P.destructive)))
-                    }
-                    DiffLine::Context(text) => (format!("  {text}"), P.muted_foreground, None),
-                };
-                lines = lines.child(
-                    div()
-                        .px(px(10.))
-                        .text_color(c(color))
-                        .when_some(band, |el, band| el.bg(band))
-                        .child(text),
-                );
-            }
-            if tool.diff.len() > 200 {
-                lines = lines.child(
-                    div()
-                        .px(px(10.))
-                        .text_color(c(P.muted_foreground))
-                        .child(format!("… {} more lines", tool.diff.len() - 200)),
-                );
-            }
-            column = column.child(lines);
-        }
-        _ => {}
-    }
-    column.into_any_element()
-}
-
-pub(crate) fn message_view(message: &t5_client::ChatMessage) -> AnyElement {
-    if let Some(tool) = &message.tool {
-        return tool_view(tool);
-    }
-    let text = if message.text.is_empty() && message.streaming {
-        "…".to_owned()
-    } else {
-        message.text.clone()
-    };
-    if message.role == "user" {
-        div()
-            .flex()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(px(600.))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(t5_theme::RADIUS_PX + 4.))
-                    .bg(c(P.secondary))
-                    .text_size(px(14.))
-                    .text_color(c(P.foreground))
-                    .child(text),
-            )
-            .into_any_element()
-    } else {
-        markdown_view(&text)
-    }
-}
-
-/// Spans as one wrapping text with bold, italic, code, link and strike styles.
-fn styled_spans(spans: &[t5_client::markdown::Span]) -> gpui::StyledText {
-    let mut text = String::new();
-    let mut highlights = Vec::new();
-    for span in spans {
-        let start = text.len();
-        text.push_str(&span.text);
-        let mut style = gpui::HighlightStyle::default();
-        if span.bold {
-            style.font_weight = Some(FontWeight::BOLD);
-        }
-        if span.italic {
-            style.font_style = Some(gpui::FontStyle::Italic);
-        }
-        if span.code {
-            style.background_color = Some(c(P.muted));
-        }
-        if span.link.is_some() {
-            style.color = Some(c(P.primary));
-            style.underline = Some(gpui::UnderlineStyle {
-                thickness: px(1.),
-                ..Default::default()
-            });
-        }
-        if span.strike {
-            style.strikethrough = Some(gpui::StrikethroughStyle {
-                thickness: px(1.),
-                ..Default::default()
-            });
-        }
-        if style != gpui::HighlightStyle::default() {
-            highlights.push((start..text.len(), style));
-        }
-    }
-    gpui::StyledText::new(text).with_highlights(highlights)
-}
-
-/// An answer's Markdown: headings, paragraphs, lists, quotes, code blocks, rules and tables.
-fn markdown_view(text: &str) -> AnyElement {
-    use t5_client::markdown::Block;
-    let mut column = div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .text_size(px(14.))
-        .line_height(px(22.))
-        .text_color(c(P.foreground));
-    for block in t5_client::markdown::parse(text) {
-        let element: AnyElement = match block {
-            Block::Paragraph(spans) => div().child(styled_spans(&spans)).into_any_element(),
-            Block::Heading(level, spans) => div()
-                .text_size(px(match level {
-                    1 => 20.,
-                    2 => 17.,
-                    _ => 15.,
-                }))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(styled_spans(&spans))
-                .into_any_element(),
-            Block::ListItem {
-                marker,
-                depth,
-                spans,
-            } => div()
-                .flex()
-                .gap(px(6.))
-                .pl(px(depth as f32 * 18.))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(c(P.muted_foreground))
-                        .child(marker),
-                )
-                .child(div().flex_1().child(styled_spans(&spans)))
-                .into_any_element(),
-            Block::Quote(spans) => div()
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(c(P.border))
-                .text_color(c(P.muted_foreground))
-                .child(styled_spans(&spans))
-                .into_any_element(),
-            Block::Code { text, .. } => div()
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(t5_theme::RADIUS_PX))
-                .bg(c(P.muted))
-                .font_family("Consolas")
-                .text_size(px(13.))
-                .line_height(px(19.))
-                .child(text)
-                .into_any_element(),
-            Block::Rule => div().h(px(1.)).bg(c(P.border)).into_any_element(),
-            Block::Table(rows) => {
-                let mut table = div()
-                    .flex()
-                    .flex_col()
-                    .border_1()
-                    .border_color(c(P.border))
-                    .rounded(px(6.));
-                for (index, row) in rows.into_iter().enumerate() {
-                    let mut line = div()
-                        .flex()
-                        .when(index > 0, |el| el.border_t_1().border_color(c(P.border)));
-                    for cell in row {
-                        line = line.child(
-                            div()
-                                .flex_1()
-                                .px(px(10.))
-                                .py(px(4.))
-                                .when(index == 0, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                .child(styled_spans(&cell)),
-                        );
-                    }
-                    table = table.child(line);
-                }
-                table.into_any_element()
-            }
-        };
-        column = column.child(element);
-    }
-    column.into_any_element()
-}
-
-fn page(title: &'static str, path: &'static str, text: &'static str) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .h_full()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(48.))
-                .px(px(20.))
-                .border_b_1()
-                .border_color(c(P.border))
-                .child(icon(path, 16., P.foreground))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
-                ),
-        )
-        .child(
-            div()
-                .p(px(20.))
-                .text_size(px(13.))
-                .text_color(c(P.muted_foreground))
-                .child(text),
-        )
-        .into_any_element()
 }
 
 /// A Windows caption button; the glyphs are Segoe Fluent Icons, as in Windows 11's own.
@@ -1145,21 +897,6 @@ pub(crate) fn caption(
         .child(glyph)
 }
 
-fn sidebar_row(id: &'static str, path: &'static str, label: &'static str) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .h(px(30.))
-        .px(px(8.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .hover(|el| el.bg(c(P.sidebar_row_hover)))
-        .child(icon(path, 14., P.foreground))
-        .child(label)
-}
-
 pub(crate) fn pill(path: &'static str, label: impl Into<gpui::SharedString>) -> impl IntoElement {
     let label: gpui::SharedString = label.into();
     div()
@@ -1177,56 +914,25 @@ pub(crate) fn pill(path: &'static str, label: impl Into<gpui::SharedString>) -> 
         .child(icon(icon_path!("chevron-down"), 12., P.muted_foreground))
 }
 
-/// The GPU (or CPU) and RAM load above the sidebar, as in the web app's `HostUsageGauges`.
-fn gauges(host: Option<Host>) -> impl IntoElement {
-    let gauge = |path: &'static str, label: &'static str, value: f32| {
-        let tone = if value >= 0.9 {
-            P.destructive
-        } else if value >= 0.75 {
-            P.warning
-        } else {
-            P.foreground
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(icon(path, 14., P.muted_foreground))
-            .child(
-                // A bar in place of the web app's ring.
-                div()
-                    .w(px(28.))
-                    .h(px(4.))
-                    .rounded_full()
-                    .bg(c(P.muted))
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .w(px(28. * value.clamp(0., 1.)))
-                            .bg(c(tone)),
-                    ),
-            )
-            .child(format!("{label} {} %", (value * 100.).round() as i32))
+/// Milliseconds since the Unix epoch.
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+/// The sidebar's compact age, as `compactSidebarTimeLabel`: "now", "5m", "3h", "2d".
+pub(crate) fn relative_time(iso: &str, now: i64) -> String {
+    let Some(then) = t5_client::iso_millis(iso) else {
+        return String::new();
     };
-    let mut row = div()
-        .flex()
-        .items_center()
-        .gap(px(12.))
-        .px(px(8.))
-        .h(px(24.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(c(P.muted_foreground));
-    if let Some(host) = host {
-        if let Some(gpu) = host.gpu {
-            row = row.child(gauge(icon_path!("monitor"), "GPU", gpu));
-        } else if let Some(cpu) = host.cpu {
-            row = row.child(gauge(icon_path!("monitor"), "CPU", cpu));
-        }
-        row = row.child(gauge(icon_path!("memory-stick"), "RAM", host.ram));
+    let seconds = (now - then).max(0) / 1000;
+    match seconds {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
     }
-    row
 }
 
 impl Render for Workspace {
@@ -1237,20 +943,11 @@ impl Render for Workspace {
                 let left = self.threads_page(cx);
                 self.split_page(left, cx)
             }
-            Tab::Workflows => page(
-                "Workflows this week",
-                icon_path!("calendar-days"),
-                "Scheduled tasks by day, with the agent that runs each.",
-            ),
-            Tab::Agents => page(
-                "Agents",
-                icon_path!("bot"),
-                "Your agents, the agent store, and agents at work.",
-            ),
             Tab::Chats => self.chats_page(cx),
-            Tab::Training => self.training_page(cx),
             Tab::LocalModels => self.local_models_page(cx),
             Tab::Connections => self.connections_page(cx),
+            Tab::Labs => self.labs_page(cx),
+            Tab::Usage => self.usage_page(cx),
         };
         div()
             .flex()
@@ -1258,7 +955,7 @@ impl Render for Workspace {
             .size_full()
             .bg(c(P.background))
             .text_color(c(P.foreground))
-            .font_family("Segoe UI")
+            .font_family(crate::timeline::SANS)
             .child(self.title_bar(cx))
             .child(
                 div()
@@ -1273,7 +970,7 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .child(self.tabs_bar(cx))
+                            .children(self.tabs_bar(cx))
                             .child(
                                 div()
                                     .relative()
@@ -1286,5 +983,20 @@ impl Render for Workspace {
                             ),
                     ),
             )
+            .children(self.tab_menu(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sidebar_ages_are_compact() {
+        let now = t5_client::iso_millis("2026-12-17T12:00:00.000Z").unwrap();
+        let at = |iso| super::relative_time(iso, now);
+        assert_eq!(at("2026-12-17T11:59:30.000Z"), "now");
+        assert_eq!(at("2026-12-17T11:55:00.000Z"), "5m");
+        assert_eq!(at("2026-12-17T09:00:00.000Z"), "3h");
+        assert_eq!(at("2026-12-15T12:00:00.000Z"), "2d");
+        assert_eq!(at("not a date"), "");
     }
 }

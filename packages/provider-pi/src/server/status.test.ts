@@ -12,7 +12,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { checkPiProviderStatus } from "./status.ts";
+import { buildInitialPiProviderSnapshot, checkPiProviderStatus } from "./status.ts";
 
 const encoder = new TextEncoder();
 const decodeRpcRequest = Schema.decodeSync(
@@ -176,6 +176,9 @@ const settings = {
   enabled: true,
   binaryPath: "pi",
   launchArgs: "",
+  customProviderBaseUrl: "",
+  customProviderApiKey: "",
+  freeModelsOnly: true,
   customModels: [],
 } as const;
 
@@ -187,6 +190,24 @@ const BROKEN_ADVISORY = {
 } as const;
 
 describe("PiProvider", () => {
+  it.effect("offers Pi's own default model only outside a custom API", () =>
+    Effect.gen(function* () {
+      const plain = yield* buildInitialPiProviderSnapshot(settings);
+      const customApi = yield* buildInitialPiProviderSnapshot({
+        ...settings,
+        customProviderBaseUrl: "https://api.groq.com/openai/v1",
+      });
+      assert.include(
+        plain.models.map((model) => model.slug),
+        "default",
+      );
+      assert.notInclude(
+        customApi.models.map((model) => model.slug),
+        "default",
+      );
+    }),
+  );
+
   it.effect("reports a version the policy rates broken as an error", () =>
     Effect.gen(function* () {
       const snapshot = yield* checkPiProviderStatus(settings, undefined, undefined, () =>
@@ -368,6 +389,12 @@ describe("PiProvider", () => {
             ],
           },
           { provider: "anthropic", id: "claude-sonnet-4", reasoning: true },
+          {
+            provider: "anthropic",
+            api: "anthropic-messages",
+            id: "claude-opus-5-5",
+            reasoning: true,
+          },
         ],
       });
       const snapshot = yield* checkPiProviderStatus(settings).pipe(
@@ -394,6 +421,16 @@ describe("PiProvider", () => {
         descriptors("anthropic/claude-sonnet-4").map((descriptor) => descriptor.id),
         ["thinking"],
       );
+      assert.deepEqual(descriptors("anthropic/claude-opus-5-5")[1], {
+        id: "serviceTier",
+        label: "Service Tier",
+        type: "select",
+        options: [
+          { id: "default", label: "Standard", isDefault: true },
+          { id: "fast", label: "Fast" },
+        ],
+        currentValue: "default",
+      });
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

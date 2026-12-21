@@ -67,12 +67,15 @@ impl LocalState {
             .as_deref()
             .map(PlainChats::load)
             .unwrap_or_default();
-        let placeholder = if chats.active().map_or(chats.temporary_by_default, |chat| chat.temporary) {
+        let placeholder = if chats
+            .active()
+            .map_or(chats.temporary_by_default, |chat| chat.temporary)
+        {
             "Message (temporary chat)"
         } else {
             "Message"
         };
-        let chat_input = cx.new(|cx| TextInput::new(placeholder, cx));
+        let chat_input = cx.new(|cx| TextInput::new(placeholder, cx).multiline(1, true));
         cx.subscribe(&chat_input, |this, _, _: &Submitted, cx| {
             this.send_plain_chat(cx)
         })
@@ -186,7 +189,11 @@ impl LocalState {
     }
 
     fn sync_placeholder(&self, cx: &mut Context<Workspace>) {
-        let placeholder = if self.temporary() { "Message (temporary chat)" } else { "Message" };
+        let placeholder = if self.temporary() {
+            "Message (temporary chat)"
+        } else {
+            "Message"
+        };
         self.chat_input
             .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
     }
@@ -624,7 +631,9 @@ impl Workspace {
                                 if long_on {
                                     el.bg(c(P.primary)).text_color(c(P.primary_foreground))
                                 } else {
-                                    el.border_1().border_color(c(P.border)).hover(|el| el.bg(c(P.accent)))
+                                    el.border_1()
+                                        .border_color(c(P.border))
+                                        .hover(|el| el.bg(c(P.accent)))
                                 }
                             })
                             .child("Long context (256k to 1M)")
@@ -638,15 +647,15 @@ impl Workspace {
                     ),
             )
             .child(
-            div()
-                .px(px(8.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(c(P.border))
-                .bg(c(P.input))
-                .child(state.store_search.clone()),
-        );
+                div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(c(P.border))
+                    .bg(c(P.input))
+                    .child(state.store_search.clone()),
+            );
         if let Some(snapshot) = snapshot {
             let search = state.store_search.read(cx).text().to_owned();
             let entries = snapshot
@@ -672,7 +681,10 @@ impl Workspace {
                 div()
                     .px(px(20.))
                     .pt(px(12.))
-                    .child(crate::extra_views::settings_nav(crate::views::Tab::LocalModels, cx)),
+                    .child(crate::extra_views::settings_nav(
+                        crate::views::Tab::LocalModels,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -766,9 +778,14 @@ impl Workspace {
                                     .child(entry.parameters.clone())
                                     .child(format!("{} GB", local::gb(entry.size_gb)))
                                     .when_some(entry.context_label(), |el, (label, long)| {
-                                        el.child(div().when(long, |el| {
-                                            el.font_weight(FontWeight::MEDIUM).text_color(c(P.primary))
-                                        }).child(label))
+                                        el.child(
+                                            div()
+                                                .when(long, |el| {
+                                                    el.font_weight(FontWeight::MEDIUM)
+                                                        .text_color(c(P.primary))
+                                                })
+                                                .child(label),
+                                        )
                                     })
                                     .child(speed_label(&entry.plan)),
                             ),
@@ -981,7 +998,11 @@ impl Workspace {
                     .gap(px(8.))
                     .min_w_0()
                     .child(model_logo(option_logo(option), 16.))
-                    .child(div().truncate().child(format!("{} · {}", option.label, option.group))),
+                    .child(
+                        div()
+                            .truncate()
+                            .child(format!("{} · {}", option.label, option.group)),
+                    ),
                 None => div().child("Pick a model"),
             })
             .child(icon(icon_path!("chevron-down"), 12., P.muted_foreground))
@@ -1053,7 +1074,11 @@ impl Workspace {
                         .when(picked, |el| el.bg(c(P.accent)))
                         .hover(|el| el.bg(c(P.accent)))
                         .child(model_logo(option_logo(option), 16.))
-                        .child(div().truncate().child(format!("{} · {}", option.label, option.group)))
+                        .child(
+                            div()
+                                .truncate()
+                                .child(format!("{} · {}", option.label, option.group)),
+                        )
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.local.target_key = Some(key.clone());
                             if let Some(mut chat) = this.local.chats.active().cloned() {
@@ -1215,8 +1240,11 @@ impl Workspace {
                     .gap(px(8.))
                     .child(
                         div()
+                            .id("local-chat-text")
                             .flex_1()
                             .min_h(px(60.))
+                            .max_h(px(200.))
+                            .overflow_y_scroll()
                             .px(px(10.))
                             .py(px(8.))
                             .rounded(px(8.))
@@ -1265,7 +1293,10 @@ impl Workspace {
 
 /// The model id a chat option talks to (`target.model`).
 fn option_model_id(option: &ChatOption) -> String {
-    option.target["model"].as_str().unwrap_or_default().to_owned()
+    option.target["model"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn option_logo(option: &ChatOption) -> Option<std::sync::Arc<gpui::Image>> {
@@ -1296,7 +1327,7 @@ fn speed_badge(speed: f64) -> impl IntoElement {
 }
 
 /// The web `Switch`, small: a pill with a knob, primary when on.
-fn switch(on: bool) -> impl IntoElement {
+pub(crate) fn switch(on: bool) -> impl IntoElement {
     div()
         .flex()
         .items_center()
@@ -1305,11 +1336,12 @@ fn switch(on: bool) -> impl IntoElement {
         .p(px(2.))
         .rounded(px(9.))
         .when(on, |el| el.bg(c(P.primary)).justify_end())
-        .when(!on, |el| el.bg(c(P.input)).border_1().border_color(c(P.border)))
-        .child(
-            div()
-                .size(px(14.))
-                .rounded(px(7.))
-                .bg(c(if on { P.primary_foreground } else { P.background })),
-        )
+        .when(!on, |el| {
+            el.bg(c(P.input)).border_1().border_color(c(P.border))
+        })
+        .child(div().size(px(14.)).rounded(px(7.)).bg(c(if on {
+            P.primary_foreground
+        } else {
+            P.background
+        })))
 }

@@ -2,7 +2,6 @@
 // Hovering it lists every limit the provider reports.
 import type { ServerProviderUsageLimits } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { ActivityIcon } from "lucide-react";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -49,39 +48,8 @@ export function ComposerProviderLimit({
   );
   const capped = windows.filter((window) => window.uncapped !== true);
   if (!visible || windows.length === 0) return null;
-  // T5 Code: a provider without a cap (NVIDIA, Inception, Cloudflare, a broker…) still shows
-  // what went through it, as a counter instead of a ring.
-  if (capped.length === 0) {
-    const counter = windows[0];
-    const short = counter?.amountText?.split(" · ").at(-1) ?? null;
-    return (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <span
-              className="inline-flex h-7 shrink-0 cursor-default items-center gap-1 rounded-md px-1 text-xs text-muted-foreground tabular-nums"
-              aria-label={gt`Usage of the selected provider`}
-            />
-          }
-        >
-          <ActivityIcon className="size-3.5" aria-hidden />
-          {short ? <span>{short}</span> : null}
-        </TooltipTrigger>
-        <TooltipPopup>
-          <div className="flex flex-col gap-0.5 text-xs">
-            {windows.map((window) => (
-              <div key={window.id} className="flex justify-between gap-4">
-                <span>{window.label}</span>
-                <span className="tabular-nums text-muted-foreground">
-                  {window.amountText ?? ""}
-                </span>
-              </div>
-            ))}
-          </div>
-        </TooltipPopup>
-      </Tooltip>
-    );
-  }
+  // T5 Code: providers without a cap show nothing here; the Usage page lists their counts.
+  if (capped.length === 0) return null;
   const fullest = pickRelevantWindow(capped, model);
   const percent = fullest ? Math.round(fullest.usedPercent) : null;
   const tone =

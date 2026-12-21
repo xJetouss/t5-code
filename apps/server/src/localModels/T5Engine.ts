@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalFetch:off globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch, effecttsgo/global-timers -- Local model runtimes are plain Node: files, processes, HTTP and timers outside Effect.
 // T5 Code: T5 Engine, the built-in local model runner. It drives llama.cpp's llama-server (MIT,
 // github.com/ggml-org/llama.cpp) and plans every launch for this computer's memory tiers, the way
 // Strata and Splash do it on their platforms:
@@ -146,6 +146,8 @@ export interface GgufInfo {
   readonly expertCount: number | null;
   readonly expertUsedCount: number | null;
   readonly contextLength: number | null;
+  /** Multi-token-prediction layers shipped in the file (nextn), usable as a built-in drafter. */
+  readonly nextnLayers: number | null;
 }
 
 const ggufCache = new Map<string, { readonly mtime: number; readonly info: GgufInfo }>();
@@ -288,6 +290,7 @@ export function readGguf(path: string): GgufInfo | null {
       expertCount: numberKey("expert_count"),
       expertUsedCount: numberKey("expert_used_count"),
       contextLength: numberKey("context_length"),
+      nextnLayers: numberKey("nextn_predict_layers"),
     };
     ggufCache.set(path, { mtime: stat.mtimeMs, info });
     return info;
@@ -414,6 +417,18 @@ function kvGb(contextTokens: number, blocks: number): number {
   return (contextTokens * blocks * 2 * 1024) / GB;
 }
 
+/** An installed model of the same family, at most a sixth of the size, to draft tokens. */
+function draftModelFor(model: EngineModel, info: GgufInfo | null): EngineModel | null {
+  if (!info?.architecture || model.sizeBytes < 2.5 * GB) return null;
+  const family = info.architecture.replace(/moe$/i, "");
+  const candidates = engineModels().filter((other) => {
+    if (other.path === model.path || other.sizeBytes > model.sizeBytes / 6) return false;
+    const otherArch = readGguf(other.path)?.architecture?.replace(/moe$/i, "");
+    return otherArch === family;
+  });
+  return candidates.sort((a, b) => b.sizeBytes - a.sizeBytes)[0] ?? null;
+}
+
 function planLaunch(model: EngineModel, hardware: LocalHardware, help: string): LaunchPlan {
   const info = readGguf(model.path);
   const sizeGb = model.sizeBytes / GB;
@@ -469,6 +484,44 @@ function planLaunch(model: EngineModel, hardware: LocalHardware, help: string): 
       notes.push("8-bit KV cache");
     }
   }
+  // Speculative decoding, the way Basalt and Strata get their speed, on any GPU or the CPU:
+  // the model's own MTP layers, else a small model of the same family as drafter, else n-grams
+  // from the prompt and earlier answers (strong for code and agent loops).
+  if (has("--spec-type")) {
+    const draft = vram > 0 ? draftModelFor(model, info) : null;
+    if ((info?.nextnLayers ?? 0) > 0 && help.includes("draft-mtp")) {
+      args.push("--spec-type", "draft-mtp");
+      notes.push("MTP drafting");
+    } else if (draft && has("--model-draft")) {
+      args.push(
+        "--spec-type",
+        "draft-simple",
+        "-md",
+        draft.path,
+        "-ngld",
+        "99",
+        "--spec-draft-n-max",
+        "16",
+        "--spec-draft-n-min",
+        "0",
+        "--spec-draft-p-min",
+        "0.75",
+      );
+      if (has("--cache-type-k-draft")) args.push("-ctkd", "q8_0", "-ctvd", "q8_0");
+      notes.push(`drafts with ${draft.id}`);
+    } else if (help.includes("ngram-mod")) {
+      args.push("--spec-type", "ngram-mod");
+      notes.push("n-gram drafting");
+    }
+  }
+  if (vram === 0) {
+    // No graphics card: keep the weights in RAM when they fit, and give generation priority.
+    if (has("--mlock") && sizeGb * 1.2 < ramFree) args.push("--mlock");
+    if (has("--prio")) args.push("--prio", "2");
+  } else if (has("--ubatch-size")) {
+    // RTX 40 and similar: larger batches keep the tensor cores busy during prompt processing.
+    args.push("-b", "2048", "-ub", vram >= 12 ? "1024" : "512");
+  }
   if (has("--jinja")) args.push("--jinja");
   if (has("--cache-reuse")) args.push("--cache-reuse", "256");
   if (has("--no-webui")) args.push("--no-webui");
@@ -520,7 +573,7 @@ async function waitHealthy(target: Running, timeoutMs: number): Promise<void> {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
     if (target.child.exitCode !== null) {
-      throw new Error(`T5 Engine stopped while loading: ${target.log.slice(-600).trim()}`);
+      throw new Error(`llama.cpp stopped while loading: ${target.log.slice(-600).trim()}`);
     }
     try {
       const response = await fetch(`http://127.0.0.1:${BACKEND_PORT}/health`);
@@ -528,7 +581,7 @@ async function waitHealthy(target: Running, timeoutMs: number): Promise<void> {
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 400));
   }
-  throw new Error("T5 Engine took too long to load the model.");
+  throw new Error("llama.cpp took too long to load the model.");
 }
 
 async function ensureLoaded(model: EngineModel): Promise<Running> {
@@ -543,7 +596,7 @@ async function ensureLoaded(model: EngineModel): Promise<Running> {
   loading = (async () => {
     const exe = enginePath();
     if (!exe)
-      throw new Error("T5 Engine is not installed. Install it under Settings, Local models.");
+      throw new Error("llama.cpp is not installed. Install it under Settings, Local models.");
     stopEngine();
     const plan = planLaunch(model, hardwareSource(), engineHelp(exe));
     const child = NodeChildProcess.spawn(exe, plan.args, {
@@ -600,6 +653,90 @@ function readBody(request: NodeHttp.IncomingMessage): Promise<Buffer> {
   });
 }
 
+// ── Backend: the runtime behind the T5 Engine provider ────────────────────────────────────────
+
+interface Backend {
+  readonly id: string;
+  readonly origin: string;
+}
+
+function readBackend(): Backend | null {
+  try {
+    const saved = JSON.parse(NodeFS.readFileSync(STATE_FILE, "utf8")) as { backend?: Backend };
+    return saved.backend && typeof saved.backend.origin === "string" ? saved.backend : null;
+  } catch {
+    return null;
+  }
+}
+
+let backend: Backend | null = readBackend();
+
+/** Routes the T5 Engine provider to another runtime (null: T5 Engine's own llama.cpp). */
+export function setEngineBackend(next: Backend | null): void {
+  backend = next;
+  let saved: Record<string, unknown> = {};
+  try {
+    saved = JSON.parse(NodeFS.readFileSync(STATE_FILE, "utf8")) as Record<string, unknown>;
+  } catch {}
+  if (next) saved.backend = next;
+  else delete saved.backend;
+  NodeFS.mkdirSync(NodePath.dirname(STATE_FILE), { recursive: true });
+  NodeFS.writeFileSync(STATE_FILE, JSON.stringify(saved, null, 2));
+  if (next) stopEngine();
+}
+
+const engineBackendId = () => backend?.id ?? "t5engine";
+
+/** Starts a runtime that is not running yet (set by LocalModels, which knows where each lives). */
+let backendLauncher: ((id: string, origin: string) => Promise<boolean>) | null = null;
+export function setBackendLauncher(
+  launcher: (id: string, origin: string) => Promise<boolean>,
+): void {
+  backendLauncher = launcher;
+}
+
+/** Passes a request through to the chosen runtime unchanged, starting the runtime first. */
+async function proxyToBackend(
+  target: Backend,
+  request: NodeHttp.IncomingMessage,
+  response: NodeHttp.ServerResponse,
+  url: URL,
+): Promise<void> {
+  const body = request.method === "POST" ? await readBody(request) : Buffer.alloc(0);
+  await backendLauncher?.(target.id, target.origin).catch(() => false);
+  const origin = new URL(target.origin);
+  const path = url.pathname.startsWith("/v1") ? url.pathname : `/v1${url.pathname}`;
+  const upstream = NodeHttp.request(
+    {
+      host: origin.hostname,
+      port: Number(origin.port || 80),
+      method: request.method,
+      path: `${path}${url.search}`,
+      headers: {
+        "content-type": "application/json",
+        ...(body.length > 0 ? { "content-length": body.length } : {}),
+      },
+    },
+    (reply) => {
+      response.writeHead(reply.statusCode ?? 502, reply.headers);
+      reply.pipe(response);
+    },
+  );
+  upstream.on("error", () => {
+    if (!response.headersSent)
+      sendJson(response, 502, {
+        error: {
+          message: `${target.id} is not running at ${target.origin}. Start it, or switch back to llama.cpp.`,
+        },
+      });
+    else response.end();
+  });
+  request.on("close", () => {
+    if (!response.writableEnded) upstream.destroy();
+  });
+  upstream.end(body);
+}
+
 function findModel(id: string): EngineModel | null {
   const models = engineModels();
   return (
@@ -612,6 +749,11 @@ function findModel(id: string): EngineModel | null {
 
 async function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  const isHealth = url.pathname === "/health" || url.pathname === "/";
+  if (backend && !isHealth) {
+    await proxyToBackend(backend, request, response, url);
+    return;
+  }
   if (request.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/models")) {
     sendJson(response, 200, {
       object: "list",
@@ -628,7 +770,7 @@ async function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.Serv
     return;
   }
   if (request.method === "GET" && (url.pathname === "/health" || url.pathname === "/")) {
-    sendJson(response, 200, { status: "ok", engine: "T5 Engine" });
+    sendJson(response, 200, { status: "ok", engine: "Local models" });
     return;
   }
   if (request.method !== "POST") {
@@ -642,7 +784,7 @@ async function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.Serv
   } catch {}
   const model = modelId ? findModel(modelId) : (running?.model ?? engineModels()[0] ?? null);
   if (!model) {
-    sendJson(response, 404, { error: { message: `T5 Engine has no model named ${modelId}.` } });
+    sendJson(response, 404, { error: { message: `Local models has no model named ${modelId}.` } });
     return;
   }
   let engine: Running;
@@ -650,7 +792,9 @@ async function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.Serv
     engine = await ensureLoaded(model);
   } catch (cause) {
     sendJson(response, 503, {
-      error: { message: cause instanceof Error ? cause.message : "T5 Engine could not start." },
+      error: {
+        message: cause instanceof Error ? cause.message : "The local engine could not start.",
+      },
     });
     return;
   }
@@ -737,6 +881,7 @@ export function engineStatus(hardware: LocalHardware): LocalEngineStatus {
         ? `Example (${preview!.id}): ${plan.summary}`
         : null,
     lastError,
+    backend: engineBackendId(),
   };
 }
 
@@ -796,27 +941,40 @@ export async function installEngine(
       "Install llama.cpp (llama-server) with your package manager; T5 finds it on the PATH.",
     );
   }
-  progress(0, "Finding the newest llama.cpp release…");
-  const release = (await (
-    await fetch("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest", {
+  progress(0, "Finding the newest llama.cpp build…");
+  // "latest" is sometimes a tag without builds, so take the newest release that has one.
+  const releases = (await (
+    await fetch("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15", {
       headers: { accept: "application/vnd.github+json", "user-agent": "t5-code" },
     })
-  ).json()) as {
+  ).json()) as ReadonlyArray<{
     tag_name?: string;
     assets?: ReadonlyArray<{ name: string; browser_download_url: string }>;
-  };
-  const assets = release.assets ?? [];
+  }>;
   const nvidia = /nvidia|geforce|rtx|gtx|quadro/i.test(hardware.gpuName ?? "");
+  // CUDA 12.4 runs on every current NVIDIA driver; Vulkan covers AMD and Intel GPUs.
+  const mainPattern = nvidia
+    ? /^llama-.*-bin-win-cuda-12[.\d]*-x64\.zip$/i
+    : hardware.gpuName
+      ? /^llama-.*-bin-win-vulkan-x64\.zip$/i
+      : /^llama-.*-bin-win-cpu-x64\.zip$/i;
+  type Asset = { readonly name: string; readonly browser_download_url: string };
+  const list: ReadonlyArray<{ tag_name?: string; assets?: ReadonlyArray<Asset> }> = Array.isArray(
+    releases,
+  )
+    ? releases
+    : [];
+  const release = list.find((candidate) =>
+    (candidate.assets ?? []).some((asset) => mainPattern.test(asset.name)),
+  );
+  const assets: ReadonlyArray<Asset> = release?.assets ?? [];
   const pick = (pattern: RegExp) =>
     assets
       .filter((asset) => pattern.test(asset.name))
       .sort((a, b) => b.name.localeCompare(a.name))[0];
-  const main = nvidia
-    ? pick(/^llama-.*-bin-win-cuda-12[.\d]*-x64\.zip$/i)
-    : hardware.gpuName
-      ? pick(/^llama-.*-bin-win-vulkan-x64\.zip$/i)
-      : pick(/^llama-.*-bin-win-cpu-x64\.zip$/i);
-  if (!main) throw new Error("No llama.cpp build for this computer was found in the release.");
+  const main = pick(mainPattern);
+  if (!release || !main)
+    throw new Error("No llama.cpp build for this computer was found in the recent releases.");
   const runtime = nvidia ? pick(/^cudart-llama-bin-win-cuda-12[.\d]*-x64\.zip$/i) : undefined;
   const target = NodePath.join(engineDir(), release.tag_name ?? "latest");
   for (const asset of runtime ? [main, runtime] : [main]) {
@@ -824,7 +982,10 @@ export async function installEngine(
     await downloadFile(asset.browser_download_url, zip, progress, asset.name);
     progress(99, `Unpacking ${asset.name}…`);
     NodeFS.mkdirSync(target, { recursive: true });
-    const result = NodeChildProcess.spawnSync("tar", ["-xf", zip, "-C", target], {
+    // Windows' own bsdtar reads zip files; a Git or MSYS tar first on PATH does not.
+    const systemTar = NodePath.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+    const tar = NodeFS.existsSync(systemTar) ? systemTar : "tar";
+    const result = NodeChildProcess.spawnSync(tar, ["-xf", zip, "-C", target], {
       windowsHide: true,
       encoding: "utf8",
     });

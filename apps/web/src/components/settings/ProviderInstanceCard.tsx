@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { Spinner } from "~/components/ui/spinner";
 
 import {
@@ -41,7 +42,6 @@ import {
 import { cn } from "../../lib/utils";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { normalizeProviderAccentColor } from "../../providerInstances";
 import { resolveProviderInstanceLogo, sanitizeProviderLogoUrl } from "../../providerLogo";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -63,9 +63,9 @@ import {
   reconcileRowsDraft,
   seedRowsDraft,
 } from "./ProviderSettingsForm";
+import { CustomApiHarnessRow } from "./CustomApiHarnessRow";
 import { ProviderModelsSection } from "./ProviderModelsSection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
-import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
 import { PROVIDER_PRESENTATION } from "../usage/usageProviders";
 import { UsageAccessReads } from "../usage/UsageAccessReads";
@@ -119,12 +119,14 @@ type EnvironmentDraftRow = {
   readonly valueRedacted?: boolean;
 };
 
+let savedEnvironmentVariableRowId = 0;
+
 function makeEnvironmentDraftRow(
   variable: ProviderInstanceEnvironmentVariable,
-  index: number,
+  id: string,
 ): EnvironmentDraftRow {
   return {
-    id: `${index}:${variable.name}`,
+    id,
     name: variable.name,
     value: variable.value,
     sensitive: variable.sensitive,
@@ -141,8 +143,22 @@ function environmentRowBlocksPublish(row: EnvironmentDraftRow): boolean {
   );
 }
 
-const toEnvironmentDraftRows = (environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>) =>
-  environment.map(makeEnvironmentDraftRow);
+// A reseed gives each variable the id of the next unclaimed row with its current name, so another
+// tab's edit neither remounts a row mid-typing nor hands its typed value to another variable.
+function toEnvironmentDraftRows(
+  environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+  previousRows: ReadonlyArray<EnvironmentDraftRow> = [],
+) {
+  const unclaimed = [...previousRows];
+  return environment.map((variable) => {
+    const match = unclaimed.findIndex((row) => row.name === variable.name);
+    const [previous] = match < 0 ? [] : unclaimed.splice(match, 1);
+    return makeEnvironmentDraftRow(
+      variable,
+      previous?.id ?? `saved-env-${savedEnvironmentVariableRowId++}`,
+    );
+  });
+}
 
 function environmentValuesEqual(
   left: ProviderInstanceEnvironmentVariable["value"],
@@ -428,7 +444,7 @@ export function ProviderEnvironmentSection(props: {
     storedDraft,
     props.environment,
     providerEnvironmentsEqual,
-    toEnvironmentDraftRows,
+    (environment) => toEnvironmentDraftRows(environment, storedDraft.rows),
   );
   if (draft.rows !== storedDraft.rows) {
     // Keep rows the server never acknowledged, even across an external reseed.
@@ -916,7 +932,6 @@ export function ProviderInstanceCard({
   const urlAuthAction = liveProvider?.auth.action;
   const displayName =
     instance.displayName?.trim() || driverOption?.label || String(instance.driver);
-  const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const managedPolicy = useManagedPolicy(environmentId);
   const instanceLocks = managedInstanceLocks(managedPolicy, instance.driver, m);
   const managedDriverReason = isManagedDriverAllowed(managedPolicy, instance.driver)
@@ -938,7 +953,7 @@ export function ProviderInstanceCard({
         stackedThreadToast({
           type: "error",
           title: gt`Could not copy ${{ provider: providerName }} update command`,
-          description: error.message,
+          description: thrownErrorMessage(error, m) ?? error.message,
         }),
       );
     },
@@ -992,16 +1007,6 @@ export function ProviderInstanceCard({
   );
   const updateUsageAccess = (allowed: boolean) =>
     onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
-
-  const updateAccentColor = (value: string) => {
-    const normalized = normalizeProviderAccentColor(value);
-    const { accentColor: _omit, ...rest } = instance;
-    onUpdate(
-      normalized
-        ? ({ ...rest, accentColor: normalized } as ProviderInstanceConfig)
-        : (rest as ProviderInstanceConfig),
-    );
-  };
 
   // Fork: custom logo per instance; without one the website's favicon is shown.
   const updatePresentationField = (key: "logoUrl" | "websiteUrl", value: string) => {
@@ -1088,7 +1093,6 @@ export function ProviderInstanceCard({
     <ProviderInstanceIcon
       driverKind={driverKind ?? instance.driver}
       displayName={displayName}
-      accentColor={accentColor}
       acpRegistryAgentId={
         readConfigString(instance.config, "source") === "local"
           ? undefined
@@ -1100,10 +1104,9 @@ export function ProviderInstanceCard({
           ? undefined
           : (readConfigString(instance.config, "registryIconUrl") ?? undefined))
       }
-      showBadge={Boolean(accentColor) && instance.showBadge === true}
-      className="size-5"
+      className="h-5 min-w-5"
+      size="compact"
       iconClassName="size-4 text-foreground/80"
-      badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
     />
   );
 
@@ -1253,7 +1256,9 @@ export function ProviderInstanceCard({
         data-slot="settings-row"
         className={cn(
           "group relative flex min-h-18 items-center gap-3 px-3 py-3 transition-colors sm:px-4",
-          selected ? "bg-foreground/[0.06]" : "hover:bg-muted/25",
+          selected
+            ? "bg-foreground/[0.06] forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+            : "hover:bg-muted/25",
         )}
       >
         <div
@@ -1272,7 +1277,9 @@ export function ProviderInstanceCard({
           {titleIconNode}
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center gap-2">
-              <span className="truncate text-sm font-medium text-foreground">{displayName}</span>
+              <span dir="auto" className="truncate text-sm font-medium text-foreground">
+                {displayName}
+              </span>
               {versionLabel ? (
                 <code className="max-w-24 shrink-0 truncate text-xs text-muted-foreground">
                   {versionLabel}
@@ -1432,6 +1439,7 @@ export function ProviderInstanceCard({
       onChange={updateConfig}
       managed={instanceLocks && { keys: instanceLocks.configKeys, reason: instanceLocks.reason }}
       environmentId={environmentId}
+      providerInstanceId={instanceId}
     />
   ) : (
     <SettingsRow
@@ -1456,6 +1464,12 @@ export function ProviderInstanceCard({
     <>
       <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
         <SettingsRow title={gt`Status`} status={statusContent} />
+        <CustomApiHarnessRow
+          instanceId={instanceId}
+          instance={instance}
+          readOnly={readOnly}
+          onUpdate={onUpdate}
+        />
         <SettingsRow
           title={gt`Display name`}
           control={
@@ -1467,14 +1481,10 @@ export function ProviderInstanceCard({
                 readOnly && "opacity-50 select-none",
               )}
             >
-              <ProviderAccentColorPicker
-                layout="inline"
-                displayName={displayName}
-                value={accentColor}
-                onCommit={updateAccentColor}
-              />
               <DraftInput
                 id={`provider-instance-${instanceId}-display-name`}
+                aria-label={gt`Display name`}
+                dir="auto"
                 size="sm"
                 className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
                 value={instance.displayName ?? ""}
@@ -1483,25 +1493,6 @@ export function ProviderInstanceCard({
                 spellCheck={false}
               />
             </div>
-          }
-        />
-        <SettingsRow
-          title={gt`Colour badge`}
-          description={gt`Show the coloured short name (like OR or GR) on this provider's icon.`}
-          control={
-            <Switch
-              checked={instance.showBadge === true}
-              disabled={readOnly}
-              aria-label={gt`Colour badge`}
-              onCheckedChange={(checked) => {
-                const { showBadge: _omit, ...rest } = instance;
-                onUpdate(
-                  checked
-                    ? ({ ...rest, showBadge: true } as ProviderInstanceConfig)
-                    : (rest as ProviderInstanceConfig),
-                );
-              }}
-            />
           }
         />
         <SettingsRow

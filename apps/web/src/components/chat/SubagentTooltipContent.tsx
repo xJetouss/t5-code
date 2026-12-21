@@ -11,7 +11,7 @@ import {
   resolveSubagentMetadata,
   subagentDetailPreview,
 } from "@t3tools/client-runtime/state/subagent-display";
-import { readSelectedEffortValue } from "@t3tools/client-runtime/state/thread-execution";
+import { formatSelectedEffort } from "@t3tools/client-runtime/state/thread-execution";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { getTraitsSpeedDisplay, TraitsSpeedIcon } from "./TraitsSpeed";
 import { useGT, useMessages } from "gt-react";
@@ -29,7 +29,12 @@ import { ThreadHoverCard } from "../ThreadHoverCard";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
-import { deriveProviderInstanceEntries, shouldShowInstanceBadge } from "../../providerInstances";
+import {
+  brandProviderInstanceEntries,
+  deriveProviderInstanceEntries,
+  shouldShowInstanceBadge,
+} from "../../providerInstances";
+import { usePrimarySettings } from "../../hooks/useSettings";
 
 export function SubagentTooltipContent(props: {
   title: string;
@@ -53,6 +58,7 @@ export function SubagentTooltipContent(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const providerInstances = usePrimarySettings((settings) => settings.providerInstances);
   const childSelection =
     props.modelSelection ??
     (props.origin === "app_owned" ? props.childThread?.modelSelection : undefined);
@@ -79,7 +85,7 @@ export function SubagentTooltipContent(props: {
     childModel === modelSlug && childSelection?.instanceId === props.providerInstanceId
       ? childSelection
       : undefined;
-  const effort = readSelectedEffortValue(
+  const effort = formatSelectedEffort(
     matchingSelection,
     providerModel?.capabilities?.optionDescriptors,
   );
@@ -119,7 +125,11 @@ export function SubagentTooltipContent(props: {
         .find(Boolean)
     : undefined;
   const driver = props.provider?.driver ?? props.driver;
-  const entries = deriveProviderInstanceEntries(props.providers ?? []);
+  // Branded like every other provider icon, so a colour badge shows only where it is turned on.
+  const entries = brandProviderInstanceEntries(
+    deriveProviderInstanceEntries(props.providers ?? []),
+    { providerInstances },
+  );
   const entry = entries.find((candidate) => candidate.instanceId === props.provider?.instanceId);
   const showInstanceBadge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
   const working = ["running", "in_progress", "pending", "waiting"].includes(props.status);
@@ -138,11 +148,7 @@ export function SubagentTooltipContent(props: {
           <ProviderInstanceIcon
             driverKind={driver}
             displayName={entry?.displayName ?? props.provider?.displayName ?? driver}
-            accentColor={entry?.accentColor}
             acpRegistryIconUrl={props.provider?.iconUrl}
-            showBadge={showInstanceBadge && entry?.accentColor !== undefined}
-            badgeContent="none"
-            badgeClassName="h-2 min-w-2 px-0"
             iconClassName="size-3 shrink-0 opacity-60"
           />
         ) : (

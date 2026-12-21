@@ -1,30 +1,33 @@
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
-  BotIcon,
-  CalendarDaysIcon,
   ChartNoAxesColumnIcon,
-  GraduationCapIcon,
+  CodeXmlIcon,
+  CpuIcon,
   MessageCircleIcon,
-  MessagesSquareIcon,
   SettingsIcon,
+  StoreIcon,
 } from "lucide-react";
-import { useThreadTabsStore } from "../../threadTabsStore";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useOpenTabKey } from "../../hooks/useOpenTabKey";
+import { isHomeDraftOpen } from "../../homeDraft";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
   navigateHistory,
   useCanNavigateHistory,
   type HistoryDirection,
 } from "../../navigationHistory";
+import { hasMcpFailuresAtom } from "../../state/presentation";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
+import { PAGE_TAB_PREFIX, useThreadTabsStore } from "../../threadTabsStore";
+import { APP_BASE_NAME } from "../../branding";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -58,7 +61,6 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const gt = useGT();
-  const showTraining = useThreadTabsStore((state) => state.showTraining);
   const backdropVariant = resolveSidebarStageBackdropVariant(
     stageLabel,
     environmentIdentificationMode,
@@ -83,12 +85,12 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
           aria-label={gt`Toggle main sidebar`}
         />
       </div>
-      {/* One row that never wraps: on a narrow sidebar the brand shrinks first, so all four page
-          buttons stay visible (a wrapped row was clipped away, which hid Chats). */}
+      {/* One row that never wraps: on a narrow sidebar the brand shrinks first, so the Threads and
+          Chats toggle stays visible (a wrapped row was clipped away, which hid Chats). */}
       <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-nowrap items-center gap-x-2 overflow-hidden py-0.5">
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <SidebarBrand onBackdrop={backdropVariant !== null} />
-          <div className="hidden shrink-0 items-center md:flex">
+          <div className="ms-auto hidden shrink-0 items-center md:flex">
             {isElectron ? (
               <>
                 <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
@@ -99,13 +101,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
                 <span className="mx-0.5 h-4 w-px bg-border" aria-hidden />
               </>
             ) : null}
-            <TitlebarPageButton page="code" onBackdrop={backdropVariant !== null} />
-            <TitlebarPageButton page="workflows" onBackdrop={backdropVariant !== null} />
-            <TitlebarPageButton page="agents" onBackdrop={backdropVariant !== null} />
-            <TitlebarPageButton page="chats" onBackdrop={backdropVariant !== null} />
-            {showTraining ? (
-              <TitlebarPageButton page="training" onBackdrop={backdropVariant !== null} />
-            ) : null}
+            <TitlebarModeToggle />
           </div>
         </div>
         {pillLabel ? (
@@ -141,13 +137,10 @@ export function SidebarBrandWidthProbe({
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
         <SidebarBrandMark onBackdrop={false} />
-        <div
-          className={
-            isElectron
-              ? "w-[calc(5*var(--workspace-titlebar-control-size)+0.5rem)]"
-              : "w-[calc(3*var(--workspace-titlebar-control-size))]"
-          }
-        />
+        {isElectron ? (
+          <div className="w-[calc(2*var(--workspace-titlebar-control-size)+0.5rem)]" />
+        ) : null}
+        <TitlebarModeToggleView active="code" />
       </div>
     </div>
   );
@@ -197,70 +190,101 @@ function HistoryNavigationButton({
   );
 }
 
-/** T5 Code: the Threads, Workflows and Agents tabs beside the history arrows. */
-const TITLEBAR_PAGES = {
-  code: { to: "/", icon: MessagesSquareIcon },
-  workflows: { to: "/calendar", icon: CalendarDaysIcon },
-  agents: { to: "/agents", icon: BotIcon },
+const TITLEBAR_MODES = {
+  code: { to: "/", icon: CodeXmlIcon },
   chats: { to: "/chats", icon: MessageCircleIcon },
-  training: { to: "/training", icon: GraduationCapIcon },
 } as const;
 
-function TitlebarPageButton({
-  page,
-  onBackdrop,
-}: {
-  page: keyof typeof TITLEBAR_PAGES;
-  onBackdrop: boolean;
-}) {
+type TitlebarMode = keyof typeof TITLEBAR_MODES;
+
+/** T5 Code: the Threads and Chats switch beside the history arrows. */
+function TitlebarModeToggle() {
   const navigate = useNavigate();
-  const pathname = useLocation({ select: (location) => location.pathname });
-  const gt = useGT();
-  const label =
-    page === "code"
-      ? gt`Threads`
-      : page === "agents"
-        ? gt`Agents`
-        : page === "chats"
-          ? gt`Chats`
-          : page === "training"
-            ? gt`Training`
-            : gt`Workflows`;
-  const { to, icon: Icon } = TITLEBAR_PAGES[page];
-  const active =
-    page === "code"
-      ? !pathname.startsWith("/calendar") &&
-        !pathname.startsWith("/agents") &&
-        !pathname.startsWith("/chats") &&
-        !pathname.startsWith("/training")
-      : pathname.startsWith(to);
+  const openTabKey = useOpenTabKey();
+  const active = useLocation({
+    select: (location): TitlebarMode => (location.pathname.startsWith("/chats") ? "chats" : "code"),
+  });
   return (
-    <SharedTooltipTrigger
-      render={
-        <Button
-          aria-label={label}
-          aria-pressed={active}
-          className={cn(
-            "[-webkit-app-region:no-drag]",
-            onBackdrop && "relative top-auto translate-y-0",
-          )}
-          onClick={() => {
-            void navigate({ to });
-          }}
-          size="icon-xs"
-          variant={onBackdrop ? "media-navigation" : active ? "secondary" : "ghost"}
-        />
-      }
-      label={label}
-      side="bottom"
+    <TitlebarModeToggleView
+      active={active}
+      onSelect={(mode) => {
+        const tabs = useThreadTabsStore.getState();
+        // With tabs or a split, only the active pane's tab swaps; the other panes stay as they are.
+        if (tabs.enabled || tabs.panes.length > 1) {
+          openTabKey(tabs.switchMode(mode));
+          return;
+        }
+        void navigate({ to: TITLEBAR_MODES[mode].to });
+      }}
+      onMiddleClick={(mode) => {
+        const tabs = useThreadTabsStore.getState();
+        if (tabs.enabled && mode === "chats") {
+          tabs.openInBackground(`${PAGE_TAB_PREFIX}${TITLEBAR_MODES[mode].to}`);
+          return;
+        }
+        tabs.requestNewTab();
+        void navigate({ to: TITLEBAR_MODES[mode].to });
+      }}
+    />
+  );
+}
+
+function TitlebarModeToggleView(props: {
+  readonly active: TitlebarMode;
+  readonly onSelect?: (mode: TitlebarMode) => void;
+  readonly onMiddleClick?: (mode: TitlebarMode) => void;
+}) {
+  const gt = useGT();
+  const labels: Record<TitlebarMode, string> = { code: gt`Threads`, chats: gt`Chats` };
+  return (
+    <div
+      role="group"
+      aria-label={gt`Threads or chats`}
+      className="ms-1 flex h-7 shrink-0 items-center gap-0.5 rounded-lg border border-border/70 p-0.5 [-webkit-app-region:no-drag]"
     >
-      <Icon className="size-3.5" />
-    </SharedTooltipTrigger>
+      {(["chats", "code"] as const).map((mode) => {
+        const Icon = TITLEBAR_MODES[mode].icon;
+        const selected = props.active === mode;
+        return (
+          <SharedTooltipTrigger
+            key={mode}
+            label={labels[mode]}
+            side="bottom"
+            render={
+              <button
+                type="button"
+                aria-label={labels[mode]}
+                aria-pressed={selected}
+                className={cn(
+                  "flex size-6 items-center justify-center rounded-md outline-hidden transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  selected
+                    ? "bg-foreground/10 text-foreground"
+                    : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground",
+                )}
+                onClick={() => props.onSelect?.(mode)}
+                onMouseDown={(event) => {
+                  // Stops the browser's middle-click autoscroll.
+                  if (event.button === 1) event.preventDefault();
+                }}
+                onAuxClick={(event) => {
+                  if (event.button !== 1) return;
+                  event.preventDefault();
+                  props.onMiddleClick?.(mode);
+                }}
+              />
+            }
+          >
+            <Icon className={cn("size-3.5 shrink-0", selected && "text-primary")} aria-hidden />
+          </SharedTooltipTrigger>
+        );
+      })}
+    </div>
   );
 }
 
 function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
   const gt = useGT();
+  const router = useRouter();
   return (
     <Link
       aria-label={gt`T5 Code home`}
@@ -268,6 +292,12 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
         "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
         onBackdrop ? "text-white" : "text-foreground",
       )}
+      onClick={(event) => {
+        // Modified clicks open another tab or window.
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        // Home would replace itself with this same draft, leaving a duplicate Back stop.
+        if (isHomeDraftOpen(router)) event.preventDefault();
+      }}
       to="/"
     >
       <SidebarBrandMark onBackdrop={onBackdrop} />
@@ -275,18 +305,12 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
-function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
+function SidebarBrandMark(_props: { onBackdrop: boolean }) {
   return (
-    <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
-      <T3Wordmark aria-label="T5" className="h-[1cap] w-auto shrink-0" />
-      <span
-        className={cn(
-          "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
-          onBackdrop ? "text-white/70" : "text-muted-foreground",
-        )}
-      >
-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
-        {"Code"}
+    <span className="inline-flex min-w-0 items-center text-sm font-medium tracking-tight">
+      <T3Wordmark aria-hidden className="h-[1cap] w-auto shrink-0" />
+      <span className="ms-1.5 truncate">
+        {APP_BASE_NAME.replace(/^T5\s*/, "").replace(/\s*Electron$/, "")}
       </span>
     </span>
   );
@@ -323,6 +347,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const isOnUtilityPage = useLocation({
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
+  const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -334,10 +359,18 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   };
 
   const handleUsageClick = () => {
-    if (isMobile) {
-      setOpenMobile(false);
-    }
+    closeMobileSidebar();
     void navigate({ to: "/usage" });
+  };
+
+  const handleLocalModelsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/settings/local-models" });
+  };
+
+  const handleMarketClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/settings/mcp" });
   };
 
   const handleBackClick = () => {
@@ -346,7 +379,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   };
 
   return (
-    <SidebarMenu className="flex-row items-center">
+    // Keep room for undo and updates at the minimum sidebar width.
+    <SidebarMenu className="flex-row items-center @max-[14.5rem]:has-[[data-host-pressure]]:[&_[data-size=icon]]:max-w-6">
       {isOnUtilityPage ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
@@ -359,7 +393,17 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       ) : (
         <>
           <SidebarUtilityItem
-            icon={<SettingsIcon />}
+            icon={
+              <>
+                <SettingsIcon />
+                {hasMcpFailures ? (
+                  <span
+                    aria-hidden
+                    className="absolute right-1 top-1 size-2 rounded-full bg-warning ring-2 ring-sidebar"
+                  />
+                ) : null}
+              </>
+            }
             label={gt`Settings`}
             onClick={handleSettingsClick}
           />
@@ -368,24 +412,40 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             label={gt`Usage`}
             onClick={handleUsageClick}
           />
+          <SidebarUtilityItem
+            icon={<CpuIcon />}
+            label={gt`Local models`}
+            onClick={handleLocalModelsClick}
+          />
+          <SidebarUtilityItem
+            icon={<StoreIcon />}
+            label={gt`T5 Market`}
+            onClick={handleMarketClick}
+          />
         </>
       )}
       <SidebarThreadUndoNotice />
       <SidebarUpdatePill />
+      <SidebarHostPressureWarning />
     </SidebarMenu>
   );
 });
 
-export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+  isElectron,
+}: {
+  isElectron: boolean;
+}) {
   return (
-    <SidebarFooter>
+    <SidebarFooter className="@container">
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
-        <SidebarHostPressureWarning />
         <SidebarProviderUpdatePill />
         <SidebarUpdateArchitectureWarning />
       </div>
-      <SidebarUtilityMenu />
+      <div className={cn(isElectron && "drag-region")}>
+        <SidebarUtilityMenu />
+      </div>
     </SidebarFooter>
   );
 });

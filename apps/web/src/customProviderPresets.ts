@@ -2,6 +2,7 @@
 // OpenAI-compatible; Google AI Studio uses its own Gemini format. All run through OpenCode, so they
 // get its tools and skills.
 import { PRESET_LOGOS } from "./customProviderLogos";
+import { LOCAL_MODELS_LOGO } from "./localRuntimeLogos";
 
 export interface CustomProviderPreset {
   readonly id: string;
@@ -22,6 +23,15 @@ const FREELLM_LOGO = `data:image/svg+xml;base64,${btoa(
 )}`;
 
 export const CUSTOM_PROVIDER_PRESETS: ReadonlyArray<CustomProviderPreset> = [
+  {
+    id: "t5engine",
+    name: "Local models",
+    baseUrl: "http://127.0.0.1:11435/v1",
+    logo: LOCAL_MODELS_LOGO,
+    websiteUrl: "https://github.com/ggml-org/llama.cpp",
+    local: true,
+    note: "Every model on this PC under one provider. It runs on llama.cpp, Strata, Magnitude, Ollama, LM Studio or Jan; switch in the model picker.",
+  },
   {
     id: "freellm",
     name: "FreeLLMAPI",
@@ -54,14 +64,6 @@ export const CUSTOM_PROVIDER_PRESETS: ReadonlyArray<CustomProviderPreset> = [
     websiteUrl: "https://build.nvidia.com",
     keyUrl: "https://build.nvidia.com/settings/api-keys",
     note: "Free credits for many open models.",
-  },
-  {
-    id: "inception",
-    name: "Inception Labs",
-    baseUrl: "https://api.inceptionlabs.ai/v1",
-    websiteUrl: "https://www.inceptionlabs.ai",
-    keyUrl: "https://platform.inceptionlabs.ai",
-    note: "Mercury diffusion models: very fast code answers.",
   },
   {
     id: "cloudflare",
@@ -113,14 +115,6 @@ export const CUSTOM_PROVIDER_PRESETS: ReadonlyArray<CustomProviderPreset> = [
     keyUrl: "https://platform.deepseek.com/api_keys",
   },
   {
-    id: "together",
-    logo: logo("together"),
-    name: "Together AI",
-    baseUrl: "https://api.together.xyz/v1",
-    websiteUrl: "https://together.ai",
-    keyUrl: "https://api.together.ai/settings/api-keys",
-  },
-  {
     id: "xai",
     logo: logo("xai"),
     name: "xAI",
@@ -152,40 +146,6 @@ export const CUSTOM_PROVIDER_PRESETS: ReadonlyArray<CustomProviderPreset> = [
     websiteUrl: "https://ollama.com",
     local: true,
     note: "Local models. T5 starts Ollama when it is needed.",
-  },
-  {
-    id: "lmstudio",
-    logo: logo("lmstudio"),
-    name: "LM Studio",
-    baseUrl: "http://127.0.0.1:1234/v1",
-    websiteUrl: "https://lmstudio.ai",
-    local: true,
-    note: "T5 starts the LM Studio server when it is needed.",
-  },
-  {
-    id: "bionic",
-    logo: logo("bionic"),
-    name: "LM Studio Bionic",
-    baseUrl: "http://127.0.0.1:1234/v1",
-    websiteUrl: "https://lmstudio.ai",
-    local: true,
-    note: "The new LM Studio app. T5 starts Bionic when it is needed.",
-  },
-  {
-    id: "llamacpp",
-    name: "llama.cpp",
-    baseUrl: "http://127.0.0.1:8080/v1",
-    websiteUrl: "https://github.com/ggml-org/llama.cpp",
-    local: true,
-    note: "Any GGUF model: start llama-server -m model.gguf --jinja -c 32768.",
-  },
-  {
-    id: "jan",
-    name: "Jan",
-    baseUrl: "http://127.0.0.1:1337/v1",
-    websiteUrl: "https://jan.ai",
-    local: true,
-    note: "Local models. Turn on Jan's local API server first.",
   },
 ];
 

@@ -1,4 +1,11 @@
+/* oxlint-disable effecttsgo/node-builtin-import -- the paid-model cache is plain node:fs */
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
+
+import { OpenCodeSettings } from "../settings.ts";
 
 import {
   creditsFreeOnly,
@@ -8,6 +15,7 @@ import {
   parseModels,
   usableModels,
 } from "./customProvider.ts";
+import { isPaymentRequiredResponse, rememberPaidModel } from "./paidModels.ts";
 
 describe("custom provider", () => {
   const listing = {
@@ -36,6 +44,65 @@ describe("custom provider", () => {
       ).map((model) => model.id);
     expect(ids(true)).toEqual(["meta/llama:free", "img", "z"]);
     expect(ids(false)).toEqual(["meta/llama:free", "openai/gpt-5", "img", "z"]);
+  });
+
+  it("free models only keeps free models, and all not known paid when none is known free", () => {
+    const check = (data: ReadonlyArray<object>) => ({
+      checkedAt: "2026-12-03T10:00:00.000Z",
+      models: parseModels({ data }, false),
+      freeOnly: false,
+      credits: null,
+      usage: null,
+    });
+    const ids = (data: ReadonlyArray<object>) =>
+      usableModels(check(data), false, true).map((model) => model.id);
+    expect(
+      ids([
+        { id: "a", cost: { input: 0, output: 0 } },
+        { id: "b", name: "B (free)" },
+        { id: "c", is_free: true },
+        { id: "d", pricing: { prompt: "0.1", completion: "0.2" } },
+        { id: "e" },
+      ]),
+    ).toEqual(["a", "b", "c"]);
+    expect(ids([{ id: "d", pricing: { prompt: "0.1" } }, { id: "e" }])).toEqual(["e"]);
+  });
+
+  it("free models only hides models the API refused for want of payment", () => {
+    const base = "https://paid-memory.invalid/v1";
+    const home = process.env.T3CODE_HOME;
+    process.env.T3CODE_HOME = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t5-paid-"));
+    rememberPaidModel(base, "free/opus");
+    if (home === undefined) delete process.env.T3CODE_HOME;
+    else process.env.T3CODE_HOME = home;
+    const check = {
+      checkedAt: "2026-12-03T10:00:00.000Z",
+      models: parseModels({ data: [{ id: "free/opus" }, { id: "free/flash" }] }, false),
+      freeOnly: false,
+      credits: null,
+      usage: null,
+    };
+    expect(usableModels(check, false, true, `${base}/`).map((model) => model.id)).toEqual([
+      "free/flash",
+    ]);
+    expect(usableModels(check, false, false, base).map((model) => model.id)).toEqual([
+      "free/opus",
+      "free/flash",
+    ]);
+    expect(isPaymentRequiredResponse(402, "")).toBe(true);
+    expect(
+      isPaymentRequiredResponse(403, "This model is currently available only with a subscription"),
+    ).toBe(true);
+    expect(isPaymentRequiredResponse(429, "rate limited")).toBe(false);
+  });
+
+  it("turns free models only on for instances that never saved it", () => {
+    const decode = Schema.decodeUnknownSync(OpenCodeSettings);
+    expect(decode({ customProviderBaseUrl: "https://api.example.com/v1" }).freeModelsOnly).toBe(
+      true,
+    );
+    expect(decode({}).freeModelsOnly).toBe(true);
+    expect(decode({ freeModelsOnly: false }).freeModelsOnly).toBe(false);
   });
 
   it("reads OpenRouter credits", () => {
@@ -127,8 +194,8 @@ describe("custom provider", () => {
         },
       },
     ).windows.map((window) => [window.label, window.amountText]);
-    // Seen a minute ago with no reset header: the minute is over, so the bar is empty again.
-    expect(anthropic).toEqual([["Requests per minute", "0 of 50 used"]]);
+    // Per-minute limits are never shown; what went through today still is.
+    expect(anthropic).toEqual([["Used today", "3 requests · 1k tokens"]]);
   });
 
   it("marks the effort picker only for reasoning models and hides guard models", () => {

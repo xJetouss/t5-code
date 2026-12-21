@@ -47,6 +47,9 @@ const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
 
+const providerConfigSecretName = (instanceId: string, driver: string, field: string) =>
+  `provider-config-${encode(instanceId)}-${encode(driver)}-${encode(field)}`;
+
 export interface SettingsSecret {
   readonly secretName: string;
   readonly kind: "field" | "environment";
@@ -168,7 +171,7 @@ function mapSecretFieldGroups(
                   config as Record<string, unknown>,
                   providerSecretFields.get(instance.driver) ?? [],
                   (field, serverHost) =>
-                    `provider-config-${encode(instanceId)}-${encode(instance.driver)}-${encode(field)}` +
+                    providerConfigSecretName(instanceId, instance.driver, field) +
                     (serverHost === null ? "" : `-${encode(serverHost)}`),
                 ),
               }
@@ -367,4 +370,54 @@ export function withoutRedirectedSecrets(
       rebound(host, simlockHosts.get(host.id), "agentToken", "gatewayUrl"),
     ),
   };
+}
+
+/** Config fields whose secret follows an instance to another driver, with the field naming where it is sent. */
+const DRIVER_SWITCH_SECRETS: ReadonlyArray<readonly [secret: string, url: string]> = [
+  ["customProviderApiKey", "customProviderBaseUrl"],
+];
+
+/**
+ * Secret slots are named by driver, so an instance switched to another driver in place (a custom
+ * API moved from OpenCode to Pi) would lose a saved key the client can only echo as redacted. Each
+ * such key is copied to the new driver's slot, only when the address it is sent to is unchanged.
+ */
+export function driverSwitchSecretCopies(
+  current: ServerSettings,
+  next: ServerSettings,
+): ReadonlyArray<{
+  readonly secretName: string;
+  readonly from: string;
+  readonly providerInstanceId: string;
+}> {
+  return Object.entries(next.providerInstances).flatMap(([instanceId, instance]) => {
+    const previous = current.providerInstances[instanceId as ProviderInstanceId];
+    if (
+      previous === undefined ||
+      previous.driver === instance.driver ||
+      !Predicate.isObject(instance.config) ||
+      !Predicate.isObject(previous.config)
+    ) {
+      return [];
+    }
+    const fields = instance.config as Readonly<Record<string, unknown>>;
+    const saved = previous.config as Readonly<Record<string, unknown>>;
+    const nextSecretFields = providerSecretFields.get(instance.driver) ?? [];
+    const previousSecretFields = providerSecretFields.get(previous.driver) ?? [];
+    return DRIVER_SWITCH_SECRETS.flatMap(([secret, url]) =>
+      nextSecretFields.includes(secret) &&
+      previousSecretFields.includes(secret) &&
+      fields[secret] === SECRET_REDACTED &&
+      saved[secret] === SECRET_REDACTED &&
+      destination(fields[url]) === destination(saved[url])
+        ? [
+            {
+              secretName: providerConfigSecretName(instanceId, instance.driver, secret),
+              from: providerConfigSecretName(instanceId, previous.driver, secret),
+              providerInstanceId: instanceId,
+            },
+          ]
+        : [],
+    );
+  });
 }

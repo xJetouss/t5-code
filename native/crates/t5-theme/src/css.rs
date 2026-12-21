@@ -1,7 +1,8 @@
 //! Reads the custom properties of the web app's CSS and resolves them to sRGB colours, so the
 //! native app uses exactly the colours the web app shows. Handles what `index.css` uses:
 //! `var()`, `oklch()`, `#hex`, `rgb()`, `color-mix(in srgb, ...)`, Tailwind's `--alpha()` and
-//! `transparent`, in `:root`, `@theme` and `@variant dark` blocks.
+//! `transparent`, in `:root`, `@theme` and `@variant dark` blocks, and the sidebar's own
+//! `[data-app-sidebar]` overrides.
 
 use std::collections::HashMap;
 
@@ -33,6 +34,9 @@ impl Rgba {
 pub struct Properties {
     pub light: HashMap<String, String>,
     pub dark: HashMap<String, String>,
+    /// `[data-app-sidebar]` and its `@variant dark`.
+    pub sidebar_light: HashMap<String, String>,
+    pub sidebar_dark: HashMap<String, String>,
 }
 
 impl Properties {
@@ -79,13 +83,34 @@ impl Properties {
             return;
         };
         let in_theme = |selector: &String| selector == ":root" || selector.starts_with("@theme");
+        let sidebar = "[data-app-sidebar]";
         let target = match selectors {
             [only] if in_theme(only) => &mut self.light,
             [root, variant] if root == ":root" && variant == "@variant dark" => &mut self.dark,
+            [only] if only == sidebar => &mut self.sidebar_light,
+            [root, variant] if root == sidebar && variant == "@variant dark" => {
+                &mut self.sidebar_dark
+            }
             _ => return,
         };
         let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
         target.insert(name.trim().to_owned(), value);
+    }
+
+    /// The properties as the sidebar sees them: its own declarations win over the root's in both
+    /// themes (they sit on a closer element), its dark ones over its light ones.
+    pub fn sidebar(&self) -> Properties {
+        let mut light = self.light.clone();
+        light.extend(self.sidebar_light.clone());
+        let mut dark = self.light.clone();
+        dark.extend(self.dark.clone());
+        dark.extend(self.sidebar_light.clone());
+        dark.extend(self.sidebar_dark.clone());
+        Properties {
+            light,
+            dark,
+            ..Properties::default()
+        }
     }
 
     /// The colour of `--name` in the light or dark theme.
@@ -117,7 +142,13 @@ impl Properties {
             "var" => {
                 let arguments = split_top_level(inner, ',');
                 let name = arguments.first()?.trim().strip_prefix("--")?;
-                match self.lookup(name, dark) {
+                // `--contrast-*` is the token itself at the default contrast (no boost); the
+                // oklab mix that defines it is not resolved here.
+                let found = self.lookup(name, dark).or_else(|| {
+                    let plain = name.strip_prefix("contrast-")?;
+                    self.lookup(plain, dark).map(|_| format!("var(--{plain})"))
+                });
+                match found {
                     Some(found) => self.resolve_color(&found, dark, depth + 1),
                     None => arguments
                         .get(1)

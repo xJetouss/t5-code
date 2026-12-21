@@ -19,5 +19,8 @@ ureq = { version = "2.12", default-features = false, features = ["json", "tls"] 
 t5-theme = { path = "../t5-theme" }
 t5-client = { path = "../t5-client" }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Time"] }
+
 [build-dependencies]
 embed-resource = "3.0.12"

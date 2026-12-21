@@ -1,6 +1,7 @@
 import { ArrowDownIcon, ArrowUpIcon, PencilIcon, PlusIcon, StarIcon, XIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
+import { customModelKey, sameModelSlug } from "@t3tools/shared/customModelSlug";
 import {
   ProviderDriverKind,
   type ProviderInstanceId,
@@ -146,6 +147,7 @@ export function ProviderModelsSection({
   const addAttemptRef = useRef(0);
   const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const errorId = useId();
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const editAttemptRef = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -154,12 +156,16 @@ export function ProviderModelsSection({
   const [heldPlacements, setHeldPlacements] = useState<ReadonlyMap<string, boolean>>(
     () => new Map(),
   );
-  const hiddenModelSet = new Set(hiddenModels);
-  const favoriteModelSet = new Set(favoriteModels);
   const reportedSlugs = new Set(models.map((model) => model.slug));
+  // A saved `t3custom/` slug names the row a Pi instance lists as `t5custom/`, and back.
+  const reportedByKey = new Map(models.map((model) => [customModelKey(model.slug), model.slug]));
+  const asListed = (slug: string) =>
+    reportedSlugs.has(slug) ? slug : (reportedByKey.get(customModelKey(slug)) ?? slug);
+  const hiddenModelSet = new Set(hiddenModels.map(asListed));
+  const favoriteModelSet = new Set(favoriteModels.map(asListed));
   // A favorite the provider no longer reports (disabled, signed out, model removed)
   // still needs a row, or its star could never be cleared.
-  const unreportedFavoriteModels = favoriteModels.flatMap((slug): ServerProviderModel[] =>
+  const unreportedFavoriteModels = [...favoriteModelSet].flatMap((slug): ServerProviderModel[] =>
     reportedSlugs.has(slug) ? [] : [{ slug, name: slug, isCustom: false, capabilities: null }],
   );
   const listedModels = [...models, ...unreportedFavoriteModels];
@@ -205,7 +211,7 @@ export function ProviderModelsSection({
   // Derive after the effect and use hiddenModels directly to preserve the editor's option-array cache.
   const builtInModels = models.filter((model) => !model.isCustom);
   const allBuiltInModelsHidden =
-    builtInModels.length > 0 && builtInModels.every((model) => hiddenModels.includes(model.slug));
+    builtInModels.length > 0 && builtInModels.every((model) => hiddenModelSet.has(model.slug));
 
   const handleAdd = async () => {
     if (!canManageCustomModels || driverKind === "antigravity" || isSaving) return;
@@ -277,9 +283,14 @@ export function ProviderModelsSection({
     setHeldPlacements((current) =>
       current.has(slug) ? current : new Map(current).set(slug, hiddenModelSet.has(slug)),
     );
+    const savedSpellings = hiddenModels.filter(
+      (model) => model !== slug && sameModelSlug(model, slug),
+    );
     onHiddenModelsChange(
-      hidden ? [...hiddenModels, slug] : hiddenModels.filter((model) => model !== slug),
-      [slug],
+      hidden
+        ? [...hiddenModels, slug]
+        : hiddenModels.filter((model) => !sameModelSlug(model, slug)),
+      hidden ? [slug] : [slug, ...savedSpellings],
     );
   };
 
@@ -351,6 +362,7 @@ export function ProviderModelsSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         {showFilter ? (
           <Input
+            dir="auto"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
             onKeyDown={(event) => {
@@ -414,10 +426,10 @@ export function ProviderModelsSection({
         {driverKind !== "antigravity" && !isAdding ? (
           <Button
             type="button"
-            size="xs"
+            size="xs-multiline"
             variant="ghost-muted"
             // The ghost padding would inset the label from the column edge the toggles align to.
-            className="-me-2 ml-auto"
+            className="-me-2 ml-auto max-w-full"
             onClick={() => setIsAdding(true)}
           >
             <PlusIcon className="size-3" />
@@ -480,6 +492,9 @@ export function ProviderModelsSection({
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <Input
             id={`provider-instance-${instanceId}-custom-model`}
+            aria-label={gt`Model ID`}
+            aria-invalid={error !== null}
+            aria-describedby={error ? errorId : undefined}
             size="sm"
             autoFocus
             readOnly={isSaving}
@@ -515,7 +530,9 @@ export function ProviderModelsSection({
       ) : null}
 
       {driverKind !== "antigravity" && error ? (
-        <p className="mt-2 text-xs text-destructive">{error}</p>
+        <p id={errorId} role="alert" className="mt-2 text-xs text-destructive">
+          {error}
+        </p>
       ) : null}
     </div>
   );
@@ -595,7 +612,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
           }
           label={
             <>
-              <div>{model.name}</div>
+              <div dir="auto">{model.name}</div>
               {model.name !== model.slug ? (
                 <code className="font-mono text-2xs text-muted-foreground">{model.slug}</code>
               ) : null}
@@ -603,7 +620,9 @@ const ProviderModelRow = memo(function ProviderModelRow({
           }
           align="start"
         >
-          <span className={cn(nameClassName, "max-w-full shrink-0 truncate")}>{model.name}</span>
+          <span dir="auto" className={cn(nameClassName, "max-w-full shrink-0 truncate")}>
+            {model.name}
+          </span>
           {model.name !== model.slug ? (
             <code className="truncate font-mono text-2xs text-muted-foreground/70">
               {model.slug}

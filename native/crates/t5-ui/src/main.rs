@@ -1,6 +1,6 @@
 //! T5 Code's native interface: GPUI (GPU-drawn, as in Zed), no WebView, no JavaScript. The layout
-//! and colours follow the web app (`apps/web`): the title bar with the Threads / Workflows /
-//! Agents tabs, the sidebar with the load gauges and project folders, the chat and the composer
+//! and colours follow the web app (`apps/web`): the title bar with the Threads | Chats
+//! toggle, the sidebar with the project folders, the chat and the composer
 //! with the model, agent, effort and permission controls. Colours come from `t5-theme`, which
 //! is generated from the web app's `index.css`; icons are the same Lucide set, embedded.
 //!
@@ -19,6 +19,8 @@ mod split;
 mod tabs;
 mod text_input;
 mod theme;
+mod timeline;
+mod usage_views;
 mod views;
 
 use gpui::{

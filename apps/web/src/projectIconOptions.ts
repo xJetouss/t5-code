@@ -7,73 +7,193 @@ export { PROJECT_ICON_COLORS, projectIconColorClassName } from "./projectIconCol
 
 const isProjectMonogramText = Schema.is(ProjectMonogramText);
 
-const POPULAR_PROJECT_ICONS: ReadonlyArray<string> = [
-  "t5-app",
-  "lizard",
-  "folder-code",
-  "code-2",
-  "terminal",
-  "globe-2",
-  "server",
-  "database",
-  "bot",
-  "sparkles",
-  "smartphone",
-  "monitor",
-  "cloud-cog",
-  "package",
-  "book-open",
-  "flask-conical",
-  "shield-check",
-  "rocket",
-  "gamepad-2",
-  "music",
-  "image",
-  "shopping-bag",
-  "git-branch",
-  "workflow",
-  "wrench",
-  "layers-3",
-];
-
-export const PROJECT_EMOJIS: ReadonlyArray<{
-  readonly emoji: string;
+export const PROJECT_ICON_CATEGORIES: ReadonlyArray<{
   readonly label: string | Msg;
+  readonly icons: ReadonlyArray<string>;
 }> = [
-  { emoji: "💻", label: msg({ context: "emoji name, project icon" })`Computer` },
-  { emoji: "🛠️", label: msg({ context: "emoji name, project icon" })`Tools` },
-  { emoji: "🚀", label: msg({ context: "emoji name, project icon" })`Rocket` },
-  { emoji: "🤖", label: msg({ context: "emoji name, project icon" })`Robot` },
-  { emoji: "✨", label: msg({ context: "emoji name, project icon" })`Sparkles` },
-  { emoji: "⚡", label: msg({ context: "emoji name, project icon" })`Lightning` },
-  { emoji: "🌐", label: msg({ context: "emoji name, project icon" })`Web` },
-  { emoji: "📱", label: msg({ context: "emoji name, project icon" })`Mobile` },
-  { emoji: "🖥️", label: msg({ context: "emoji name, project icon" })`Desktop` },
-  { emoji: "⌨️", label: msg({ context: "emoji name, project icon" })`Keyboard` },
-  { emoji: "⚙️", label: msg({ context: "emoji name, project icon" })`Gear` },
-  { emoji: "🗄️", label: msg({ context: "emoji name, project icon" })`Database` },
-  { emoji: "☁️", label: msg({ context: "emoji name, project icon" })`Cloud` },
-  { emoji: "📦", label: msg({ context: "emoji name, project icon" })`Package` },
-  { emoji: "📚", label: msg({ context: "emoji name, project icon" })`Books` },
-  { emoji: "🧪", label: msg({ context: "emoji name, project icon" })`Test tube` },
-  { emoji: "🔒", label: msg({ context: "emoji name, project icon" })`Lock` },
-  { emoji: "🎮", label: msg({ context: "emoji name, project icon" })`Game` },
-  { emoji: "🎵", label: msg({ context: "emoji name, project icon" })`Music` },
-  { emoji: "🎬", label: msg({ context: "emoji name, project icon" })`Movie` },
-  { emoji: "🖼️", label: msg({ context: "emoji name, project icon" })`Picture` },
-  { emoji: "🛍️", label: msg({ context: "emoji name, project icon" })`Shopping` },
-  { emoji: "🔥", label: msg({ context: "emoji name, project icon" })`Fire` },
-  { emoji: "💡", label: msg({ context: "emoji name, project icon" })`Idea` },
-  { emoji: "🧩", label: msg({ context: "emoji name, project icon" })`Puzzle` },
-  { emoji: "📊", label: msg({ context: "emoji name, project icon" })`Chart` },
-  { emoji: "🧠", label: msg({ context: "emoji name, project icon" })`Brain` },
-  { emoji: "🦄", label: msg({ context: "emoji name, project icon" })`Unicorn` },
-  { emoji: "🐙", label: msg({ context: "emoji name, project icon" })`Octopus` },
-  { emoji: "🌱", label: msg({ context: "emoji name, project icon" })`Seedling` },
+  // T5 Code: the T5 app icon and the lizard come first.
+  { label: "T5", icons: ["t5-app", "lizard"] },
+  {
+    label: msg({ context: "icon picker section" })`Work`,
+    icons: [
+      "briefcase",
+      "kanban",
+      "list-todo",
+      "clipboard-list",
+      "calendar",
+      "target",
+      "flag",
+      "trophy",
+      "presentation",
+      "chart-line",
+      "chart-pie",
+      "users",
+      "message-square",
+      "mail",
+      "inbox",
+      "megaphone",
+      "handshake",
+    ],
+  },
+  {
+    label: msg({ context: "icon picker section" })`Code`,
+    icons: [
+      "folder-code",
+      "code-2",
+      "terminal",
+      "braces",
+      "bug",
+      "git-branch",
+      "git-pull-request",
+      "git-merge",
+      "git-commit-horizontal",
+      "server",
+      "database",
+      "cpu",
+      "bot",
+      "sparkles",
+      "workflow",
+      "blocks",
+      "puzzle",
+      "cloud-cog",
+    ],
+  },
+  {
+    label: msg({ context: "icon picker section" })`Files`,
+    icons: [
+      "folder",
+      "folder-open",
+      "folder-git-2",
+      "file",
+      "file-text",
+      "file-code",
+      "files",
+      "archive",
+      "book-open",
+      "notebook-pen",
+      "bookmark",
+      "image",
+      "paperclip",
+      "package",
+    ],
+  },
+  {
+    label: msg({ context: "icon picker section" })`Status`,
+    icons: [
+      "circle-check",
+      "circle-alert",
+      "circle-dot",
+      "clock",
+      "hourglass",
+      "timer",
+      "eye",
+      "shield-check",
+      "lock",
+      "flame",
+      "zap",
+      "star",
+      "heart",
+      "pin",
+      "bell",
+    ],
+  },
+  {
+    label: msg({ context: "icon picker section" })`Objects`,
+    icons: [
+      "rocket",
+      "wrench",
+      "cog",
+      "lightbulb",
+      "flask-conical",
+      "key",
+      "palette",
+      "pen-tool",
+      "camera",
+      "music",
+      "gamepad-2",
+      "gift",
+      "coffee",
+      "shopping-bag",
+      "brain",
+    ],
+  },
+  {
+    label: msg({ context: "icon picker section" })`Places`,
+    icons: [
+      "globe-2",
+      "cloud",
+      "smartphone",
+      "monitor",
+      "layers-3",
+      "house",
+      "map",
+      "compass",
+      "plane",
+      "leaf",
+      "sun",
+      "moon",
+    ],
+  },
 ];
 
-/** Other words that find the T5 icons. */
+const CATEGORY_ICONS = PROJECT_ICON_CATEGORIES.flatMap((category) => category.icons);
+
+export const PROJECT_EMOJI_CATEGORIES: ReadonlyArray<{
+  readonly label: string | Msg;
+  readonly emojis: ReadonlyArray<{ readonly emoji: string; readonly label: string | Msg }>;
+}> = [
+  {
+    label: msg({ context: "emoji picker section" })`Work and tech`,
+    emojis: [
+      { emoji: "💻", label: msg({ context: "emoji name, project icon" })`Computer` },
+      { emoji: "🖥️", label: msg({ context: "emoji name, project icon" })`Desktop` },
+      { emoji: "⌨️", label: msg({ context: "emoji name, project icon" })`Keyboard` },
+      { emoji: "📱", label: msg({ context: "emoji name, project icon" })`Mobile` },
+      { emoji: "🌐", label: msg({ context: "emoji name, project icon" })`Web` },
+      { emoji: "🤖", label: msg({ context: "emoji name, project icon" })`Robot` },
+      { emoji: "🧠", label: msg({ context: "emoji name, project icon" })`Brain` },
+      { emoji: "⚙️", label: msg({ context: "emoji name, project icon" })`Gear` },
+      { emoji: "🛠️", label: msg({ context: "emoji name, project icon" })`Tools` },
+      { emoji: "🧪", label: msg({ context: "emoji name, project icon" })`Test tube` },
+      { emoji: "🗄️", label: msg({ context: "emoji name, project icon" })`Database` },
+      { emoji: "☁️", label: msg({ context: "emoji name, project icon" })`Cloud` },
+      { emoji: "📦", label: msg({ context: "emoji name, project icon" })`Package` },
+      { emoji: "🔒", label: msg({ context: "emoji name, project icon" })`Lock` },
+    ],
+  },
+  {
+    label: msg({ context: "emoji picker section" })`Ideas and status`,
+    emojis: [
+      { emoji: "🚀", label: msg({ context: "emoji name, project icon" })`Rocket` },
+      { emoji: "✨", label: msg({ context: "emoji name, project icon" })`Sparkles` },
+      { emoji: "⚡", label: msg({ context: "emoji name, project icon" })`Lightning` },
+      { emoji: "🔥", label: msg({ context: "emoji name, project icon" })`Fire` },
+      { emoji: "💡", label: msg({ context: "emoji name, project icon" })`Idea` },
+      { emoji: "🧩", label: msg({ context: "emoji name, project icon" })`Puzzle` },
+      { emoji: "📊", label: msg({ context: "emoji name, project icon" })`Chart` },
+      { emoji: "📚", label: msg({ context: "emoji name, project icon" })`Books` },
+    ],
+  },
+  {
+    label: msg({ context: "emoji picker section" })`Fun and life`,
+    emojis: [
+      { emoji: "🎮", label: msg({ context: "emoji name, project icon" })`Game` },
+      { emoji: "🎵", label: msg({ context: "emoji name, project icon" })`Music` },
+      { emoji: "🎬", label: msg({ context: "emoji name, project icon" })`Movie` },
+      { emoji: "🖼️", label: msg({ context: "emoji name, project icon" })`Picture` },
+      { emoji: "🛍️", label: msg({ context: "emoji name, project icon" })`Shopping` },
+      { emoji: "🦄", label: msg({ context: "emoji name, project icon" })`Unicorn` },
+      { emoji: "🐙", label: msg({ context: "emoji name, project icon" })`Octopus` },
+      { emoji: "🌱", label: msg({ context: "emoji name, project icon" })`Seedling` },
+    ],
+  },
+];
+
+export const PROJECT_EMOJIS = PROJECT_EMOJI_CATEGORIES.flatMap((category) => category.emojis);
+
+/** T5 Code: other words that find the T5 icons. */
 const ICON_ALIASES: Readonly<Record<string, string>> = {
+  lizard: "lizard",
   gecko: "lizard",
   reptile: "lizard",
   echse: "lizard",
@@ -84,12 +204,17 @@ const ICON_ALIASES: Readonly<Record<string, string>> = {
 
 export function filterProjectIconNames(query: string): ReadonlyArray<string> {
   const normalized = query.trim().toLowerCase().replaceAll(/\s+/g, "-");
-  if (!normalized) return POPULAR_PROJECT_ICONS;
-  const aliases = Object.entries(ICON_ALIASES)
-    .filter(([alias]) => alias.includes(normalized))
-    .map(([, name]) => name);
-  const matches = lucideIconNames.filter((name) => name.includes(normalized));
-  return [...new Set([...aliases, ...matches])].slice(0, 60);
+  if (!normalized) return CATEGORY_ICONS;
+  const matches = new Set<string>(
+    Object.entries(ICON_ALIASES)
+      .filter(([alias]) => alias.includes(normalized))
+      .map(([, name]) => name),
+  );
+  for (const name of lucideIconNames) {
+    if (matches.size >= 60) break;
+    if (name.includes(normalized)) matches.add(name);
+  }
+  return [...matches];
 }
 
 // The server also rejects monograms longer than two graphemes (ProjectCommands.ts).

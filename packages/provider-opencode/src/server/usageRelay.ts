@@ -1,8 +1,9 @@
-// @effect-diagnostics globalDate:off globalTimers:off nodeBuiltinImport:off
+/* oxlint-disable effecttsgo/global-date, effecttsgo/global-timers, effecttsgo/node-builtin-import -- loopback relay runs outside Effect */
 // T5 Code: a loopback relay between OpenCode and a custom provider's API. It forwards every request
 // unchanged (the key travels in the request's own Authorization header and is never stored) and
 // records what the API reveals only on real traffic: request counts, token usage and rate-limit
 // headers. That gives every custom provider a usage bar, even when its API publishes no limits.
+import { apiKeyLabel, isApiKeyFailoverStatus, parseApiKeys } from "@t3tools/shared/apiKeys";
 import { parseTooLarge, rememberTokenLimit, shrinkRequest } from "./requestShrink.ts";
 import * as NodeHttp from "node:http";
 import * as NodeHttps from "node:https";
@@ -21,6 +22,7 @@ import {
   parseGoogleQuotaError,
 } from "./googleAiStudio.ts";
 import { ensureLocalService, localServiceState } from "./localServices.ts";
+import { isPaymentRequiredResponse, rememberPaidModel } from "./paidModels.ts";
 
 export interface RelayStats {
   /** UTC day (YYYY-MM-DD) the daily counters belong to. */
@@ -48,8 +50,8 @@ export interface RelayStats {
 
 interface Route {
   target: URL;
-  /** Kept in memory only, to send a failed call on to this provider as the fallback. */
-  apiKey?: string | undefined;
+  /** Kept in memory only. Calls go out with the first; a failing key hands over to the next. */
+  apiKeys: ReadonlyArray<string>;
   /** Google AI Studio's own format: no OpenAI-style fallback, quotas from its 429s. */
   google: boolean;
 }
@@ -302,6 +304,19 @@ function bodyWithModel(body: Buffer, model: string): Buffer | null {
   }
 }
 
+/** The body without OpenAI's `store` field, which Google AI Studio rejects as an unknown name. */
+export function bodyWithoutStore(body: Buffer): Buffer {
+  try {
+    const parsed: unknown = JSON.parse(body.toString("utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !("store" in parsed))
+      return body;
+    const { store: _store, ...rest } = parsed as Record<string, unknown>;
+    return Buffer.from(JSON.stringify(rest), "utf8");
+  } catch {
+    return body;
+  }
+}
+
 function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse): void {
   const url = new URL(request.url ?? "/", "http://relay.local");
   const [, rawId, ...rest] = url.pathname.split("/");
@@ -331,7 +346,8 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
   const chunks: Buffer[] = [];
   request.on("data", (chunk: Buffer) => chunks.push(chunk));
   request.on("end", () => {
-    const original = Buffer.concat(chunks);
+    const received = Buffer.concat(chunks);
+    const original = route.google && isModelCall ? bodyWithoutStore(received) : received;
 
     /** The fallback attempt, or null when there is none or it is this same call. */
     const fallbackAttempt = (): (() => void) | null => {
@@ -352,7 +368,8 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
       if (fallback.id === id && currentModel === fallback.model) return null;
       return () => {
         const fallbackHeaders: NodeHttp.OutgoingHttpHeaders = { ...headers };
-        if (fallbackRoute.apiKey) fallbackHeaders.authorization = `Bearer ${fallbackRoute.apiKey}`;
+        if (fallbackRoute.apiKeys[0])
+          fallbackHeaders.authorization = `Bearer ${fallbackRoute.apiKeys[0]}`;
         else delete fallbackHeaders.authorization;
         send(fallback.id, fallbackRoute, body, fallbackHeaders, { local: true, fallback: true });
       };
@@ -362,14 +379,29 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
       statsId: string,
       target: Route,
       body: Buffer,
-      sendHeaders: NodeHttp.OutgoingHttpHeaders,
+      baseHeaders: NodeHttp.OutgoingHttpHeaders,
       tried: {
         readonly local: boolean;
         readonly fallback: boolean;
         /** How far the request was already made smaller (see requestShrink.ts). */
         readonly shrink?: 1 | 2;
+        /** Which of the route's keys this attempt uses. */
+        readonly keyIndex?: number;
       },
     ) => {
+      const keyIndex = tried.keyIndex ?? 0;
+      const routeKey = target.google ? undefined : target.apiKeys[keyIndex];
+      const sendHeaders = routeKey
+        ? { ...baseHeaders, authorization: `Bearer ${routeKey}` }
+        : baseHeaders;
+      /** The same call with the route's next key, or null when no key is left. */
+      const nextKeyAttempt = (status: number): (() => void) | null =>
+        isModelCall &&
+        !target.google &&
+        isApiKeyFailoverStatus(status) &&
+        keyIndex + 1 < target.apiKeys.length
+          ? () => send(statsId, target, body, sendHeaders, { ...tried, keyIndex: keyIndex + 1 })
+          : null;
       const destination = targetFor(target.target);
       const client = destination.protocol === "https:" ? NodeHttps : NodeHttp;
       const upstream = client.request(
@@ -404,7 +436,7 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
                 });
                 return;
               }
-              const retry = !tried.fallback ? fallbackAttempt() : null;
+              const retry = nextKeyAttempt(status) ?? (!tried.fallback ? fallbackAttempt() : null);
               if (retry) {
                 retry();
                 return;
@@ -417,7 +449,9 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
             });
             return;
           }
-          const retry = !tried.fallback && FAILOVER_STATUS(status) ? fallbackAttempt() : null;
+          const retry =
+            nextKeyAttempt(status) ??
+            (!tried.fallback && FAILOVER_STATUS(status) ? fallbackAttempt() : null);
           if (retry) {
             upstreamResponse.resume();
             retry();
@@ -436,7 +470,16 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
               if (status === 429) recordGoogleQuota(statsId, model, tail);
               else if (status < 400) recordGoogle(statsId, model, tokens);
             }
-            if (status < 400) record(statsId, upstreamResponse.headers, tokens);
+            if (status >= 400 && !target.google && isPaymentRequiredResponse(status, tail)) {
+              const model = modelOf(body);
+              if (model) rememberPaidModel(target.target.href, model);
+            }
+            if (status < 400) {
+              record(statsId, upstreamResponse.headers, tokens);
+              if (target.apiKeys.length > 1) {
+                record(relayKeyStatsId(statsId, keyIndex), upstreamResponse.headers, tokens);
+              }
+            }
           });
           upstreamResponse.pipe(response);
         },
@@ -499,6 +542,22 @@ export async function relayRouteUrl(id: string): Promise<string | null> {
   return `http://127.0.0.1:${port}/${encodeURIComponent(id)}`;
 }
 
+const relayKeyStatsId = (id: string, index: number) => `${id}#key${index}`;
+
+/** What went through each key of route `id`, when it has more than one. */
+export function relayKeyStats(
+  id: string,
+  now = new Date(),
+): ReadonlyArray<{ readonly label: string; readonly stats: RelayStats }> {
+  const keys = routes.get(id)?.apiKeys ?? [];
+  if (keys.length < 2) return [];
+  return keys.map((key, index) => ({
+    label: apiKeyLabel(key, index),
+    stats: relayStats(relayKeyStatsId(id, index), now),
+  }));
+}
+
+/** Routes `id` to the API; `apiKey` may hold several keys, one per line. */
 export async function registerRelayRoute(
   id: string,
   targetBaseUrl: string,
@@ -507,6 +566,6 @@ export async function registerRelayRoute(
   const port = await listen();
   const google = isGoogleAiStudio(targetBaseUrl);
   const target = google ? googleApiBase(targetBaseUrl) : targetBaseUrl.trim().replace(/\/+$/, "");
-  routes.set(id, { target: new URL(target), apiKey, google });
+  routes.set(id, { target: new URL(target), apiKeys: parseApiKeys(apiKey), google });
   return `http://127.0.0.1:${port}/${encodeURIComponent(id)}`;
 }

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - pre-ready Electron setup reads settings, prepares the Linux desktop entry, and asks Hyprland for its version synchronously before app services are available.
+// oxlint-disable effecttsgo/node-builtin-import -- pre-ready Electron setup reads settings, prepares the Linux desktop entry, and asks Hyprland for its version synchronously before app services are available.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -59,6 +59,7 @@ export class DesktopPreReadyElectronOptions extends Context.Service<
 
 const LinuxDesktopEntryConfig = Config.all({
   xdgDataHome: trimmedString("XDG_DATA_HOME"),
+  t3Home: trimmedString("T3CODE_HOME"),
   launcherPath: trimmedString("T3CODE_DESKTOP_LAUNCHER_PATH"),
   appImagePath: trimmedString("APPIMAGE"),
   // electron-updater sets this on the AppImage it relaunches after installing an update.
@@ -158,6 +159,7 @@ export const make = Effect.gen(function* () {
                 appImagePath: appImagePath.value,
                 executablePath: process.execPath,
                 pid: process.pid,
+                t3Home: Option.map(linuxDesktopEntryConfig.t3Home, NodePath.posix.resolve),
               }),
               { encoding: "utf8", mode: 0o755 },
             );
@@ -200,6 +202,16 @@ export const make = Effect.gen(function* () {
       if (disableFeatures !== null) {
         Electron.app.commandLine.appendSwitch("disable-features", disableFeatures);
       }
+    }
+
+    // T5 Code: no idle spare renderer kept warm for new windows (one fewer process, ~30-60 MB).
+    // Chromium keeps only the last --disable-features value, so extend the list already set.
+    const disabled = readCommandLineSwitchValue(Electron.app.commandLine, "disable-features");
+    if (!disabled?.split(",").includes("SpareRendererForSitePerProcess")) {
+      Electron.app.commandLine.appendSwitch(
+        "disable-features",
+        [disabled, "SpareRendererForSitePerProcess"].filter(Boolean).join(","),
+      );
     }
 
     return { linux, linuxPasswordStoreCommandLine };

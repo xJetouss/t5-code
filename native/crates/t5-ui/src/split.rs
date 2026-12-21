@@ -1,11 +1,14 @@
 //! Split view and thread windows, as in the web app's `SplitThreadPane` and thread popouts: a
-//! second thread on the right with a divider that drags (double-click resets it), an X on each
-//! half, and "Open in new window" for a thread of its own.
+//! second thread beside or below, dropped on any edge; a divider that drags (double-click resets
+//! it), maximize and X on each half, and "Open in new window" for a thread of its own.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext as _, Bounds, ClickEvent, Context, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, TitlebarOptions, WeakEntity, Window,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Render, ScrollHandle, StatefulInteractiveElement, Styled, TitlebarOptions, WeakEntity, Window,
     WindowBounds, WindowControlArea, WindowOptions, div, prelude::FluentBuilder, px, relative,
     size,
 };
@@ -14,7 +17,8 @@ use crate::composer::ComposerState;
 use crate::server::{Chat, Request};
 use crate::text_input::Submitted;
 use crate::theme::{P, c};
-use crate::views::{Workspace, caption, icon, message_view};
+use crate::timeline::chat_body;
+use crate::views::{Workspace, caption, icon};
 
 macro_rules! icon_path {
     ($name:literal) => {
@@ -22,13 +26,36 @@ macro_rules! icon_path {
     };
 }
 
-/// The sidebar's width, where the split view starts.
-const SIDEBAR_WIDTH: f32 = 272.;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Pane {
     Left,
     Right,
+}
+
+/// The edge of the chat area a dragged thread lands on (`SplitZone`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Zone {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Zone {
+    /// The edge nearest the point, as fractions of the area (`splitZoneAt`).
+    pub fn nearest(x: f32, y: f32) -> Zone {
+        [
+            (Zone::Left, x),
+            (Zone::Right, 1. - x),
+            (Zone::Top, y),
+            (Zone::Bottom, 1. - y),
+        ]
+        .into_iter()
+        .fold((Zone::Left, f32::MAX), |best, entry| {
+            if entry.1 < best.1 { entry } else { best }
+        })
+        .0
+    }
 }
 
 /// The right half of the split view.
@@ -46,8 +73,12 @@ pub struct SplitState {
     pub windows: Vec<WeakEntity<ThreadWindow>>,
     /// The sidebar row under the mouse, which shows the split and window buttons.
     pub hovered_row: Option<String>,
-    /// A dragged sidebar thread is over the drop zone.
-    pub drop_hover: bool,
+    /// Where a dragged sidebar thread would land, while it is over the chat area.
+    pub drop_hover: Option<Zone>,
+    /// One above the other (`splitDirection: "column"`) instead of side by side.
+    pub column: bool,
+    /// Where the split area was drawn last, for dragging the divider.
+    pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl SplitState {
@@ -68,7 +99,9 @@ impl SplitState {
             active: Pane::Left,
             windows: Vec::new(),
             hovered_row: None,
-            drop_hover: false,
+            drop_hover: None,
+            column: false,
+            bounds: Rc::new(Cell::new(None)),
         }
     }
 
@@ -176,41 +209,85 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shown while a sidebar thread is dragged: the right half of the content area, where a drop
-    /// opens the thread in split view (`SplitDropHint`). It lights up only under the pointer.
+    /// Opens a dragged thread on an edge (`splitWithDraggedThread`): right or bottom puts it in the
+    /// second half; left or top makes it the main thread and moves the current one aside.
+    pub(crate) fn split_with(&mut self, zone: Zone, thread_id: String, cx: &mut Context<Self>) {
+        self.split.column = matches!(zone, Zone::Top | Zone::Bottom);
+        if matches!(zone, Zone::Right | Zone::Bottom) {
+            self.open_split(thread_id, cx);
+            return;
+        }
+        let main = self.selected.clone().filter(|main| *main != thread_id);
+        self.select_thread(thread_id, cx);
+        if let Some(main) = main {
+            self.split.chat = None;
+            self.split.thread_id = Some(main);
+            self.split.active = Pane::Left;
+            self.sync_chats(cx);
+        }
+        cx.notify();
+    }
+
+    /// Shown while a sidebar thread is dragged: the chat area, where a drop opens the thread on
+    /// the nearest edge (`SplitDropHint`). The half it would take lights up under the pointer.
     pub(crate) fn split_drop_zone(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         cx.has_active_drag().then(|| {
-            div()
-                .id("split-drop")
-                .absolute()
-                .top(px(8.))
-                .bottom(px(8.))
-                .right(px(8.))
-                .w(relative(0.5))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(12.))
-                .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .when(self.split.drop_hover, |el| {
-                    el.border_2()
+            let hint = self.split.drop_hover.map(|zone| {
+                let label = match zone {
+                    Zone::Left => "Drop to open on the left",
+                    Zone::Right => "Drop to open on the right",
+                    Zone::Top => "Drop to open above",
+                    Zone::Bottom => "Drop to open below",
+                };
+                let el = div().absolute().p(px(8.));
+                let el = match zone {
+                    Zone::Left => el.top_0().bottom_0().left_0().w(relative(0.5)),
+                    Zone::Right => el.top_0().bottom_0().right_0().w(relative(0.5)),
+                    Zone::Top => el.left_0().right_0().top_0().h(relative(0.5)),
+                    Zone::Bottom => el.left_0().right_0().bottom_0().h(relative(0.5)),
+                };
+                el.child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(12.))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .border_2()
                         .border_dashed()
                         .border_color(c(P.primary).opacity(0.6))
                         .bg(c(P.primary).opacity(0.1))
                         .text_color(c(P.foreground))
-                        .child("Drop to open in split view")
-                })
-                .on_drag_move(cx.listener(|this, event: &gpui::DragMoveEvent<DraggedThread>, _, cx| {
-                    let over = event.bounds.contains(&event.event.position);
-                    if this.split.drop_hover != over {
-                        this.split.drop_hover = over;
-                        cx.notify();
-                    }
-                }))
+                        .child(label),
+                )
+            });
+            div()
+                .id("split-drop")
+                .absolute()
+                .size_full()
+                .children(hint)
+                .on_drag_move(cx.listener(
+                    |this, event: &gpui::DragMoveEvent<DraggedThread>, _, cx| {
+                        let bounds = event.bounds;
+                        let position = event.event.position;
+                        let zone = bounds.contains(&position).then(|| {
+                            let x = f32::from(position.x - bounds.origin.x)
+                                / f32::from(bounds.size.width).max(1.);
+                            let y = f32::from(position.y - bounds.origin.y)
+                                / f32::from(bounds.size.height).max(1.);
+                            Zone::nearest(x, y)
+                        });
+                        if this.split.drop_hover != zone {
+                            this.split.drop_hover = zone;
+                            cx.notify();
+                        }
+                    },
+                ))
                 .on_drop(cx.listener(|this, dragged: &DraggedThread, _, cx| {
-                    this.split.drop_hover = false;
-                    this.open_split(dragged.id.clone(), cx);
+                    let zone = this.split.drop_hover.take().unwrap_or(Zone::Right);
+                    this.split_with(zone, dragged.id.clone(), cx);
                 }))
         })
     }
@@ -357,29 +434,44 @@ impl Workspace {
                     .items_center()
                     .pr(px(8.))
                     .child(
+                        icon_button(
+                            "maximize-left",
+                            icon_path!("maximize-2"),
+                            "Show only this thread",
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_split(cx))),
+                    )
+                    .child(
                         icon_button("close-left", icon_path!("x"), "Close this half").on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.close_left(cx)),
                         ),
                     ),
             );
+        let column = self.split.column;
+        let handle = div()
+            .absolute()
+            .map(|el| {
+                if column {
+                    el.left_0().right_0().top(px(-4.)).h(px(9.))
+                } else {
+                    el.top_0().bottom_0().left(px(-4.)).w(px(9.))
+                }
+            })
+            .when(self.split.dragging, |el| el.bg(c(P.primary).opacity(0.4)))
+            .hover(|el| el.bg(c(P.primary).opacity(0.25)));
         let divider = div()
             .id("split-divider")
             .relative()
-            .w(px(1.))
-            .h_full()
             .flex_shrink_0()
             .bg(c(P.border))
-            .cursor_col_resize()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-4.))
-                    .w(px(9.))
-                    .when(self.split.dragging, |el| el.bg(c(P.primary).opacity(0.4)))
-                    .hover(|el| el.bg(c(P.primary).opacity(0.25))),
-            )
+            .map(|el| {
+                if column {
+                    el.h(px(1.)).w_full().cursor_row_resize()
+                } else {
+                    el.w(px(1.)).h_full().cursor_col_resize()
+                }
+            })
+            .child(handle)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -405,9 +497,8 @@ impl Workspace {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.maximize_split(cx))),
                 )
                 .child(
-                    icon_button("close-right", icon_path!("x"), "Close this half").on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.close_split(cx)),
-                    ),
+                    icon_button("close-right", icon_path!("x"), "Close this half")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_split(cx))),
                 )
         };
         let header = self.thread_header(thread, running);
@@ -430,6 +521,7 @@ impl Workspace {
                 "split-chat",
                 thread.is_some(),
                 self.split.chat.as_ref(),
+                running,
                 &self.split.scroll,
             ))
             .child(crate::composer::render(
@@ -441,7 +533,14 @@ impl Workspace {
                     thread.and_then(|t| t.model.as_ref()),
                     &self.models,
                 ),
+                crate::composer::context_for(
+                    self.split.composer.picked.as_ref(),
+                    thread.and_then(|t| t.model.as_ref()),
+                    &self.models,
+                    self.split.chat.as_ref(),
+                ),
                 self.thread_access(Some(&thread_id)),
+                thread.is_some_and(|t| t.interaction_mode == "plan"),
                 running,
                 crate::composer::Actions {
                     state: |this: &mut Self| &mut this.split.composer,
@@ -453,17 +552,27 @@ impl Workspace {
                             this.set_access(thread, mode);
                         }
                     },
+                    set_plan: |this, plan, _| {
+                        if let Some(thread_id) = this.split.thread_id.clone() {
+                            crate::server::send(Request::SetInteractionMode {
+                                thread_id,
+                                interaction_mode: if plan { "plan" } else { "default" }.into(),
+                            });
+                        }
+                    },
                 },
                 cx,
             ))
             .child(marker(Pane::Right));
         div()
             .id("split")
+            .relative()
             .flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+            .when(column, |el| el.flex_col())
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if !this.split.dragging {
                     return;
                 }
@@ -472,10 +581,16 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                let width = f32::from(window.viewport_size().width) - SIDEBAR_WIDTH;
-                if width > 0. {
-                    let x = f32::from(event.position.x) - SIDEBAR_WIDTH;
-                    this.split.ratio = (x / width).clamp(0.2, 0.8);
+                let Some(bounds) = this.split.bounds.get() else {
+                    return;
+                };
+                let (offset, length) = if this.split.column {
+                    (event.position.y - bounds.origin.y, bounds.size.height)
+                } else {
+                    (event.position.x - bounds.origin.x, bounds.size.width)
+                };
+                if f32::from(length) > 0. {
+                    this.split.ratio = (f32::from(offset) / f32::from(length)).clamp(0.25, 0.75);
                     cx.notify();
                 }
             }))
@@ -491,6 +606,12 @@ impl Workspace {
             .child(left_pane)
             .child(divider)
             .child(right_pane)
+            .child({
+                let cell = self.split.bounds.clone();
+                gpui::canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .size_full()
+            })
             .into_any_element()
     }
 }
@@ -520,60 +641,6 @@ pub(crate) fn icon_button(
         .rounded(px(6.))
         .hover(|el| el.bg(c(P.accent)))
         .child(icon(path, 14., P.muted_foreground))
-}
-
-/// A thread's messages, or what shows while they load.
-pub(crate) fn chat_body(
-    id: &'static str,
-    exists: bool,
-    chat: Option<&Chat>,
-    scroll: &ScrollHandle,
-) -> AnyElement {
-    let notice = |text: &'static str| {
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(13.))
-            .text_color(c(P.muted_foreground))
-            .child(text)
-            .into_any_element()
-    };
-    if !exists {
-        return notice("This thread is no longer there.");
-    }
-    let Some(chat) = chat.filter(|chat| chat.loaded) else {
-        return notice("Loading the thread …");
-    };
-    let mut column = div()
-        .mx_auto()
-        .w_full()
-        .max_w(px(768.))
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .py(px(20.))
-        .px(px(20.));
-    if chat.messages.is_empty() {
-        column = column.child(
-            div()
-                .text_size(px(13.))
-                .text_color(c(P.muted_foreground))
-                .child("No messages yet."),
-        );
-    }
-    for message in &chat.messages {
-        column = column.child(message_view(message));
-    }
-    div()
-        .id(id)
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
-        .child(column)
-        .into_any_element()
 }
 
 /// A thread in a window of its own.
@@ -703,6 +770,7 @@ impl Render for ThreadWindow {
                 "window-chat",
                 true,
                 self.chat.as_ref(),
+                self.running,
                 &self.scroll,
             ))
             .child(crate::composer::render(
@@ -714,13 +782,26 @@ impl Render for ThreadWindow {
                     self.model.as_ref(),
                     &self.models,
                 ),
+                crate::composer::context_for(
+                    self.composer.picked.as_ref(),
+                    self.model.as_ref(),
+                    &self.models,
+                    self.chat.as_ref(),
+                ),
                 self.runtime_mode.clone(),
+                false,
                 self.running,
                 crate::composer::Actions {
                     state: |this: &mut Self| &mut this.composer,
                     send: Self::send,
                     stop: Self::stop,
                     set_access: Self::set_access,
+                    set_plan: |this, plan, _| {
+                        crate::server::send(Request::SetInteractionMode {
+                            thread_id: this.thread_id.clone(),
+                            interaction_mode: if plan { "plan" } else { "default" }.into(),
+                        });
+                    },
                 },
                 cx,
             ))
@@ -748,5 +829,18 @@ impl Render for DraggedThread {
             .text_color(c(P.foreground))
             .truncate()
             .child(self.title.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Zone;
+
+    #[test]
+    fn drops_land_on_the_nearest_edge() {
+        assert_eq!(Zone::nearest(0.1, 0.5), Zone::Left);
+        assert_eq!(Zone::nearest(0.9, 0.5), Zone::Right);
+        assert_eq!(Zone::nearest(0.5, 0.05), Zone::Top);
+        assert_eq!(Zone::nearest(0.4, 0.97), Zone::Bottom);
     }
 }

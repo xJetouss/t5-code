@@ -1,6 +1,6 @@
 // T5 Code: add an OpenAI-compatible service (FreeLLMAPI, OpenRouter, Groq, ...) in one step.
 // It becomes an OpenCode instance whose only provider is that API, with only the models this key
-// can use, a usage bar and OpenCode's tools and skills.
+// can use, a usage bar and OpenCode's tools and skills; or a Pi / Oh My Pi instance serving it.
 import { useState } from "react";
 import { T, useGT } from "gt-react";
 import { PlusIcon } from "lucide-react";
@@ -17,17 +17,23 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 
-import { m as resolveMessage } from "~/i18n/messages";
+import { mSource as resolveMessage } from "gt-react";
 import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
 import { CUSTOM_PROVIDER_PRESETS, type CustomProviderPreset } from "../../customProviderPresets";
 import { faviconUrlForWebsite, sanitizeProviderLogoUrl } from "../../providerLogo";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { WizardFooter, WizardPanel } from "../ui/wizard";
+import { CloudflareAccountIdHint } from "./CloudflareAccountIdHint";
 
 const OPENCODE_DRIVER = ProviderDriverKind.make("opencode");
+const PI_DRIVER = ProviderDriverKind.make("pi");
+
+const HARNESSES = ["opencode", "pi", "omp"] as const;
+type Harness = (typeof HARNESSES)[number];
 
 const BLANK_CUSTOM_PRESET: CustomProviderPreset = {
   id: "custom",
@@ -124,6 +130,9 @@ export function CustomProviderQuickAddForm({
   const [apiKey, setApiKey] = useState("");
   const [website, setWebsite] = useState(preset.websiteUrl ?? "");
   const [onlyUsable, setOnlyUsable] = useState(true);
+  const [harness, setHarness] = useState<Harness>("opencode");
+  const harnessLabel = (value: Harness) =>
+    value === "opencode" ? gt`OpenCode` : value === "pi" ? gt`Pi` : gt`Oh My Pi`;
   const [saving, setSaving] = useState(false);
   const [attempted, setAttempted] = useState(false);
 
@@ -142,21 +151,23 @@ export function CustomProviderQuickAddForm({
   const save = async () => {
     setAttempted(true);
     if (error || saving) return;
+    const driver = harness === "opencode" ? OPENCODE_DRIVER : PI_DRIVER;
     const instanceId = deriveAvailableInstanceId(
-      (label) => deriveInstanceId(OPENCODE_DRIVER, label),
+      (label) => deriveInstanceId(driver, label),
       trimmedName,
       new Set(existingIds),
     );
     const logo = preset.logo ? sanitizeProviderLogoUrl(preset.logo) : null;
     const instance: ProviderInstanceConfig = {
-      driver: OPENCODE_DRIVER,
+      driver,
       enabled: true,
       displayName: trimmedName,
       ...(website.trim() ? { websiteUrl: website.trim() } : {}),
       ...(logo ? { logoUrl: logo } : {}),
       config: {
         customProviderBaseUrl: trimmedUrl,
-        onlyUsableModels: onlyUsable,
+        ...(harness === "opencode" ? { onlyUsableModels: onlyUsable } : {}),
+        ...(harness === "omp" ? { binaryPath: "omp" } : {}),
         // Sent once; the server moves it into the secret store.
         ...(apiKey.trim() ? { customProviderApiKey: apiKey.trim() } : {}),
       },
@@ -235,6 +246,7 @@ export function CustomProviderQuickAddForm({
               spellCheck={false}
               onChange={(event) => setBaseUrl(event.target.value)}
             />
+            <CloudflareAccountIdHint baseUrl={trimmedUrl} />
           </label>
           <label className={field}>
             {gt`Website (for the logo)`}
@@ -246,15 +258,43 @@ export function CustomProviderQuickAddForm({
               onChange={(event) => setWebsite(event.target.value)}
             />
           </label>
-          <label className="flex items-center justify-between gap-3 text-sm text-foreground">
+          <div className="flex items-center justify-between gap-3 text-sm text-foreground">
             <span>
-              <span className="font-medium">{gt`Only usable models`}</span>
+              <span className="font-medium">{gt`Harness`}</span>
               <span className="block text-xs text-muted-foreground">
-                {gt`Hides paid models on free accounts, used-up limits and non-chat models.`}
+                {gt`The coding agent that runs this API's models. Pi and Oh My Pi must be installed.`}
               </span>
             </span>
-            <Switch checked={onlyUsable} onCheckedChange={setOnlyUsable} />
-          </label>
+            <Select
+              value={harness}
+              onValueChange={(value) => {
+                const next = HARNESSES.find((candidate) => candidate === value);
+                if (next) setHarness(next);
+              }}
+            >
+              <SelectTrigger size="sm" className="w-36 shrink-0" aria-label={gt`Harness`}>
+                <SelectValue>{(value: Harness) => harnessLabel(value)}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {HARNESSES.map((value) => (
+                  <SelectItem key={value} value={value}>
+                    {harnessLabel(value)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+          {harness === "opencode" ? (
+            <label className="flex items-center justify-between gap-3 text-sm text-foreground">
+              <span>
+                <span className="font-medium">{gt`Only usable models`}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {gt`Hides paid models on free accounts, used-up limits and non-chat models.`}
+                </span>
+              </span>
+              <Switch checked={onlyUsable} onCheckedChange={setOnlyUsable} />
+            </label>
+          ) : null}
           {attempted && error ? <p className="text-sm text-destructive">{error}</p> : null}
         </div>
       </WizardPanel>

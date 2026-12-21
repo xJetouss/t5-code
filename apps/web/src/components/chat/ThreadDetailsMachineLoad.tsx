@@ -1,16 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  type EnvironmentId,
-  type HostPressureLevel,
-  type HostResourcesSnapshot,
-  worstHostPressureLevel,
-} from "@t3tools/contracts";
+import type { EnvironmentId, HostPressureLevel, HostResourcesSnapshot } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT, plural, part } from "gt-react";
 import { use, useState, useSyncExternalStore } from "react";
 
 import { formatBytes } from "../../lib/formatBytes";
 import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { HiddenThreadContext } from "./backgroundThread";
 import {
@@ -36,6 +32,14 @@ function readDocumentVisible(): boolean {
 }
 
 const readServerDocumentVisible = () => true;
+
+/** The desktop app's way to open the OS task manager; absent in a browser. */
+function systemMonitorOpener(): (() => void) | undefined {
+  if (typeof window === "undefined") return undefined;
+  const monitor = (window as { t5SystemMonitor?: { open: () => Promise<boolean> } })
+    .t5SystemMonitor;
+  return monitor ? () => void monitor.open() : undefined;
+}
 
 const toneOf = (level: HostPressureLevel | undefined): UsageTone =>
   level === "severe" ? "error" : level === "elevated" ? "warning" : null;
@@ -151,6 +155,7 @@ export function ThreadDetailsMachineLoad({
   readonly environmentId: EnvironmentId;
 }) {
   const gt = useGT();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const hiddenThread = use(HiddenThreadContext);
   const documentVisible = useSyncExternalStore(
     subscribeDocumentVisibility,
@@ -179,11 +184,11 @@ export function ThreadDetailsMachineLoad({
   const snapshot = sample;
   const usedMemory = snapshot.totalMemoryBytes - snapshot.availableMemoryBytes;
   const storage = summarizeHostStorage(snapshot);
-  // CPU and storage stalls both slow work down, so the CPU row carries the worse of the two.
-  const cpuTone =
-    pressure === undefined
-      ? null
-      : toneOf(worstHostPressureLevel({ ...pressure, memory: "none", disk: "none" }));
+  // Only the machine this window runs on can open its task manager.
+  const openMonitor = environmentId === primaryEnvironmentId ? systemMonitorOpener() : undefined;
+  const cpuTone = toneOf(pressure?.cpu);
+  const ioTone = toneOf(pressure?.io);
+  const ioDetail = gt`Some tasks are waiting for disk reads or writes.`;
   return (
     <ThreadDetailsSection
       headingId="thread-details-machine-load-heading"
@@ -197,6 +202,7 @@ export function ThreadDetailsMachineLoad({
           fill={snapshot.cpuUtilization === null ? null : percentOf(snapshot.cpuUtilization)}
           tone={cpuTone}
           muted
+          onActivate={openMonitor}
           value={
             snapshot.cpuUtilization === null
               ? gt`Unavailable`
@@ -212,7 +218,7 @@ export function ThreadDetailsMachineLoad({
                       other: part`${{ count: snapshot.cpuCount }} CPUs`,
                     },
                   )}`
-                : gt`Work waits for a free CPU or for the disk, so agents run slowly.`}
+                : gt`Some tasks are waiting for a free CPU.`}
             </span>
           }
         />
@@ -223,6 +229,7 @@ export function ThreadDetailsMachineLoad({
           }
           tone={toneOf(pressure?.memory)}
           muted
+          onActivate={openMonitor}
           value={`${formatBytes(usedMemory)} / ${formatBytes(snapshot.totalMemoryBytes)}`}
           tooltip={
             <span className="text-foreground">
@@ -238,6 +245,7 @@ export function ThreadDetailsMachineLoad({
             fill={storage.primary.usedPercent}
             tone={toneOf(pressure?.disk)}
             muted
+            onActivate={openMonitor}
             value={`${formatBytes(storage.primary.usedBytes)} / ${formatBytes(storage.primary.totalBytes)}`}
             ariaValue={gt`${{ used: formatBytes(storage.primary.usedBytes) }} of ${{ total: formatBytes(storage.primary.totalBytes) }} used, ${{ free: formatBytes(storage.primary.freeBytes) }} free`}
             tooltip={
@@ -247,6 +255,21 @@ export function ThreadDetailsMachineLoad({
                 pressureFreeBytes={pressure?.diskFreeBytes}
               />
             }
+          />
+        ) : null}
+        {ioTone !== null ? (
+          <UsageRow
+            label={gt({ context: "machine load row label" })`Disk I/O`}
+            fill={null}
+            tone={ioTone}
+            value={
+              ioTone === "error"
+                ? gt({ context: "disk I/O wait time" })`High wait time`
+                : gt({ context: "disk I/O wait time" })`Elevated wait time`
+            }
+            description={[ioDetail]}
+            tooltip={ioDetail}
+            onActivate={openMonitor}
           />
         ) : null}
       </div>

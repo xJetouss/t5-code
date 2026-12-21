@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-pub use t5_client::{Chat, Command as Request, Event as Update, HostLoad as Host, Shell};
+pub use t5_client::{Chat, Command as Request, Event as Update, Shell};
 use t5_client::{Ended, Session};
 
 /// The server this app started when none was running; stopped by [`shutdown`].
@@ -100,6 +100,7 @@ fn run(updates: &Sender<Update>, requests: &Receiver<Request>) -> Result<Ended, 
             };
             let (origin, token) = t5_client::parse_pairing_link(&url)
                 .ok_or("The pairing link has an unknown form.")?;
+            let origin = loopback_origin(&origin);
             let session = Session::pair(&origin, &token)?;
             // The session token is a secret: the file sits in the user's own T5 folder.
             let _ = std::fs::write(
@@ -164,10 +165,13 @@ impl Cli {
         command
     }
 
-    /// Starts a server on this machine only; returns it with its first pairing link.
+    /// Starts the server as the desktop app would: on this machine only, or on every network
+    /// interface when the desktop app's network access is on, so paired phones reach it at the
+    /// same address (port 3773, else the next free one). Returns it with its first pairing link.
     fn serve(&self) -> Result<(Child, String), String> {
+        let host = bind_host(&self.home);
         let mut child = self
-            .command(&["--mode", "web", "--no-browser", "--host", "127.0.0.1"])
+            .command(&["--mode", "web", "--no-browser", "--host", host])
             .spawn()
             .map_err(|error| format!("Could not start the T5 server: {error}"))?;
         let stdout = child.stdout.take().ok_or("No server output.")?;
@@ -204,6 +208,76 @@ impl Cli {
             .lines()
             .map_while(Result::ok)
             .find_map(|line| line.trim().strip_prefix("Pairing URL: ").map(str::to_owned))
+    }
+}
+
+/// `0.0.0.0` when T5 Code Electron's network access is on (`serverExposureMode` in its
+/// `desktop-settings.json`), else loopback, like `DesktopServerExposure`.
+fn bind_host(home: &Path) -> &'static str {
+    let file = home.join("userdata").join("desktop-settings.json");
+    let mode = std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|settings| settings["serverExposureMode"].as_str().map(str::to_owned));
+    if mode.as_deref() == Some("network-accessible") {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    }
+}
+
+/// The app talks to its own machine's server over loopback, whatever address the pairing link
+/// names for other devices (a LAN address changes with the network).
+fn loopback_origin(origin: &str) -> String {
+    let Some((scheme, rest)) = origin.split_once("://") else {
+        return origin.to_owned();
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let port = authority
+        .rsplit_once(':')
+        .map(|(_, port)| port)
+        .filter(|port| port.chars().all(|c| c.is_ascii_digit()));
+    let host = port.map_or(authority, |port| {
+        &authority[..authority.len() - port.len() - 1]
+    });
+    let local = ["127.0.0.1", "localhost", "[::1]"].contains(&host);
+    if local || scheme != "http" {
+        return origin.to_owned();
+    }
+    match port {
+        Some(port) => format!("http://127.0.0.1:{port}"),
+        None => "http://127.0.0.1".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_access_follows_the_desktop_setting() {
+        let home = std::env::temp_dir().join(format!("t5-exposure-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("userdata")).unwrap();
+        assert_eq!(bind_host(&home), "127.0.0.1");
+        std::fs::write(
+            home.join("userdata/desktop-settings.json"),
+            r#"{"serverExposureMode":"network-accessible"}"#,
+        )
+        .unwrap();
+        assert_eq!(bind_host(&home), "0.0.0.0");
+        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(
+            loopback_origin("http://192.168.1.20:3773"),
+            "http://127.0.0.1:3773"
+        );
+        assert_eq!(
+            loopback_origin("http://127.0.0.1:3774"),
+            "http://127.0.0.1:3774"
+        );
+        assert_eq!(
+            loopback_origin("https://t5.example.ts.net"),
+            "https://t5.example.ts.net"
+        );
     }
 }
 

@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off globalFetch:off globalTimers:off
-// T5 Code: Hugging Face models for T5 Engine. Searches public GGUF repositories, picks the best
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- Hugging Face HTTP and cache files live outside Effect platform services.
+// T5 Code: Hugging Face models for Local models. Searches public GGUF repositories, picks the best
 // quantization that runs well on this computer, and downloads it into T5's models folder.
 import * as NodePath from "node:path";
 
@@ -31,14 +31,19 @@ async function getJson(url: string): Promise<unknown> {
   return response.json();
 }
 
-export async function searchRepos(query: string, limit = 12): Promise<ReadonlyArray<HfRepo>> {
+export async function searchRepos(
+  query: string,
+  limit = 12,
+  options: { readonly author?: string; readonly sort?: "downloads" | "trendingScore" } = {},
+): Promise<ReadonlyArray<HfRepo>> {
   const params = new URLSearchParams({
-    search: query,
     filter: "gguf",
-    sort: "downloads",
+    sort: options.sort ?? "downloads",
     direction: "-1",
     limit: String(limit),
   });
+  if (query) params.set("search", query);
+  if (options.author) params.set("author", options.author);
   const rows = (await getJson(`${HF}/api/models?${params}`)) as ReadonlyArray<{
     id?: string;
     downloads?: number;

@@ -1,4 +1,4 @@
-// @effect-diagnostics globalFetch:off globalTimers:off globalDate:off nodeBuiltinImport:off
+// oxlint-disable effecttsgo/global-fetch, effecttsgo/global-timers, effecttsgo/global-date, effecttsgo/node-builtin-import -- plain HTTP probes of third-party model APIs and a local model cache file.
 // Fork feature: an OpenCode instance can serve one OpenAI-compatible API (FreeLLMAPI, OpenRouter,
 // Cohere, ...) as its own provider. OpenCode supplies tools and skills; this module decides which of
 // the API's models this key can actually use and reads the API's own limits.
@@ -17,6 +17,9 @@ import {
   hideSlowGoogleModels,
   probeGoogleModels,
 } from "./googleAiStudio.ts";
+import { modelIsFree } from "@t3tools/shared/modelPricing";
+import { knownPaidModels } from "./paidModels.ts";
+
 import { ensureLocalService, localServiceState } from "./localServices.ts";
 import { learnedTokenLimit, SHORT_REQUEST_TOKENS } from "./requestShrink.ts";
 
@@ -60,6 +63,8 @@ export interface CustomModel {
   readonly tools?: boolean | undefined;
   /** T5 Code: a router (FreeLLMAPI auto, fusion, model aliases) that picks a model per request. */
   readonly router?: boolean | undefined;
+  /** T5 Code: free per the listing (prices, `:free` ids, free flags); unknown when absent. */
+  readonly free?: boolean | undefined;
 }
 
 export interface CustomCredits {
@@ -116,16 +121,21 @@ function readModelCache(): Map<string, CustomProviderCheck> {
   return modelCache;
 }
 
+/** An empty listing drops the saved one, so removed models (a deleted local model) disappear. */
 function saveModelCache(base: string, check: CustomProviderCheck): void {
   const cache = readModelCache();
-  cache.set(base, {
-    checkedAt: check.checkedAt,
-    models: check.models,
-    freeOnly: check.freeOnly,
-    credits: null,
-    usage: null,
-    ...(check.probedOn ? { probedOn: check.probedOn } : {}),
-  });
+  if (check.models.length === 0) {
+    if (!cache.delete(base)) return;
+  } else {
+    cache.set(base, {
+      checkedAt: check.checkedAt,
+      models: check.models,
+      freeOnly: check.freeOnly,
+      credits: null,
+      usage: null,
+      ...(check.probedOn ? { probedOn: check.probedOn } : {}),
+    });
+  }
   try {
     NodeFS.mkdirSync(NodePath.dirname(MODEL_CACHE_FILE), { recursive: true });
     NodeFS.writeFileSync(MODEL_CACHE_FILE, JSON.stringify(Object.fromEntries(cache), null, 2));
@@ -139,6 +149,8 @@ export function cachedCustomProviderCheck(baseUrl: string): CustomProviderCheck 
   const cached = readModelCache().get(normalizeBaseUrl(baseUrl));
   return cached && cached.models.length > 0 ? cached : undefined;
 }
+
+export { knownPaidModels, modelIsFree };
 
 type Json = Record<string, unknown>;
 
@@ -182,32 +194,6 @@ async function getJson(
   } finally {
     clearTimeout(timer);
   }
-}
-
-function priceIsZero(value: unknown): boolean | undefined {
-  if (value === null) return true;
-  if (typeof value === "number") return value === 0;
-  if (typeof value === "string") {
-    const parsed = Number.parseFloat(value.trim());
-    return Number.isNaN(parsed) ? undefined : parsed === 0;
-  }
-  return undefined;
-}
-
-/** Free per the listing: OpenRouter-style pricing that is all zero, or a `:free` id. */
-function modelIsFree(id: string, model: Json): boolean | undefined {
-  if (id.endsWith(":free")) return true;
-  const pricing = model.pricing;
-  if (!isObject(pricing)) return undefined;
-  let any = false;
-  for (const [key, value] of Object.entries(pricing)) {
-    if (key === "discount") continue;
-    any = true;
-    const zero = priceIsZero(value);
-    if (zero === undefined) return undefined;
-    if (!zero) return false;
-  }
-  return any ? true : undefined;
 }
 
 const NON_CHAT_TYPES = new Set([
@@ -257,7 +243,7 @@ const REASONING_ID =
   /gpt-oss|(^|\/)o[134](-mini|-pro)?($|-)|gpt-5|qwq|qwen3(?!.*instruct)|deepseek-(r1|reasoner)|thinking|reasoning|magistral|glm-(4\.[5-9]|5)|kimi-k[23]|gemini-(2\.5|3)|grok-(3-mini|4)|claude-(opus|sonnet|fable)|nemotron.*(super|ultra|reason)|phi-4-reason|minimax-m|step-[3-9]/i;
 
 /** OpenRouter lists `supported_parameters`; elsewhere the model id decides. */
-function modelReasons(id: string, model: Json): boolean {
+export function modelReasons(id: string, model: Json): boolean {
   if (Array.isArray(model.supported_parameters)) {
     return model.supported_parameters.some(
       (parameter) => parameter === "reasoning" || parameter === "include_reasoning",
@@ -432,7 +418,9 @@ export function parseModels(body: unknown, freeOnly: boolean): ReadonlyArray<Cus
     ].find((value) => typeof value === "number" && value > 0);
     const maxOutput = typeof maxOutputValue === "number" ? maxOutputValue : undefined;
     const tools = modelCallsTools(entry);
+    const free = modelIsFree(id, entry);
     models.push({
+      ...(free === undefined ? {} : { free }),
       id,
       name,
       state,
@@ -521,7 +509,7 @@ export async function checkCustomProvider(
         usage: null,
         ...(probedOn ? { probedOn } : {}),
       };
-      if (models.length > 0) saveModelCache(base, result);
+      saveModelCache(base, result);
       return result;
     } catch (error) {
       return {
@@ -624,7 +612,7 @@ export async function checkCustomProvider(
     balance,
     ...(neuronsToday === null ? {} : { neuronsToday }),
   };
-  if (result.models.length > 0) saveModelCache(base, result);
+  saveModelCache(base, result);
   return result;
 }
 
@@ -836,8 +824,19 @@ function parseBalance(body: unknown): { amount: number; currency: string } | nul
 export function usableModels(
   check: CustomProviderCheck,
   onlyUsable: boolean,
+  freeOnly = false,
+  /** With `freeOnly`, models this API refused for want of payment are hidden. */
+  baseUrl?: string,
 ): ReadonlyArray<CustomModel> {
-  const chat = check.models.filter((model) => model.state !== "notChat");
+  const paid = freeOnly && baseUrl ? knownPaidModels(baseUrl) : new Set<string>();
+  const listed = check.models.filter((model) => model.state !== "notChat" && !paid.has(model.id));
+  // Free models only: a provider without any known free model keeps the models not known to be
+  // paid, since hiding everything would only look broken.
+  const chat = !freeOnly
+    ? listed
+    : listed.some((model) => model.free === true)
+      ? listed.filter((model) => model.free === true)
+      : listed.filter((model) => model.free !== false);
   if (!onlyUsable) return chat;
   const ready = chat.filter((model) => model.state === "ready");
   // A router whose models all cool down at once (FreeLLMAPI right after it starts) still gets
@@ -1021,7 +1020,7 @@ const PERIOD_WORD: Record<Period, string> = {
 const PERIOD_MS: Record<"minute" | "hour", number> = { minute: 60_000, hour: 3_600_000 };
 
 const PERIOD_KIND: Record<Period, ServerProviderUsageWindow["kind"]> = {
-  minute: "session",
+  minute: "other",
   hour: "session",
   day: "session",
   month: "monthly",
@@ -1200,8 +1199,39 @@ function serviceName(raw: string): string {
   return FREELLM_SERVICE_NAMES[key] ?? FREELLM_SERVICE_NAMES[base] ?? raw.trim();
 }
 
-/** Usage bars for a custom provider, in plain words. */
+/** A per-minute window; T5 never shows these, they empty before anyone can read them. */
+const isMinuteWindow = (window: ServerProviderUsageWindow) =>
+  /minute/i.test(window.id) || /\bper minute\b|\bthis minute\b/i.test(window.label);
+
+const nextUtcMidnightIso = (now: Date) =>
+  new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
+
+/** Usage bars for a custom provider, in plain words, one "today" row per key when it has several. */
 export function customProviderUsageLimits(
+  check: CustomProviderCheck,
+  relay?: CustomRelayUsage,
+  baseUrl = "",
+  google?: GoogleUsage,
+  keys: ReadonlyArray<{ readonly label: string; readonly stats: CustomRelayUsage }> = [],
+): ServerProviderUsageLimits {
+  const all = allCustomProviderUsageLimits(check, relay, baseUrl, google);
+  const now = new Date(check.checkedAt);
+  const keyWindows: ServerProviderUsageWindow[] = keys.map((key, index) => ({
+    id: `custom-key-${index}`,
+    kind: "session",
+    label: `${key.label} today`,
+    amountText: `${formatCount(key.stats.requestsToday)} requests · ${humanTokens(key.stats.tokensToday)} tokens`,
+    usedPercent: 0,
+    uncapped: true,
+    resetsAt: nextUtcMidnightIso(now),
+  }));
+  const windows = [...all.windows.filter((window) => !isMinuteWindow(window)), ...keyWindows];
+  if (keyWindows.length === 0 && windows.length === all.windows.length) return all;
+  const { unavailable: _unavailable, ...rest } = all;
+  return { ...rest, windows };
+}
+
+function allCustomProviderUsageLimits(
   check: CustomProviderCheck,
   relay?: CustomRelayUsage,
   baseUrl = "",

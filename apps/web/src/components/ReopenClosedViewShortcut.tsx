@@ -1,4 +1,3 @@
-import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -14,7 +13,7 @@ import {
 import { linkOptions, useNavigate, useParams, useRouter } from "@tanstack/react-router";
 import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
-import { useGT } from "gt-react";
+import { useMessages, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -59,7 +58,6 @@ import {
 import { toastManager } from "./ui/toast";
 import { readIssueListPreferences } from "./issue/issueListPreferences";
 import { readPullRequestListPreferences } from "./pullRequest/pullRequestListPreferences";
-import { readWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -75,6 +73,7 @@ const PREVIEW_FORWARDED_COMMANDS = [
   "rightPanel.toggleMaximized",
   "rightPanel.new",
   "rightPanel.close",
+  "thread.copyReference",
   "preview.focusUrl",
   "preview.zoomIn",
   "preview.zoomOut",
@@ -118,6 +117,7 @@ const familyRow = (families: OwnerFamilies, ref: ScopedThreadRef) =>
   families.get(scopedThreadKey(ref))?.threads.find((row) => row.id === ref.threadId) ?? null;
 
 export function ReopenClosedViewShortcut() {
+  const m = useMessages();
   const gt = useGT();
   const navigate = useNavigate();
   const router = useRouter();
@@ -169,7 +169,8 @@ export function ReopenClosedViewShortcut() {
         return {
           environmentKnown: !catalog.isReady || catalog.entries.has(id),
           catalogReady: catalog.isReady,
-          ownerExists: readWorkflowEnvironmentIds().includes(id),
+          // T5 Code: the Workflows page is gone, so a closed run tab cannot come back.
+          ownerExists: false,
           // History retention removes runs, and the page could only say this one is not here.
           // A run list that failed to load leaves the run unverified, so it is skipped but kept.
           sideChatExists: workflowRunIds.has(id)
@@ -280,11 +281,8 @@ export function ReopenClosedViewShortcut() {
 
     let destination;
     if (workflowRun) {
-      // The Workflows route opens the panel for the run it names.
-      destination = linkOptions({
-        to: "/workflows",
-        search: { env: workflowRun.environmentId, run: workflowRun.runId },
-      });
+      useClosedViewStore.getState().remove(restore.id);
+      return;
     } else if (globalPullRequests || globalIssues) {
       const selected = selectSelectedRightPanelSurface(
         useRightPanelStore.getState().byThreadKey,
@@ -309,12 +307,7 @@ export function ReopenClosedViewShortcut() {
 
     const { history } = router;
     const consumeWorkflowRun = () => {
-      if (
-        workflowRun &&
-        readWorkflowEnvironmentIds().includes(EnvironmentId.make(workflowRun.environmentId))
-      ) {
-        useClosedViewStore.getState().remove(restore.id);
-      }
+      if (workflowRun) useClosedViewStore.getState().remove(restore.id);
     };
     if (router.buildLocation(destination).publicHref === history.location.href) {
       const { reopenedViewId } = history.location.state;

@@ -22,7 +22,6 @@ import { resolveComposerTraitsInput } from "./composerProviderState";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { ComposerEffortModeMenu, type EffortModeMenuProps } from "./ComposerModelEffort";
-import { ComposerAgentMenu } from "../agents/ComposerAgentMenu";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 
 /**
@@ -49,8 +48,6 @@ export function ComposerControlsBar(props: {
   composerModelOptions: ReturnType<typeof useComposerProviderModel>["composerModelOptions"];
   reportedModelSelection: ChatComposerProps["reportedModelSelection"];
   promptUltrathink: PromptUltrathink;
-  /** T5 Code: the agent the prompt starts with, if any. */
-  promptAgent: string | null;
   onPromptEdit: (edit: (prompt: string) => string) => void;
   effortDisplay: EffortDisplay;
   compatibleRuntimeMode: RuntimeMode;
@@ -169,15 +166,6 @@ export function ComposerControlsBar(props: {
       id: "effort-mode",
       content: (
         <span className="flex min-w-0 items-center gap-0.5">
-          <ComposerAgentMenu
-            size={controlSize}
-            activeAgent={props.promptAgent}
-            disabled={providerCatalogPending || isSendBusy}
-            onPromptEdit={onPromptEdit}
-            onRuntimeModeChange={handleRuntimeModeChange}
-            onInteractionModeChange={handleInteractionModeChange}
-            planModeSupported={effortModeProps.planModeSupported}
-          />
           <ComposerEffortModeMenu
             {...effortModeProps}
             part="effort"

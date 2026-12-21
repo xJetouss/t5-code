@@ -1,4 +1,4 @@
-// @effect-diagnostics globalFetch:off nodeBuiltinImport:off
+/* oxlint-disable effecttsgo/global-fetch, effecttsgo/node-builtin-import -- plain node test of the relay */
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -69,5 +69,52 @@ describe("usage relay", () => {
     expect(seenB).toEqual([{ auth: "Bearer key-b", model: "backup-model" }]);
     expect(relayStats("backup").requestsToday).toBe(1);
     expect(relayStats("primary").requestsToday).toBe(0);
+  });
+
+  it("tries the route's next key when one is refused, and counts usage per key", async () => {
+    const seen: Array<string | undefined> = [];
+    const server = NodeHttp.createServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        seen.push(request.headers.authorization);
+        const ok = request.headers.authorization === "Bearer sk-second-key-5678";
+        response.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+        response.end(JSON.stringify(ok ? { usage: { total_tokens: 9 } } : {}));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    closers.push(() => server.close());
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const { registerRelayRoute, relayKeyStats } = await import("./usageRelay.ts");
+    const relay = await registerRelayRoute(
+      "multi",
+      `http://127.0.0.1:${port}/v1`,
+      "sk-first-key-1234\nsk-second-key-5678",
+    );
+    const response = await fetch(`${relay}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [] }),
+    });
+    expect(response.status).toBe(200);
+    expect(seen).toEqual(["Bearer sk-first-key-1234", "Bearer sk-second-key-5678"]);
+    const perKey = relayKeyStats("multi");
+    expect(perKey.map((entry) => [entry.label, entry.stats.tokensToday])).toEqual([
+      ["Key 1 · sk-…1234", 0],
+      ["Key 2 · sk-…5678", 9],
+    ]);
+  });
+
+  it("drops OpenAI's store field, which Google AI Studio rejects", async () => {
+    const { bodyWithoutStore } = await import("./usageRelay.ts");
+    const sent = Buffer.from(JSON.stringify({ model: "gemini-2.5-flash", store: false, n: 1 }));
+    expect(JSON.parse(bodyWithoutStore(sent).toString("utf8"))).toEqual({
+      model: "gemini-2.5-flash",
+      n: 1,
+    });
+    const plain = Buffer.from('{"model":"m"}');
+    expect(bodyWithoutStore(plain)).toBe(plain);
+    expect(bodyWithoutStore(Buffer.from("not json")).toString("utf8")).toBe("not json");
   });
 });

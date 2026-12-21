@@ -1,11 +1,11 @@
-// T5 Code: Caveman and Graphify can differ per thread, so each window and each half of split view
+// T5 Code: Graphify can differ per thread, so each window and each half of split view
 // keeps its own. A thread without its own choice follows the global setting.
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { useClientSettings } from "./hooks/useSettings";
 
-type Toggle = "caveman" | "graphify";
+type Toggle = "graphify";
 
 interface ThreadComposerTogglesState {
   readonly byThread: Readonly<Record<string, Partial<Record<Toggle, boolean>>>>;
@@ -37,11 +37,9 @@ const useThreadComposerTogglesStore = create<ThreadComposerTogglesState>()(
   ),
 );
 
-/** This thread's Caveman or Graphify choice, else the global setting. */
+/** This thread's Graphify choice, else the global setting. */
 export function useThreadComposerToggle(threadKey: string | null, toggle: Toggle): boolean {
-  const global = useClientSettings((settings) =>
-    toggle === "caveman" ? settings.cavemanEnabled : settings.graphifyEnabled,
-  );
+  const global = useClientSettings((settings) => settings.graphifyEnabled);
   const own = useThreadComposerTogglesStore((state) =>
     threadKey === null ? undefined : state.byThread[threadKey]?.[toggle],
   );

@@ -2,10 +2,13 @@ package io.github.xjetouss.t5code.rust;
 
 import android.app.NativeActivity;
 import android.content.Context;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.view.View;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -82,6 +85,27 @@ public class T5Activity extends NativeActivity {
     /** Called from the Rust thread when the text changed there (sent, pasted, hardware keys). */
     public void setInputText(final String text) {
         runOnUiThread(() -> setText(text));
+    }
+
+    /** Called from the Rust thread: "dark" for light icons on a dark app, else dark icons. */
+    public void setSystemBars(final String mode) {
+        final boolean dark = "dark".equals(mode);
+        runOnUiThread(
+                () -> {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        WindowInsetsController controller = getWindow().getInsetsController();
+                        if (controller == null) return;
+                        int light =
+                                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        controller.setSystemBarsAppearance(dark ? 0 : light, light);
+                    } else {
+                        View decor = getWindow().getDecorView();
+                        int flags = decor.getSystemUiVisibility();
+                        int light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                        decor.setSystemUiVisibility(dark ? flags & ~light : flags | light);
+                    }
+                });
     }
 
     private void setText(String text) {

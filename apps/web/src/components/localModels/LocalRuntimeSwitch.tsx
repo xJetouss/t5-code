@@ -35,8 +35,9 @@ function useLocalRuntimes() {
       : serverEnvironment.localModelsSnapshot({ environmentId, input: {} }),
     resolve,
   );
+  // Only the engines T5 can switch to; the snapshot also lists others it merely detects.
   const runtimes = [...(query.data?.runtimes ?? [])]
-    .filter((runtime) => runtime.id !== "bionic")
+    .filter((runtime) => RUNTIME_ORDER.includes(runtime.id))
     .sort((a, b) => RUNTIME_ORDER.indexOf(a.id) - RUNTIME_ORDER.indexOf(b.id));
   return {
     environmentId,
@@ -152,6 +153,11 @@ export function LocalRuntimeSwitch(props: {
                 ) : (
                   <DownloadIcon className="size-4 text-muted-foreground" aria-hidden />
                 )}
+                <img
+                  src={LOCAL_RUNTIME_LOGOS[runtime.id] ?? LOCAL_MODELS_LOGO}
+                  alt=""
+                  className="size-4 shrink-0 rounded-sm"
+                />
                 <span className="flex-1">
                   {runtime.id === "t5engine" ? gt`llama.cpp` : runtime.name}
                 </span>

@@ -51,6 +51,7 @@ pub const RPC_REQUIRED_SCOPES: &[(&str, &str)] = &[
     ("mcpGateway.signIn.complete", "providers:manage"),
     ("mcpGateway.signIn.start", "providers:manage"),
     ("mcpGateway.signOut", "providers:manage"),
+    ("mcpStore.engineProjects", "providers:manage"),
     ("mcpStore.install", "providers:manage"),
     ("mcpStore.list", "providers:manage"),
     ("mcpStore.search", "providers:manage"),

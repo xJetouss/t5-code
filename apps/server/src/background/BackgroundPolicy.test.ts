@@ -61,6 +61,7 @@ function layerFor(
             snapshot = next;
           }).pipe(Effect.andThen(PubSub.publish(changes, next)), Effect.asVoid),
         streamChanges: Stream.fromPubSub(changes),
+        requestSample: Effect.void,
       });
     }),
   );

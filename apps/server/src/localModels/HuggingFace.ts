@@ -3,7 +3,7 @@
 // quantization that runs well on this computer, and downloads it into T5's models folder.
 import * as NodePath from "node:path";
 
-import { downloadFile, invalidateEngineModels, modelsDir } from "./T5Engine.ts";
+import { downloadFile, invalidateEngineModels, isDraftModelFile, modelsDir } from "./T5Engine.ts";
 
 const GB = 1024 ** 3;
 const HF = "https://huggingface.co";
@@ -87,6 +87,8 @@ export async function repoFiles(repo: string): Promise<ReadonlyArray<HfFile>> {
   for (const row of rows) {
     const path = row.path ?? "";
     if (row.type !== "file" || !/\.gguf$/i.test(path) || /mmproj/i.test(path)) continue;
+    // A drafter for speculative decoding is no model of its own.
+    if (isDraftModelFile(path)) continue;
     const quant = quantOf(path);
     if (!quant) continue;
     const key = path.replace(/-\d{5}-of-\d{5}\.gguf$/i, "");

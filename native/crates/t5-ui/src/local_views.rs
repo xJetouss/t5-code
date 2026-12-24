@@ -45,6 +45,7 @@ pub struct LocalState {
     /// The model picked for a new chat.
     target_key: Option<String>,
     provider_instances: Value,
+    model_preferences: Value,
     providers: Value,
     model_menu: bool,
     /// The chat being answered and the answer so far.
@@ -94,6 +95,7 @@ impl LocalState {
             chats_file,
             target_key: None,
             provider_instances: Value::Null,
+            model_preferences: Value::Null,
             providers: Value::Null,
             model_menu: false,
             answering: None,
@@ -131,7 +133,10 @@ impl LocalState {
     pub fn reply(&mut self, key: &str, result: &Result<Value, String>) -> bool {
         match (key, result) {
             (SNAPSHOT, Ok(value)) => self.snapshot = local::parse_snapshot(value),
-            (SETTINGS, Ok(value)) => self.provider_instances = value["providerInstances"].clone(),
+            (SETTINGS, Ok(value)) => {
+                self.provider_instances = value["providerInstances"].clone();
+                self.model_preferences = value["providerModelPreferences"].clone();
+            }
             (CONFIG, Ok(value)) => self.providers = value["providers"].clone(),
             (DOWNLOAD, Ok(value)) if value["ok"] != true => {
                 self.status = Some(
@@ -209,6 +214,7 @@ impl LocalState {
             self.snapshot.as_ref(),
             &self.provider_instances,
             &self.providers,
+            &self.model_preferences,
         )
     }
 
@@ -866,6 +872,7 @@ impl Workspace {
         crate::server::send(Request::ChatStart {
             target: selected.target.clone(),
             messages: local::messages_json(&chat.messages),
+            options: serde_json::Value::Null,
         });
         self.local.answer_model = selected.label.clone();
         self.local.answer_speed = None;

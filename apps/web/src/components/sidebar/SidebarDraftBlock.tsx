@@ -10,6 +10,7 @@ import {
   memo,
   useState,
   type CSSProperties,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
@@ -40,6 +41,8 @@ import {
   sidebarCardHeightRem,
 } from "./SidebarThreadRow";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { DRAFT_TAB_PREFIX, useThreadTabsStore } from "../../threadTabsStore";
+import { TAB_DRAG_TYPE } from "../AppTabsBar";
 import { resolveSidebarRowLines, type SidebarRowLayout } from "./sidebarRowLayout";
 
 /**
@@ -214,6 +217,24 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     addFiles: (files) => onFileDrop(draftId, files),
     addFolders: () => {},
   });
+  // T5 Code: like a thread row, a middle click opens the draft in a new tab and dragging it onto
+  // the chat area opens it in a split pane (the pane takes it as a dragged tab from no pane).
+  const draftTabKey = `${DRAFT_TAB_PREFIX}${draftId}`;
+  const handleMiddleClick = (event: ReactMouseEvent) => {
+    if (event.button !== 1) return;
+    event.preventDefault();
+    const tabs = useThreadTabsStore.getState();
+    if (tabs.enabled) {
+      tabs.openInBackground(draftTabKey);
+      return;
+    }
+    tabs.requestNewTab();
+    onNavigate(draftId);
+  };
+  const handleDragStart = (event: ReactDragEvent) => {
+    event.dataTransfer.setData(TAB_DRAG_TYPE, JSON.stringify({ key: draftTabKey, pane: -1 }));
+    event.dataTransfer.effectAllowed = "move";
+  };
   const handleDiscard = (event: ReactMouseEvent) => {
     event.preventDefault();
     event.stopPropagation();
@@ -237,6 +258,12 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
         )}
         {...fileDropHandlers}
         onClick={handleActivate}
+        onMouseDown={(event) => {
+          if (event.button === 1) event.preventDefault();
+        }}
+        onAuxClick={handleMiddleClick}
+        draggable
+        onDragStart={handleDragStart}
         onContextMenu={handleContextMenu}
         onKeyDown={handleKeyDown}
       >

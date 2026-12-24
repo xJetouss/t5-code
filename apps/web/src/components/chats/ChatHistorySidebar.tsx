@@ -6,7 +6,10 @@ import { useState } from "react";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { cn } from "../../lib/utils";
 import { activePaneIndex, PAGE_TAB_PREFIX, useThreadTabsStore } from "../../threadTabsStore";
-import { formatRelativeTime } from "../../timestampFormat";
+import {
+  formatRelativeElapsed,
+  relativeTimeElapsedMs,
+} from "@t3tools/client-runtime/relative-time";
 import { SidebarHeaderIconButton } from "../sidebar/SidebarThreadHeader";
 import { SidebarContent, SidebarGroup, SidebarInput } from "../ui/sidebar";
 import { type PlainChat, usePlainChats } from "./plainChatsStore";
@@ -29,12 +32,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 function ChatTime({ updatedAt }: { readonly updatedAt: number }) {
   const nowMinute = useNowMinute();
   const m = useMessages();
-  const parts = formatRelativeTime(
+  const elapsedMs = relativeTimeElapsedMs(
     new Date(updatedAt).toISOString(),
     Date.parse(`${nowMinute}:00.000Z`),
-    m,
   );
-  if (parts === null) return null;
+  if (elapsedMs === null) return null;
+  const parts = formatRelativeElapsed(elapsedMs, m);
   return <>{parts.suffix === null ? m(msg({ context: "relative time" })`now`) : parts.value}</>;
 }
 

@@ -189,6 +189,8 @@ export class DesktopTelemetryReceiver extends Context.Service<
     readonly setDiagnosticsDemand: (
       enabled: boolean,
     ) => Effect.Effect<void, DesktopTelemetryControlError>;
+    /** Asks the desktop for a fresh host-power sample now; does nothing without a desktop app. */
+    readonly requestHostPowerSample: Effect.Effect<void>;
     /** Tells the desktop parent that the server accepts requests, so it can skip readiness polling. */
     readonly announceServerReady: Effect.Effect<void, DesktopTelemetryControlError>;
     readonly requestDesktopUpdate: (
@@ -745,6 +747,18 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
     health: Ref.get(health),
     subscribeHealth: subscribeBeforeSnapshotWithoutMutex(healthChanges, Ref.get(health)),
     setDiagnosticsDemand,
+    requestHostPowerSample:
+      config.desktopTelemetryControlFd === undefined
+        ? Effect.void
+        : serverSettings.getSettings.pipe(
+            // Setting the intervals, even unchanged ones, makes the desktop sample at once.
+            Effect.flatMap(sendHostPowerIntervals),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to request a desktop host-power sample", {
+                cause: String(cause),
+              }),
+            ),
+          ),
     announceServerReady: sendControlMessage({ version: 1, type: "serverReady" }).pipe(
       Effect.withSpan("DesktopTelemetryReceiver.announceServerReady"),
     ),
@@ -824,6 +838,7 @@ export const layerTest = (
       setDiagnosticsDemand: Effect.fn("DesktopTelemetryReceiver.setDiagnosticsDemand")(function () {
         return Effect.void;
       }),
+      requestHostPowerSample: overrides.requestHostPowerSample ?? Effect.void,
       announceServerReady: Effect.void,
       requestDesktopUpdate: Effect.fn("DesktopTelemetryReceiver.requestDesktopUpdate")(function () {
         return Effect.void;

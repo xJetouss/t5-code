@@ -7,6 +7,8 @@ import { createJSONStorage, persist } from "zustand/middleware";
 export interface ChatMessage extends PlainChatMessage {
   /** Decode speed of this answer. */
   readonly tokensPerSecond?: number;
+  /** Tokens this answer used: what the model read plus what it wrote. */
+  readonly totalTokens?: number;
   /** The model that wrote this answer. */
   readonly modelLabel?: string;
 }
@@ -27,6 +29,7 @@ export interface PendingAnswer {
   readonly jobId: string;
   readonly text: string;
   readonly speed?: number;
+  readonly totalTokens?: number;
 }
 
 interface PlainChatsState {
@@ -50,6 +53,10 @@ interface PlainChatsState {
   /** Opens a chat (or a new one with null); a temporary chat you leave is deleted. */
   readonly select: (id: string | null) => void;
   readonly setTemporaryByDefault: (on: boolean) => void;
+  /** A newer copy from another client: replaces or adds the chat without opening it. */
+  readonly applyRemote: (chat: PlainChat) => void;
+  /** Deleted on another client. */
+  readonly dropRemote: (id: string) => void;
 }
 
 export const usePlainChats = create<PlainChatsState>()(
@@ -98,6 +105,17 @@ export const usePlainChats = create<PlainChatsState>()(
           ),
         })),
       setTemporaryByDefault: (on) => set({ temporaryByDefault: on }),
+      applyRemote: (chat) =>
+        set((state) => ({
+          chats: [...state.chats.filter((entry) => entry.id !== chat.id), chat]
+            .toSorted((a, b) => b.updatedAt - a.updatedAt)
+            .slice(0, 200),
+        })),
+      dropRemote: (id) =>
+        set((state) => ({
+          chats: state.chats.filter((entry) => entry.id !== id),
+          activeId: state.activeId === id ? null : state.activeId,
+        })),
     }),
     {
       name: "t5:plain-chats:v1",

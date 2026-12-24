@@ -11,6 +11,9 @@ pub mod local;
 pub mod markdown;
 pub mod qr_code;
 pub mod agents;
+pub mod alerts;
+mod background;
+pub mod questions;
 pub mod usage;
 pub mod workflows;
 
@@ -18,6 +21,8 @@ use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+pub use background::BackgroundTask;
+pub use questions::PendingQuestions;
 use serde_json::{Value, json};
 use tungstenite::Message;
 
@@ -166,13 +171,15 @@ pub struct Project {
     pub id: String,
     pub title: String,
     pub archived: bool,
+    /// Pinned on the desktop: listed first.
+    pub pinned: bool,
     /// The project's folder on the server's machine.
     pub workspace_root: String,
     /// The project's default model selection, as the server sends it.
     pub default_model: Option<Value>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ThreadSummary {
     pub id: String,
     pub project_id: String,
@@ -185,6 +192,55 @@ pub struct ThreadSummary {
     pub model: Option<Value>,
     pub runtime_mode: String,
     pub interaction_mode: String,
+    /// The worktree the thread works in, when it has its own.
+    pub worktree_path: Option<String>,
+    /// A run is under way (queued, starting, running or waiting).
+    pub working: bool,
+    /// It waits on the user: an approval, a question or a plan to accept.
+    pub needs_you: bool,
+    /// A run finished after the user last looked at the thread.
+    pub unseen_done: bool,
+    /// The last run failed.
+    pub failed: bool,
+    /// Thread lists show it: no subagent, side chat, workflow step or delegated task.
+    pub listed: bool,
+    /// `settled` or `active` when the user moved it by hand.
+    pub settled_override: Option<String>,
+    pub snoozed_until: Option<String>,
+    /// The newest of its update, last message and last finished run.
+    pub last_activity: String,
+    pub latest_run_id: Option<String>,
+    /// Work that goes on after its turn ended. Empty while a run is live: the chat has it then.
+    pub background: Vec<BackgroundTask>,
+    pub run_live: bool,
+}
+
+/// Run states in which a thread is still at work, as `isLiveSubagentShell` counts them.
+const LIVE_STATUSES: [&str; 5] = ["preparing", "queued", "starting", "running", "waiting"];
+
+impl ThreadSummary {
+    /// Whether it belongs under Settled now, as the desktop sidebar decides it (`isQuietThread`):
+    /// settled by hand, or idle, seen and untouched for three hours. `now` in epoch seconds.
+    pub fn is_settled(&self, now_seconds: i64) -> bool {
+        if self.working || self.needs_you || self.unseen_done {
+            return false;
+        }
+        match self.settled_override.as_deref() {
+            Some("settled") => return true,
+            Some("active") => return false,
+            _ => {}
+        }
+        if self
+            .snoozed_until
+            .as_deref()
+            .and_then(iso_millis)
+            .is_some_and(|until| until > now_seconds * 1000)
+        {
+            return true;
+        }
+        iso_millis(&self.last_activity)
+            .is_some_and(|at| now_seconds * 1000 - at > 3 * 60 * 60 * 1000)
+    }
 }
 
 /// A model a new thread can start with: one of a provider's models.
@@ -192,12 +248,113 @@ pub struct ThreadSummary {
 pub struct ModelChoice {
     pub instance_id: String,
     pub provider: String,
+    /// The provider's driver kind (`claudeAgent`, `codex`, `opencode`, …): its logo.
+    pub driver: String,
     pub slug: String,
     pub name: String,
     /// The provider's own default model.
     pub is_default: bool,
+    /// Added by hand in Settings: never hidden.
+    pub is_custom: bool,
     /// The model's context window: its `contextWindow` option's current value, else the catalog's.
     pub context_window_tokens: Option<f64>,
+    /// Its reasoning control, when it has one with at least two levels.
+    pub reasoning: Option<Reasoning>,
+}
+
+/// A model's reasoning levels, as the desktop's reasoning slider shows them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reasoning {
+    /// The option id the selection carries it under, e.g. `reasoningEffort`.
+    pub id: String,
+    pub label: String,
+    /// `(id, label)` from least to most.
+    pub choices: Vec<(String, String)>,
+    pub default: Option<String>,
+}
+
+/// Option ids the desktop treats as reasoning (`REASONING_EFFORT_OPTION_IDS`).
+const REASONING_OPTION_IDS: [&str; 8] = [
+    "reasoningEffort",
+    "effort",
+    "reasoning",
+    "variant",
+    "reasoning_effort",
+    "thinking_level",
+    "thought_level",
+    "thinking",
+];
+
+fn declared_reasoning(model: &Value) -> Option<Reasoning> {
+    let descriptor = model["capabilities"]["optionDescriptors"]
+        .as_array()?
+        .iter()
+        .find(|option| {
+            option["type"] == "select"
+                && (option["role"] == "reasoning"
+                    || option["id"]
+                        .as_str()
+                        .is_some_and(|id| REASONING_OPTION_IDS.contains(&id)))
+        })?;
+    let choices: Vec<(String, String)> = descriptor["options"]
+        .as_array()?
+        .iter()
+        .filter_map(|choice| {
+            let id = choice["id"].as_str()?;
+            Some((id.to_owned(), choice["label"].as_str().unwrap_or(id).to_owned()))
+        })
+        .collect();
+    if choices.len() < 2 {
+        return None;
+    }
+    let default = descriptor["currentValue"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| {
+            descriptor["options"]
+                .as_array()?
+                .iter()
+                .find(|choice| choice["isDefault"] == true)
+                .and_then(|choice| choice["id"].as_str().map(str::to_owned))
+        });
+    Some(Reasoning {
+        id: descriptor["id"].as_str().unwrap_or("reasoningEffort").to_owned(),
+        label: descriptor["label"].as_str().unwrap_or("Reasoning").to_owned(),
+        choices,
+        default,
+    })
+}
+
+/// The reasoning level a selection carries, if any.
+pub fn selection_reasoning(selection: &Value) -> Option<String> {
+    selection["options"]
+        .as_array()?
+        .iter()
+        .find(|option| {
+            option["id"].as_str().is_some_and(|id| {
+                REASONING_OPTION_IDS.contains(&id) || id.to_ascii_lowercase().contains("effort")
+            })
+        })
+        .and_then(|option| match &option["value"] {
+            Value::String(text) => Some(text.clone()),
+            Value::Bool(true) => Some("on".into()),
+            _ => None,
+        })
+}
+
+/// `selection` with its reasoning option (`id`) set to `value`, other options kept.
+pub fn with_reasoning(selection: &Value, id: &str, value: &str) -> Value {
+    let mut selection = selection.clone();
+    let mut options: Vec<Value> = selection["options"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|option| option["id"] != id)
+        .collect();
+    options.push(json!({ "id": id, "value": value }));
+    selection["options"] = Value::Array(options);
+    selection
 }
 
 impl ModelChoice {
@@ -230,10 +387,13 @@ fn parse_models(config: &Value) -> Vec<ModelChoice> {
             choices.push(ModelChoice {
                 instance_id: instance_id.to_owned(),
                 provider: name.to_owned(),
+                driver: provider["driver"].as_str().unwrap_or_default().to_owned(),
                 slug: slug.to_owned(),
                 name: model["name"].as_str().unwrap_or(slug).to_owned(),
                 is_default: model["isDefault"] == true,
+                is_custom: model["isCustom"] == true,
                 context_window_tokens: declared_context_window(model),
+                reasoning: declared_reasoning(model),
             });
         }
     }
@@ -274,6 +434,12 @@ pub struct Chat {
     pub loaded: bool,
     /// How full the context is, as the provider last reported it.
     pub context: Option<ContextUsage>,
+    /// Work of ended turns that goes on, for while a run is live; else the shell's list counts.
+    pub background: Vec<BackgroundTask>,
+    /// When the items still at work began, by [`BackgroundTask::item`].
+    pub item_starts: HashMap<String, String>,
+    /// What the agent asks the user and has no answer to yet.
+    pub questions: Option<PendingQuestions>,
 }
 
 /// The parts of `ContextWindowSnapshot` the composer's context bar shows.
@@ -487,15 +653,45 @@ pub fn context_usage(projection: &Value) -> Option<ContextUsage> {
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ChatMessage {
     pub id: String,
-    /// `user`, `assistant`, `system`, or `tool` for a [`ToolCall`].
+    /// `user`, `assistant`, `reasoning` (the model's thinking), `system`, or `tool` for a
+    /// [`ToolCall`].
     pub role: String,
     pub text: String,
     pub streaming: bool,
     pub created_at: String,
     pub tool: Option<ToolCall>,
+    /// Pictures sent with a user message.
+    pub images: Vec<ImageAttachment>,
+}
+
+/// A picture attached to a message: the server hands out its address on request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImageAttachment {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    /// Another kind of file: shown by its name.
+    pub file: bool,
+}
+
+/// A message's attachments, in order.
+pub fn image_attachments(message: &Value) -> Vec<ImageAttachment> {
+    message["attachments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|attachment| {
+            Some(ImageAttachment {
+                file: attachment["type"] != "image",
+                id: attachment["id"].as_str()?.to_owned(),
+                name: attachment["name"].as_str().unwrap_or("image").to_owned(),
+                mime_type: attachment["mimeType"].as_str().unwrap_or("image/png").to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// Work the agent did between messages: a command, a file edit, a search, a tool.
@@ -513,6 +709,54 @@ pub struct ToolCall {
     pub additions: u32,
     pub deletions: u32,
     pub diff: Vec<DiffLine>,
+    /// The desktop's icon for the row, by its lucide name.
+    pub icon: &'static str,
+    /// The file the row is about, when it reads or views one.
+    pub path: Option<String>,
+}
+
+impl ToolCall {
+    pub fn running(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "running" | "pending" | "waiting" | "inProgress" | "in_progress"
+        )
+    }
+
+    pub fn failed(&self) -> bool {
+        self.status == "failed" || self.status == "declined"
+    }
+}
+
+/// The icon of a provider's own tool, by what it does (`workEntryIconName` on the desktop).
+fn tool_icon(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    if lower.contains("__preview_") || lower.contains("browser") {
+        return "browser";
+    }
+    if lower.contains("__device_") {
+        return "smartphone";
+    }
+    match lower.rsplit("__").next().unwrap_or_default().replace('_', "").as_str() {
+        "read" | "readfile" | "viewimage" | "view" => "eye",
+        "find" | "grep" | "glob" | "rg" | "ls" | "search" | "toolsearch" => "search",
+        "websearch" | "webfetch" | "fetch" => "globe",
+        "bash" | "shell" | "terminal" | "powershell" => "terminal",
+        "edit" | "write" | "multiedit" | "notebookedit" => "square-pen",
+        "task" | "agent" | "delegatetask" => "bot",
+        "todowrite" => "list-todo",
+        "execute" => "code-xml",
+        _ => "wrench",
+    }
+}
+
+/// `267572` as "268k".
+fn short_tokens(count: f64) -> String {
+    if count >= 1000.0 {
+        format!("{:.0}k", count / 1000.0)
+    } else {
+        format!("{count:.0}")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -592,6 +836,7 @@ fn tool_call(item: &Value) -> Option<ToolCall> {
             title: "Ran".into(),
             detail: text("input"),
             output: tail_lines(item["output"].as_str().unwrap_or_default(), 12),
+            icon: "terminal",
             ..ToolCall::default()
         },
         "file_change" => {
@@ -617,6 +862,7 @@ fn tool_call(item: &Value) -> Option<ToolCall> {
                     |n| n as u32,
                 ),
                 diff,
+                icon: "square-pen",
                 ..ToolCall::default()
             }
         }
@@ -625,6 +871,7 @@ fn tool_call(item: &Value) -> Option<ToolCall> {
             title: "Searched files".into(),
             detail: text("pattern"),
             output: format!("{} results", item["results"].as_array().map_or(0, Vec::len)),
+            icon: "search",
             ..ToolCall::default()
         },
         "web_search" => ToolCall {
@@ -637,17 +884,62 @@ fn tool_call(item: &Value) -> Option<ToolCall> {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(", "),
+            icon: "globe",
             ..ToolCall::default()
         },
-        "dynamic_tool" => ToolCall {
-            kind: ToolKind::Other,
-            title: title
-                .clone()
-                .or_else(|| item["toolName"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| "Tool".into()),
-            detail: item["toolName"].as_str().unwrap_or_default().to_owned(),
-            ..ToolCall::default()
-        },
+        "dynamic_tool" => {
+            let name = item["toolName"].as_str().unwrap_or("Tool");
+            let input = |keys: &[&str]| {
+                keys.iter()
+                    .find_map(|key| item["input"][*key].as_str())
+                    .map(str::to_owned)
+            };
+            let icon = if item["viewedImagePath"].is_string() {
+                "eye"
+            } else {
+                tool_icon(name)
+            };
+            ToolCall {
+                kind: ToolKind::Other,
+                // An MCP tool is `mcp__<server>__<tool>`: its own name says enough.
+                title: title.clone().unwrap_or_else(|| {
+                    name.rsplit("__").next().unwrap_or(name).replace('_', " ")
+                }),
+                detail: if title.is_some() {
+                    String::new()
+                } else {
+                    input(&["description", "query", "pattern", "path", "file_path", "url"])
+                        .unwrap_or_default()
+                },
+                icon,
+                path: item["viewedImagePath"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| input(&["file_path", "path"]).filter(|_| icon == "eye")),
+                ..ToolCall::default()
+            }
+        }
+        "compaction" => {
+            let count = |key: &str| item[key].as_f64().map(short_tokens);
+            ToolCall {
+                kind: ToolKind::Other,
+                title: match status.as_str() {
+                    "failed" => "Context compaction failed",
+                    "cancelled" | "interrupted" => "Context compaction stopped",
+                    "completed" => "Context compacted",
+                    _ => "Compacting context",
+                }
+                .into(),
+                detail: match (count("beforeTokenCount"), count("afterTokenCount")) {
+                    (Some(before), Some(after)) if status == "completed" => {
+                        format!("({before} → {after} tokens)")
+                    }
+                    _ => String::new(),
+                },
+                icon: "minimize-2",
+                ..ToolCall::default()
+            }
+        }
         "todo_list" => ToolCall {
             kind: ToolKind::Todo,
             title: "Plan".into(),
@@ -671,6 +963,7 @@ fn tool_call(item: &Value) -> Option<ToolCall> {
                 })
                 .collect::<Vec<_>>()
                 .join("\n"),
+            icon: "list-todo",
             ..ToolCall::default()
         },
         "error" => ToolCall {
@@ -680,23 +973,31 @@ fn tool_call(item: &Value) -> Option<ToolCall> {
                 .as_str()
                 .unwrap_or("The provider failed.")
                 .to_owned(),
+            icon: "circle-alert",
             ..ToolCall::default()
         },
         "system_notice" | "run_interrupt_result" => ToolCall {
             kind: ToolKind::Notice,
             title: String::new(),
             detail: text("message"),
+            icon: if item["level"].as_str().is_none_or(|level| level == "info") {
+                "zap"
+            } else {
+                "circle-alert"
+            },
             ..ToolCall::default()
         },
         "subagent" => ToolCall {
             kind: ToolKind::Other,
             title: "Subagent".into(),
+            icon: "bot",
             detail: title.clone().unwrap_or_default(),
             ..ToolCall::default()
         },
         "approval_request" => ToolCall {
             kind: ToolKind::Notice,
             title: "Waiting for approval".into(),
+            icon: "message-circle",
             detail: item["prompt"]
                 .as_str()
                 .or(item["reason"].as_str())
@@ -731,18 +1032,43 @@ pub enum Command {
     Send {
         thread_id: String,
         text: String,
+        /// Uploaded files: an array of `{type, id, name, mimeType, sizeBytes}`.
+        attachments: Value,
         model: Option<Value>,
     },
     /// Creates a thread in a project and sends its first message.
     CreateThread {
         project_id: String,
         text: String,
+        /// As in [`Command::Send`].
+        attachments: Value,
         model: Value,
         runtime_mode: String,
         interaction_mode: String,
     },
     Stop {
         thread_id: String,
+    },
+    /// Answers all questions of a request; `answers` from [`PendingQuestions::answers`].
+    AnswerQuestions {
+        thread_id: String,
+        request_id: String,
+        answers: Value,
+    },
+    /// Puts a request away without an answer.
+    DismissQuestions {
+        thread_id: String,
+        request_id: String,
+    },
+    /// Switches the thread's model or its options (reasoning) without a message.
+    SetModel {
+        thread_id: String,
+        selection: Value,
+    },
+    /// Moves the thread to Settled, or back to the active threads.
+    Settle {
+        thread_id: String,
+        settled: bool,
     },
     /// Any unary method, e.g. `localModels.snapshot` or `plainChat.poll`; the answer comes back
     /// as [`Event::Reply`] with the same `key`. A stream method (`scheduledTasks.subscribe`)
@@ -753,10 +1079,12 @@ pub enum Command {
         payload: Value,
     },
     /// Starts a plain chat answer (`plainChat.start`, then `plainChat.poll` every 250 ms) and
-    /// reports it as [`Event::PlainChat`]. `target` is a `PlainChatTarget`, `messages` the chat.
+    /// reports it as [`Event::PlainChat`]. `target` is a `PlainChatTarget`, `messages` the chat,
+    /// `options` its `PlainChatOptions` (null for none).
     ChatStart {
         target: Value,
         messages: Value,
+        options: Value,
     },
     /// `plainChat.stop` for the running answer.
     ChatStop,
@@ -803,6 +1131,10 @@ pub struct DesktopTheme {
     pub appearance: Option<String>,
     pub light: Option<HashMap<String, String>>,
     pub dark: Option<HashMap<String, String>>,
+    /// The thinking animation picked there (`random` for one per chat).
+    pub thinking_animation: Option<String>,
+    /// Whether the word beside it changes.
+    pub thinking_words: Option<bool>,
 }
 
 impl DesktopTheme {
@@ -820,6 +1152,8 @@ impl DesktopTheme {
             appearance: value["appearance"].as_str().map(str::to_owned),
             light: colors(&value["light"]),
             dark: colors(&value["dark"]),
+            thinking_animation: value["thinkingAnimation"].as_str().map(str::to_owned),
+            thinking_words: value["thinkingWords"].as_bool(),
         }
     }
 }
@@ -829,6 +1163,7 @@ pub struct ServerInfo {
     pub label: String,
     pub version: String,
     pub platform: String,
+    pub environment_id: String,
 }
 
 fn parse_server_info(config: &Value) -> ServerInfo {
@@ -842,6 +1177,7 @@ fn parse_server_info(config: &Value) -> ServerInfo {
             .or(environment["platform"].as_str())
             .unwrap_or_default()
             .to_owned(),
+        environment_id: text(&environment["environmentId"]),
     }
 }
 
@@ -944,20 +1280,13 @@ pub enum Ended {
     SignedOut,
 }
 
-/// Connects with `session` and serves `commands` until the connection ends; `Err` with a reason
-/// to show when it broke (the caller retries).
-pub fn run(
-    session: &Session,
-    creation_source: &str,
-    events: &Sender<Event>,
-    commands: &Receiver<Command>,
-) -> Result<Ended, String> {
+type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
+
+/// A socket whose reads give up after `read_timeout`; None when the session no longer works.
+fn open_socket(session: &Session, read_timeout: Duration) -> Result<Option<Socket>, String> {
     let ticket = match session.ticket() {
         Ok(ticket) => ticket,
-        Err(None) => {
-            let _ = events.send(Event::SignedOut);
-            return Ok(Ended::SignedOut);
-        }
+        Err(None) => return Ok(None),
         Err(Some(error)) => return Err(error),
     };
     let socket_url = format!(
@@ -967,8 +1296,7 @@ pub fn run(
     );
     let (socket, _) =
         tungstenite::connect(&socket_url).map_err(|error| format!("WebSocket: {error}"))?;
-    // Short reads, so commands from the UI go out while the server is quiet.
-    let timeout = Some(Duration::from_millis(100));
+    let timeout = Some(read_timeout);
     match socket.get_ref() {
         tungstenite::stream::MaybeTlsStream::Plain(stream) => {
             let _ = stream.set_read_timeout(timeout);
@@ -978,6 +1306,22 @@ pub fn run(
         }
         _ => {}
     }
+    Ok(Some(socket))
+}
+
+/// Connects with `session` and serves `commands` until the connection ends; `Err` with a reason
+/// to show when it broke (the caller retries).
+pub fn run(
+    session: &Session,
+    creation_source: &str,
+    events: &Sender<Event>,
+    commands: &Receiver<Command>,
+) -> Result<Ended, String> {
+    // Short reads, so commands from the UI go out while the server is quiet.
+    let Some(socket) = open_socket(session, Duration::from_millis(100))? else {
+        let _ = events.send(Event::SignedOut);
+        return Ok(Ended::SignedOut);
+    };
     let _ = events.send(Event::Connected);
     let mut connection = Connection {
         socket,
@@ -1100,6 +1444,7 @@ enum Pending {
     Create {
         thread_id: String,
         text: String,
+        attachments: Value,
     },
     /// [`Command::Call`], answered with [`Event::Reply`].
     Call(String),
@@ -1118,7 +1463,7 @@ struct PlainJob {
 const PLAIN_CHAT_POLL_EVERY: Duration = Duration::from_millis(250);
 
 struct Connection {
-    socket: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    socket: Socket,
     next_id: u64,
     shell: ShellState,
     chats: Vec<ChatState>,
@@ -1220,6 +1565,7 @@ impl Connection {
             Command::CreateThread {
                 project_id,
                 text,
+                attachments,
                 model,
                 runtime_mode,
                 interaction_mode,
@@ -1231,6 +1577,7 @@ impl Connection {
                     Pending::Create {
                         thread_id: thread_id.clone(),
                         text,
+                        attachments,
                     },
                 );
                 self.request(
@@ -1255,6 +1602,7 @@ impl Connection {
             Command::Send {
                 thread_id,
                 text,
+                attachments,
                 model,
             } => {
                 let command_id = uuid();
@@ -1268,7 +1616,7 @@ impl Connection {
                         "threadId": thread_id,
                         "messageId": uuid(),
                         "text": text,
-                        "attachments": [],
+                        "attachments": if attachments.is_array() { attachments } else { json!([]) },
                         "deliveryIntent": "auto",
                         "dispatchMode": { "type": "start_immediately" },
                 });
@@ -1311,6 +1659,38 @@ impl Connection {
                     }),
                 )?;
             }
+            Command::SetModel {
+                thread_id,
+                selection,
+            } => {
+                let id = self.fresh_id();
+                self.pending.insert(id.clone(), Pending::Dispatch);
+                self.request(
+                    id,
+                    "orchestration.dispatchCommand",
+                    json!({
+                        "type": "thread.model-selection.set",
+                        "commandId": uuid(),
+                        "threadId": thread_id,
+                        "modelSelection": selection,
+                    }),
+                )?;
+            }
+            Command::Settle { thread_id, settled } => {
+                let id = self.fresh_id();
+                self.pending.insert(id.clone(), Pending::Dispatch);
+                let command = if settled {
+                    json!({ "type": "thread.settle", "commandId": uuid(), "threadId": thread_id })
+                } else {
+                    json!({
+                        "type": "thread.unsettle",
+                        "commandId": uuid(),
+                        "threadId": thread_id,
+                        "reason": "user",
+                    })
+                };
+                self.request(id, "orchestration.dispatchCommand", command)?;
+            }
             Command::Stop { thread_id } => {
                 let id = self.fresh_id();
                 self.pending.insert(id.clone(), Pending::Dispatch);
@@ -1320,7 +1700,36 @@ impl Connection {
                     json!({ "type": "thread.stop", "commandId": uuid(), "threadId": thread_id }),
                 )?;
             }
-            Command::ChatStart { target, messages } => {
+            Command::AnswerQuestions { thread_id, request_id, answers } => {
+                let id = self.fresh_id();
+                self.pending.insert(id.clone(), Pending::Dispatch);
+                self.request(
+                    id,
+                    "orchestration.dispatchCommand",
+                    json!({
+                        "type": "runtime-request.respond",
+                        "commandId": uuid(),
+                        "threadId": thread_id,
+                        "requestId": request_id,
+                        "answers": answers,
+                    }),
+                )?;
+            }
+            Command::DismissQuestions { thread_id, request_id } => {
+                let id = self.fresh_id();
+                self.pending.insert(id.clone(), Pending::Dispatch);
+                self.request(
+                    id,
+                    "orchestration.dispatchCommand",
+                    json!({
+                        "type": "thread.user-input.dismiss",
+                        "commandId": uuid(),
+                        "threadId": thread_id,
+                        "requestId": request_id,
+                    }),
+                )?;
+            }
+            Command::ChatStart { target, messages, options } => {
                 self.plain = Some(PlainJob {
                     job_id: None,
                     asking: true,
@@ -1328,11 +1737,11 @@ impl Connection {
                 });
                 let id = self.fresh_id();
                 self.pending.insert(id.clone(), Pending::ChatStart);
-                self.request(
-                    id,
-                    "plainChat.start",
-                    json!({ "target": target, "messages": messages }),
-                )?;
+                let mut payload = json!({ "target": target, "messages": messages });
+                if !options.is_null() {
+                    payload["options"] = options;
+                }
+                self.request(id, "plainChat.start", payload)?;
             }
             Command::ChatStop => {
                 if let Some(job_id) = self.plain.as_ref().and_then(|job| job.job_id.clone()) {
@@ -1404,7 +1813,7 @@ impl Connection {
                     Some(Pending::Dispatch) if failed => {
                         let _ = events.send(Event::Failed(failure_text(&frame["exit"])));
                     }
-                    Some(Pending::Create { thread_id, text }) => {
+                    Some(Pending::Create { thread_id, text, attachments }) => {
                         if failed {
                             let _ = events.send(Event::Failed(failure_text(&frame["exit"])));
                         } else {
@@ -1413,6 +1822,7 @@ impl Connection {
                                 Command::Send {
                                     thread_id,
                                     text,
+                                    attachments,
                                     model: None,
                                 },
                                 &self.creation_source.clone(),
@@ -1550,6 +1960,18 @@ fn chat_from_items(projection: &Value) -> Option<Vec<ChatMessage>> {
             ))
         })
         .collect();
+    let message_images: HashMap<&str, Vec<ImageAttachment>> = projection["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| Some((message["id"].as_str()?, image_attachments(message))))
+        .collect();
+    let contexts: HashMap<&str, &Value> = projection["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| Some((message["id"].as_str()?, &message["context"])))
+        .collect();
     let mut ordered: Vec<&Value> = items.iter().collect();
     ordered.sort_by_key(|projected| projected["position"].as_u64().unwrap_or(0));
     let mut entries = Vec::new();
@@ -1569,6 +1991,12 @@ fn chat_from_items(projection: &Value) -> Option<Vec<ChatMessage>> {
                     .as_str()
                     .filter(|text| !text.is_empty())
                     .unwrap_or(stored);
+                let text = if item["context"].is_object() {
+                    markdown::resolve_context_links(text, &item["context"])
+                } else {
+                    let context = contexts.get(message_id).copied().unwrap_or(&Value::Null);
+                    markdown::resolve_context_links(text, context)
+                };
                 entries.push(ChatMessage {
                     id: message_id.to_owned(),
                     role: if kind == "user_message" {
@@ -1577,11 +2005,31 @@ fn chat_from_items(projection: &Value) -> Option<Vec<ChatMessage>> {
                         "assistant"
                     }
                     .to_owned(),
-                    text: text.to_owned(),
+                    text,
                     streaming: item["streaming"] == true || streaming,
                     created_at,
                     tool: None,
+                    images: message_images
+                        .get(message_id)
+                        .filter(|images| !images.is_empty())
+                        .cloned()
+                        .unwrap_or_else(|| image_attachments(item)),
                 });
+            }
+            // What the model thought before it answered: the phone shows it greyed, in the work.
+            Some("reasoning") => {
+                let text = item["text"].as_str().unwrap_or_default().trim();
+                if !text.is_empty() {
+                    entries.push(ChatMessage {
+                        id: item["id"].as_str().unwrap_or_default().to_owned(),
+                        role: "reasoning".into(),
+                        text: text.to_owned(),
+                        streaming: item["streaming"] == true,
+                        created_at,
+                        tool: None,
+                        images: Vec::new(),
+                    });
+                }
             }
             Some("proposed_plan") => entries.push(ChatMessage {
                 id: item["id"].as_str().unwrap_or_default().to_owned(),
@@ -1590,9 +2038,10 @@ fn chat_from_items(projection: &Value) -> Option<Vec<ChatMessage>> {
                 streaming: item["streaming"] == true,
                 created_at,
                 tool: None,
+                images: Vec::new(),
             }),
             _ => {
-                if let Some(tool) = tool_call(item) {
+                if let Some(tool) = tool_call(item).or_else(|| questions::answered(item, projection)) {
                     entries.push(ChatMessage {
                         id: item["id"].as_str().unwrap_or_default().to_owned(),
                         role: "tool".into(),
@@ -1600,6 +2049,7 @@ fn chat_from_items(projection: &Value) -> Option<Vec<ChatMessage>> {
                         streaming: false,
                         created_at,
                         tool: Some(tool),
+                        images: Vec::new(),
                     });
                 }
             }
@@ -1621,10 +2071,14 @@ fn apply_chat(chat: &mut ChatState, item: &Value) -> bool {
                 .map(|message| ChatMessage {
                     id: message["id"].as_str().unwrap_or_default().to_owned(),
                     role: message["role"].as_str().unwrap_or_default().to_owned(),
-                    text: message["text"].as_str().unwrap_or_default().to_owned(),
+                    text: markdown::resolve_context_links(
+                        message["text"].as_str().unwrap_or_default(),
+                        &message["context"],
+                    ),
                     streaming: message["streaming"].as_bool().unwrap_or(false),
                     created_at: message["createdAt"].as_str().unwrap_or_default().to_owned(),
                     tool: None,
+                    images: image_attachments(message),
                 })
                 .collect();
             messages.sort_by(|left, right| left.created_at.cmp(&right.created_at));
@@ -1637,6 +2091,9 @@ fn apply_chat(chat: &mut ChatState, item: &Value) -> bool {
                 .to_owned();
             chat.view.messages = messages;
             chat.view.context = context_usage(projection);
+            chat.view.background = background::of_projection(projection);
+            chat.view.item_starts = background::item_starts(projection);
+            chat.view.questions = questions::of_projection(projection);
             chat.view.loaded = true;
             chat.reload_at = None;
             true
@@ -1732,6 +2189,54 @@ impl ShellState {
     }
 
     fn view(&self) -> Shell {
+        // What the sidebar reads besides the basics: work, waits, settling, the list it is in.
+        fn thread_state(thread: &Value) -> ThreadSummary {
+            let text = |key: &str| thread[key].as_str().map(str::to_owned);
+            let status = thread["status"].as_str().unwrap_or("idle");
+            let live = LIVE_STATUSES.contains(&status) || !thread["activityRunStatus"].is_null();
+            let needs_you = !thread["pendingRuntimeRequest"].is_null()
+                || thread["hasActionableProposedPlan"] == true
+                    && thread["interactionMode"] == "plan"
+                    && !live;
+            // Like `isThreadWorking`: a run that waits on the user is not working.
+            let working = live && thread["pendingRuntimeRequest"].is_null();
+            let completed = text("latestRunCompletedAt");
+            let unseen_done = !working
+                && thread["latestRunQuiet"] != true
+                && !matches!(status, "interrupted" | "cancelled")
+                && match (completed.as_deref().and_then(iso_millis), text("lastVisitedAt")) {
+                    (Some(done), Some(visited)) => {
+                        iso_millis(&visited).is_none_or(|visited| done > visited)
+                    }
+                    _ => false,
+                };
+            let lineage = &thread["lineage"];
+            let listed = lineage["relationshipToParent"] != "subagent"
+                && lineage["sideChat"] != true
+                && lineage["workflowStep"] != true
+                && thread["delegatedFrom"].is_null();
+            let last_activity = ["updatedAt", "latestUserMessageAt", "latestRunCompletedAt"]
+                .iter()
+                .filter_map(|key| thread[*key].as_str())
+                .max_by_key(|at| iso_millis(at).unwrap_or(0))
+                .unwrap_or_default()
+                .to_owned();
+            let (background, run_live) = background::of_shell(thread);
+            ThreadSummary {
+                background,
+                run_live,
+                working,
+                needs_you,
+                unseen_done,
+                failed: status == "failed",
+                listed,
+                settled_override: text("settledOverride"),
+                snoozed_until: text("snoozedUntil"),
+                last_activity,
+                latest_run_id: text("latestRunId"),
+                ..ThreadSummary::default()
+            }
+        }
         let text = |value: &Value, key: &str| value[key].as_str().unwrap_or_default().to_owned();
         let mut threads: Vec<ThreadSummary> = self
             .threads
@@ -1759,6 +2264,11 @@ impl ShellState {
                     .as_str()
                     .unwrap_or("default")
                     .to_owned(),
+                worktree_path: thread["worktreePath"]
+                    .as_str()
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned),
+                ..thread_state(thread)
             })
             .collect();
         threads.sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
@@ -1770,6 +2280,7 @@ impl ShellState {
                     id: text(project, "id"),
                     title: text(project, "title"),
                     archived: !project["archivedAt"].is_null(),
+                    pinned: !project["pinnedAt"].is_null(),
                     workspace_root: text(project, "workspaceRoot"),
                     default_model: project
                         .get("defaultModelSelection")
@@ -1785,6 +2296,36 @@ impl ShellState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settled_follows_the_desktop_rule() {
+        let now = iso_millis("2026-01-01T12:00:00.000Z").unwrap() / 1000;
+        let old = ThreadSummary {
+            last_activity: "2026-01-01T08:00:00.000Z".into(),
+            ..Default::default()
+        };
+        assert!(old.is_settled(now));
+        let recent = ThreadSummary {
+            last_activity: "2026-01-01T11:00:00.000Z".into(),
+            ..Default::default()
+        };
+        assert!(!recent.is_settled(now));
+        let pinned = ThreadSummary {
+            settled_override: Some("active".into()),
+            ..old.clone()
+        };
+        assert!(!pinned.is_settled(now));
+        let settled = ThreadSummary {
+            settled_override: Some("settled".into()),
+            ..recent.clone()
+        };
+        assert!(settled.is_settled(now));
+        let unseen = ThreadSummary {
+            unseen_done: true,
+            ..old.clone()
+        };
+        assert!(!unseen.is_settled(now));
+    }
 
     #[test]
     fn context_tokens_print_as_the_web_app() {
@@ -1880,7 +2421,11 @@ mod tests {
             ]
         });
         let entries = chat_from_items(&projection).unwrap();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(
+            (entries[3].role.as_str(), entries[3].text.as_str()),
+            ("reasoning", "hmm")
+        );
         assert_eq!(
             (entries[0].role.as_str(), entries[0].text.as_str()),
             ("user", "Fix it")
@@ -1911,6 +2456,7 @@ mod tests {
                     streaming: true,
                     created_at: String::new(),
                     tool: None,
+                    images: Vec::new(),
                 }],
                 ..Chat::default()
             },

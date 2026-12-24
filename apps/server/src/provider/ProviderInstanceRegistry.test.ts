@@ -70,6 +70,7 @@ const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
 const layerBackgroundPolicyAlwaysRun = Layer.succeed(
   BackgroundPolicy.BackgroundPolicy,
   BackgroundPolicy.BackgroundPolicy.of({
+    requestHostPowerSample: Effect.void,
     reportClientActivity: () => Effect.void,
     removeRpcClient: () => Effect.void,
     snapshot: Effect.succeed({

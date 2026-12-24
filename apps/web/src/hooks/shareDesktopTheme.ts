@@ -13,6 +13,12 @@ import {
   subscribeToCustomThemes,
   type ThemeAppearance,
 } from "../themePalette";
+import {
+  getClientSettings,
+  isClientSettingsHydrated,
+  subscribeClientSettings,
+  subscribeClientSettingsHydration,
+} from "./useSettings";
 import { getThemeSnapshot, subscribeRenderedAppearance } from "./useTheme";
 
 const SHARE_DELAY_MS = 800;
@@ -20,6 +26,7 @@ const SHARE_DELAY_MS = 800;
 /** The desktop's theme as colours; the stock theme sends none, since native apps ship it. */
 function desktopThemeSnapshot(): DesktopThemeSnapshot {
   const snapshot = getThemeSnapshot();
+  const { thinkingAnimation, thinkingWords } = getClientSettings();
   const shared: { -readonly [K in keyof DesktopThemeSnapshot]: DesktopThemeSnapshot[K] } = {
     appearance: resolveDesktopTheme(
       snapshot.theme,
@@ -27,6 +34,8 @@ function desktopThemeSnapshot(): DesktopThemeSnapshot {
       snapshot.appearanceMode,
       snapshot.themeHalves,
     ),
+    thinkingAnimation,
+    thinkingWords,
   };
   for (const appearance of ["light", "dark"] as const satisfies ReadonlyArray<ThemeAppearance>) {
     const definition = getThemeDefinition(
@@ -65,7 +74,7 @@ export function startDesktopThemeSharing(): () => void {
   const share = () => {
     timer = null;
     const environmentId = appAtomRegistry.get(localEnvironmentIdAtom);
-    if (environmentId === null || sending) return;
+    if (environmentId === null || sending || !isClientSettingsHydrated()) return;
     const next = desktopThemeSnapshot();
     if (sameSnapshot(appAtomRegistry.get(themeServerSettingsAtom).desktopTheme, next)) return;
     sending = true;
@@ -85,6 +94,8 @@ export function startDesktopThemeSharing(): () => void {
   const unsubscribes = [
     subscribeRenderedAppearance(schedule),
     subscribeToCustomThemes(schedule),
+    subscribeClientSettings(schedule),
+    subscribeClientSettingsHydration(schedule),
     appAtomRegistry.subscribe(localEnvironmentIdAtom, schedule),
     // A restarted server, or a backup import, may hold another snapshot.
     appAtomRegistry.subscribe(themeServerSettingsAtom, schedule),

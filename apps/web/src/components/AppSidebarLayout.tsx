@@ -1,3 +1,4 @@
+import { ComposerDraftSync, PlainChatSync } from "./ComposerDraftSync";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
@@ -512,6 +513,8 @@ export function AppSidebarLayout({
         ) : null}
         {children}
         <BackgroundThreadAnnouncer />
+        <ComposerDraftSync />
+        <PlainChatSync />
         <RecentThreadSwitcher />
         <SidebarControl showSidebar={showSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}

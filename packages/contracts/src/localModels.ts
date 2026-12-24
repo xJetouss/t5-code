@@ -74,6 +74,10 @@ export const LocalModel = Schema.Struct({
   plan: LocalTierPlan,
   /** Strata's engine runs this model family. */
   strataSupported: Schema.optional(Schema.Boolean),
+  /** T5 can delete it (localModels.download with "delete:<runtime>:<id>"). */
+  deletable: Schema.optional(Schema.Boolean),
+  /** A speculative-decoding drafter without its model: no chat model, only taking space. */
+  draftOnly: Schema.optional(Schema.Boolean),
 });
 export type LocalModel = typeof LocalModel.Type;
 
@@ -195,6 +199,10 @@ export const PlainChatPollResult = Schema.Struct({
   done: Schema.Boolean,
   error: Schema.optional(Schema.String),
   tokensPerSecond: Schema.optional(Schema.Number),
+  /** Tokens of the conversation the model read, from the server's usage block when it sends one. */
+  promptTokens: Schema.optional(Schema.Number),
+  /** Tokens of the answer so far: exact when the server reports them, else counted from the stream. */
+  completionTokens: Schema.optional(Schema.Number),
 });
 export type PlainChatPollResult = typeof PlainChatPollResult.Type;
 

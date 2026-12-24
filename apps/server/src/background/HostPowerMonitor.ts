@@ -16,6 +16,8 @@ export class HostPowerMonitor extends Context.Service<
     readonly snapshot: Effect.Effect<HostPowerSnapshot>;
     readonly report: (snapshot: HostPowerSnapshot, sequence?: number) => Effect.Effect<void>;
     readonly streamChanges: Stream.Stream<HostPowerSnapshot>;
+    /** Asks the desktop app for a fresh sample; `snapshot` has it shortly after. */
+    readonly requestSample: Effect.Effect<void>;
   }
 >()("t3/background/HostPowerMonitor") {}
 
@@ -51,6 +53,7 @@ function samePowerState(left: HostPowerSnapshot, right: HostPowerSnapshot): bool
 export const make = Effect.fn("background.hostPower.make")(function* (
   initialSnapshot?: HostPowerSnapshot,
   initialSequence?: number,
+  requestSample: Effect.Effect<void> = Effect.void,
 ) {
   const initial = initialSnapshot ?? makeUnknownSnapshot("unknown", yield* DateTime.now);
   const latestRef = yield* Ref.make({ power: initial, sequence: initialSequence });
@@ -91,6 +94,7 @@ export const make = Effect.fn("background.hostPower.make")(function* (
     snapshot: Ref.get(latestRef).pipe(Effect.map(({ power }) => power)),
     report,
     streamChanges: Stream.fromPubSub(changes),
+    requestSample,
   });
 });
 
@@ -101,8 +105,9 @@ export const layer = Layer.effect(
     const desktopSubscription = yield* desktopTelemetry.subscribe;
     const initial = desktopSubscription.latest;
     const monitor = yield* Option.match(initial, {
-      onNone: () => make(),
-      onSome: (snapshot) => make(snapshot.power, snapshot.sequence),
+      onNone: () => make(undefined, undefined, desktopTelemetry.requestHostPowerSample),
+      onSome: (snapshot) =>
+        make(snapshot.power, snapshot.sequence, desktopTelemetry.requestHostPowerSample),
     });
     yield* desktopSubscription.changes.pipe(
       Stream.runForEach(({ power, sequence }) => monitor.report(power, sequence)),

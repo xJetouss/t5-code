@@ -5,7 +5,10 @@
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(target_os = "android")]
+mod watch;
+#[cfg(target_os = "android")]
 mod camera;
+pub mod i18n;
 pub mod qr;
 pub mod text;
 pub mod ui;

@@ -142,6 +142,7 @@ const layerHostPowerMonitor = Layer.succeed(
     }),
     report: () => Effect.void,
     streamChanges: Stream.empty,
+    requestSample: Effect.void,
   }),
 );
 

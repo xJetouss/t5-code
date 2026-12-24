@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the config is plain Vite code that asks Git once.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeZlib from "node:zlib";
 
 import react from "@vitejs/plugin-react";
@@ -407,6 +409,24 @@ const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
   .filter((entry) => entry.length > 0);
 const allowedHosts = [".ts.net", ...configuredAllowedHosts];
 
+/** T5 Code: the newest upstream release in this history; empty without Git or its tags. */
+function resolveT3BaseVersion(): string {
+  try {
+    // T5 Code's own releases count from v0.1.1300.
+    return NodeChildProcess.execFileSync(
+      "git",
+      // prettier-ignore
+      ["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "--exclude", "*-*",
+        "--exclude", "v*.*.[0-9][0-9][0-9][0-9]*", "HEAD"],
+      { cwd: import.meta.dirname, encoding: "utf8", stdio: "pipe" },
+    )
+      .trim()
+      .replace(/^v/, "");
+  } catch {
+    return "";
+  }
+}
+
 export default defineConfig(({ command, mode }) => {
   // `vp dev` and `--built` dev pair this client with a server run from source, which reports the
   // manifest version. Only a production build is paired with a packed server.
@@ -484,6 +504,7 @@ export default defineConfig(({ command, mode }) => {
       ),
       "import.meta.env.VITE_RELEASE_CHANNEL": JSON.stringify(configuredReleaseChannel),
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
+      "import.meta.env.T3_BASE_VERSION": JSON.stringify(resolveT3BaseVersion()),
     },
     resolve: {
       tsconfigPaths: true,

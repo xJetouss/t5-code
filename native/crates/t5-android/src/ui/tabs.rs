@@ -11,15 +11,23 @@ use t5_theme::Palette;
 use tiny_skia::{PathBuilder, Pixmap, Rect, Transform};
 
 use super::{
-    Action, App, Insets, Screen, circle, color, fill_rect, now_seconds, round_rect,
-    stroke_round_rect,
+    Action, App, Insets, Screen, circle, color, fill_rect, icons, now_seconds, round_rect,
+    scrollbar_tone, stroke_round_rect,
 };
+use crate::i18n::t;
 use crate::text::Weight;
 
 /// Height of the tab bar above the system's navigation bar, in dp.
 pub const TAB_BAR_DP: f32 = 60.0;
 
 const APPEARANCE_FILE: &str = "appearance.txt";
+
+/// Also read by `T5Watch`; without the file they are on.
+const NOTIFICATIONS_FILE: &str = "notifications.txt";
+
+pub fn load_notifications(data_dir: &Path) -> bool {
+    std::fs::read_to_string(data_dir.join(NOTIFICATIONS_FILE)).map_or(true, |saved| saved.trim() != "off")
+}
 
 /// Which colours the app uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,10 +54,10 @@ impl AppearanceChoice {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Desktop => "Like the computer",
-            Self::System => "Like this phone",
-            Self::Light => "Light",
-            Self::Dark => "Dark",
+            Self::Desktop => t("Like the computer"),
+            Self::System => t("Like this phone"),
+            Self::Light => t("Light"),
+            Self::Dark => t("Dark"),
         }
     }
 
@@ -97,13 +105,15 @@ const USAGE_REFRESH: &str = "usage-refresh";
 #[derive(Default)]
 pub struct TabsState {
     pub limits: Vec<ProviderLimits>,
-    /// Whether limits came at least once, so "No limits" is not shown while loading.
+    /// Whether limits came at least once, so t("No limits") is not shown while loading.
     pub limits_loaded: bool,
     pub refreshing: bool,
     pub server: ServerInfo,
     pub desktop_theme: DesktopTheme,
     pub appearance: AppearanceChoice,
     pub system_dark: bool,
+    /// Notify about questions while the user is away from the computer.
+    pub notifications: bool,
 }
 
 impl App {
@@ -182,7 +192,7 @@ impl App {
                 color: 0xd97757ff,
                 windows: vec![
                     window("five_hour", "5 hour", 62.0, 2, 300.0),
-                    window("weekly", "Weekly", 18.0, 100, 10_080.0),
+                    window("weekly", t("Weekly"), 18.0, 100, 10_080.0),
                 ],
                 notice: None,
                 external: None,
@@ -202,6 +212,7 @@ impl App {
             label: "Workstation".into(),
             version: "0.1.1329".into(),
             platform: "windows".into(),
+            environment_id: "demo".into(),
         };
         if themed {
             let roles = |pairs: &[(&str, &str)]| {
@@ -222,6 +233,7 @@ impl App {
                     ("messageAction", "#4fbf7f"),
                     ("messageActionForeground", "#08130c"),
                 ]),
+                ..Default::default()
             };
             self.apply_appearance();
         }
@@ -231,6 +243,19 @@ impl App {
         self.tabs.appearance = choice;
         choice.save(&self.data_dir);
         self.apply_appearance();
+    }
+
+    pub(super) fn set_notifications(&mut self, on: bool) {
+        self.tabs.notifications = on;
+        let _ = std::fs::write(self.data_dir.join(NOTIFICATIONS_FILE), if on { "on" } else { "off" });
+        self.requests.push(if on { super::Request::StartWatch } else { super::Request::StopWatch });
+        self.dirty = true;
+    }
+
+    /// The user refused Android's notification permission.
+    pub fn notifications_denied(&mut self) {
+        self.set_notifications(false);
+        self.failure = Some(t("Notifications are off. To use them, allow them in Android's settings.").into());
     }
 
     /// The bar at the bottom; drawn last, over the screen.
@@ -244,10 +269,10 @@ impl App {
         fill_rect(pixmap, 0.0, top, width, height - top, p.background);
         fill_rect(pixmap, 0.0, top, width, dp, p.border);
         let tabs = [
-            (Screen::Threads, "Threads"),
-            (Screen::Chats, "Chats"),
-            (Screen::Usage, "Usage"),
-            (Screen::Settings, "Settings"),
+            (Screen::Threads, t("Threads")),
+            (Screen::Chats, t("Chats")),
+            (Screen::Usage, t("Usage")),
+            (Screen::Settings, t("Settings")),
         ];
         let tab_width = width / tabs.len() as f32;
         for (index, (screen, label)) in tabs.into_iter().enumerate() {
@@ -303,9 +328,9 @@ impl App {
 
         if limits.is_empty() {
             let text = if !self.tabs.limits_loaded || self.tabs.refreshing {
-                "Reading limits from the computer …"
+                t("Reading limits from the computer …")
             } else {
-                "No provider on the computer reports usage limits."
+                t("No provider on the computer reports usage limits.")
             };
             self.paragraph(pixmap, text, margin, y + 8.0 * dp, width - 2.0 * margin, 14.0 * dp, p.muted_foreground);
         }
@@ -322,27 +347,27 @@ impl App {
                 self.fonts.draw(pixmap, &name, inner + 18.0 * dp, y + 29.0 * dp, 15.0 * dp, Weight::Medium, p.card_foreground);
                 let mut row = y + 48.0 * dp;
                 for window in provider.windows.iter().filter(|window| !window.uncapped) {
-                    let left = usage::remaining_percent(window);
+                    let used = window.used_percent.clamp(0.0, 100.0).round();
                     let small = 13.0 * dp;
                     self.fonts.draw(pixmap, &window.label, inner, row + 14.0 * dp, small, Weight::Medium, p.card_foreground);
-                    let value = format!("{left:.0}% left");
+                    let value = format!("{used:.0}% used");
                     let value_width = self.fonts.width(&value, small, Weight::Medium);
                     self.fonts.draw(pixmap, &value, inner + inner_width - value_width, row + 14.0 * dp, small, Weight::Medium, p.card_foreground);
-                    // The bar: what is left, in the provider's colour, and the pace mark.
+                    // The bar: what is used, in the provider's colour, and the pace mark.
                     let bar = Rect::from_xywh(inner, row + 22.0 * dp, inner_width, 8.0 * dp).unwrap();
                     round_rect(pixmap, bar, 4.0 * dp, p.muted);
-                    let filled = (inner_width * (left / 100.0) as f32).max(0.0);
+                    let filled = (inner_width * (used / 100.0) as f32).max(0.0);
                     if filled >= 1.0 {
                         let fill = Rect::from_xywh(inner, row + 22.0 * dp, filled, 8.0 * dp).unwrap();
                         let tone = match usage::pace(window, now) {
-                            Some(usage::Pace::Ahead) if left < 25.0 => p.destructive,
+                            Some(usage::Pace::Ahead) if used > 75.0 => p.destructive,
                             Some(usage::Pace::Ahead) => p.warning,
                             _ => provider.color,
                         };
                         round_rect(pixmap, fill, 4.0 * dp, tone);
                     }
                     if let Some(pace) = usage::pace_remaining_percent(window, now) {
-                        let mark = inner + inner_width * (pace / 100.0) as f32;
+                        let mark = inner + inner_width * ((100.0 - pace) / 100.0) as f32;
                         fill_rect(pixmap, mark - dp, row + 19.0 * dp, 2.0 * dp, 14.0 * dp, p.foreground);
                     }
                     let detail = [
@@ -366,12 +391,14 @@ impl App {
             }
             y += h + 12.0 * dp;
         }
-        let label = if self.tabs.refreshing { "Refreshing …" } else { "Refresh limits" };
+        let label = if self.tabs.refreshing { t("Refreshing …") } else { t("Refresh limits") };
         if y + 48.0 * dp >= view_top && y <= view_bottom {
             self.button(pixmap, margin, y + 4.0 * dp, width - 2.0 * margin, label, false, Action::RefreshUsage);
         }
+        let (offset, max) = (self.usage_scroll.offset, self.usage_scroll.max);
+        icons::scrollbar(pixmap, width, view_top, view_bottom, offset, max, dp, scrollbar_tone(p));
         let host = self.host_text();
-        self.top_bar(pixmap, insets, "Usage", &host, false);
+        self.top_bar(pixmap, insets, t("Usage"), &host, false);
         fill_rect(pixmap, 0.0, view_bottom, width, height - view_bottom, p.background);
     }
 
@@ -389,7 +416,7 @@ impl App {
         let origin = self.session.as_ref().map(|session| session.origin.clone()).unwrap_or_default();
         let theme = match (&self.tabs.desktop_theme.theme_id, self.tabs.desktop_theme.light.is_some() || self.tabs.desktop_theme.dark.is_some()) {
             (Some(id), true) => id.clone(),
-            _ => "Stock".into(),
+            _ => t("Stock").into(),
         };
         let mode = match self.tabs.desktop_theme.appearance.as_deref() {
             Some("light") => "light",
@@ -397,26 +424,29 @@ impl App {
             _ => "system",
         };
         let computer: Vec<(&str, String)> = [
-            ("Name", server.label.clone()),
-            ("Address", origin),
-            ("Version", server.version.clone()),
-            ("System", server.platform.clone()),
-            ("Theme", format!("{theme}, {mode}")),
+            (t("Name"), server.label.clone()),
+            (t("Address"), origin),
+            (t("Version"), server.version.clone()),
+            (t("System"), server.platform.clone()),
+            (t("Theme"), format!("{theme}, {mode}")),
         ]
         .into_iter()
         .filter(|(_, value)| !value.is_empty())
         .collect();
 
         let total = 40.0 * dp
+            + 36.0 * dp + row_height + 16.0 * dp
             + AppearanceChoice::ALL.len() as f32 * row_height
             + 56.0 * dp
+            + 36.0 * dp
+            + 2.0 * row_height
             + computer.len() as f32 * 44.0 * dp
             + 120.0 * dp;
         self.settings_scroll.max = (total - (view_bottom - view_top)).max(0.0);
         self.settings_scroll.clamp();
         let mut y = view_top + 8.0 * dp - self.settings_scroll.offset;
 
-        y = self.section_heading(pixmap, "Appearance", margin, y);
+        y = self.section_heading(pixmap, t("Appearance"), margin, y);
         let card = Rect::from_xywh(margin, y, width - 2.0 * margin, AppearanceChoice::ALL.len() as f32 * row_height).unwrap();
         round_rect(pixmap, card, t5_theme::RADIUS_PX * dp, p.card);
         stroke_round_rect(pixmap, card, t5_theme::RADIUS_PX * dp, p.border, dp);
@@ -442,7 +472,51 @@ impl App {
         }
         y += AppearanceChoice::ALL.len() as f32 * row_height + 16.0 * dp;
 
-        y = self.section_heading(pixmap, "Computer", margin, y);
+        y = self.section_heading(pixmap, t("Notifications"), margin, y);
+        let card = Rect::from_xywh(margin, y, width - 2.0 * margin, row_height).unwrap();
+        round_rect(pixmap, card, t5_theme::RADIUS_PX * dp, p.card);
+        stroke_round_rect(pixmap, card, t5_theme::RADIUS_PX * dp, p.border, dp);
+        let size = 15.0 * dp;
+        let baseline = y + row_height / 2.0 + self.fonts.ascent(size) / 2.0 - 2.0 * dp;
+        let on = self.tabs.notifications;
+        let (track_width, track_height) = (40.0 * dp, 22.0 * dp);
+        let track_x = width - margin - 14.0 * dp - track_width;
+        let label = self.fonts.ellipsize(t("Questions while you are away from the PC"), size, Weight::Regular, track_x - margin - 24.0 * dp);
+        self.fonts.draw(pixmap, &label, margin + 14.0 * dp, baseline, size, Weight::Regular, p.card_foreground);
+        let track = Rect::from_xywh(track_x, y + (row_height - track_height) / 2.0, track_width, track_height).unwrap();
+        round_rect(pixmap, track, track_height / 2.0, if on { p.primary } else { p.border });
+        let knob_x = if on { track_x + track_width - track_height / 2.0 } else { track_x + track_height / 2.0 };
+        circle(pixmap, knob_x, y + row_height / 2.0, 8.0 * dp, if on { p.primary_foreground } else { p.card });
+        self.hits.push((card, Action::ToggleNotifications));
+        y += row_height + 16.0 * dp;
+
+        y = self.section_heading(pixmap, t("Language"), margin, y);
+        let languages = crate::i18n::Language::ALL;
+        let card = Rect::from_xywh(margin, y, width - 2.0 * margin, languages.len() as f32 * row_height).unwrap();
+        round_rect(pixmap, card, t5_theme::RADIUS_PX * dp, p.card);
+        stroke_round_rect(pixmap, card, t5_theme::RADIUS_PX * dp, p.border, dp);
+        for (index, language) in languages.into_iter().enumerate() {
+            let top = y + index as f32 * row_height;
+            if index > 0 {
+                fill_rect(pixmap, margin + 14.0 * dp, top, width - 2.0 * margin - 28.0 * dp, dp, p.border);
+            }
+            let size = 15.0 * dp;
+            let baseline = top + row_height / 2.0 + self.fonts.ascent(size) / 2.0 - 2.0 * dp;
+            self.fonts.draw(pixmap, language.label(), margin + 14.0 * dp, baseline, size, Weight::Regular, p.card_foreground);
+            let cx = width - margin - 24.0 * dp;
+            let cy = top + row_height / 2.0;
+            let picked = crate::i18n::Language::current() == language;
+            circle(pixmap, cx, cy, 10.0 * dp, if picked { p.primary } else { p.border });
+            circle(pixmap, cx, cy, 8.5 * dp, if picked { p.primary } else { p.card });
+            if picked {
+                circle(pixmap, cx, cy, 4.0 * dp, p.primary_foreground);
+            }
+            let rect = Rect::from_xywh(margin, top, width - 2.0 * margin, row_height).unwrap();
+            self.hits.push((rect, Action::PickLanguage(language)));
+        }
+        y += languages.len() as f32 * row_height + 16.0 * dp;
+
+        y = self.section_heading(pixmap, t("Computer"), margin, y);
         let card = Rect::from_xywh(margin, y, width - 2.0 * margin, computer.len().max(1) as f32 * 44.0 * dp).unwrap();
         round_rect(pixmap, card, t5_theme::RADIUS_PX * dp, p.card);
         stroke_round_rect(pixmap, card, t5_theme::RADIUS_PX * dp, p.border, dp);
@@ -464,17 +538,19 @@ impl App {
         let rect = Rect::from_xywh(margin, y, width - 2.0 * margin, 48.0 * dp).unwrap();
         round_rect(pixmap, rect, t5_theme::RADIUS_PX * dp, p.card);
         stroke_round_rect(pixmap, rect, t5_theme::RADIUS_PX * dp, p.border, dp);
-        let label = "Sign out of this computer";
+        let label = t("Sign out of this computer");
         let label_width = self.fonts.width(label, size, Weight::Medium);
         self.fonts.draw(pixmap, label, (width - label_width) / 2.0, y + 24.0 * dp + self.fonts.ascent(size) / 2.0 - 2.0 * dp, size, Weight::Medium, p.destructive);
         self.hits.push((rect, Action::SignOut));
+        let (offset, max) = (self.settings_scroll.offset, self.settings_scroll.max);
+        icons::scrollbar(pixmap, width, view_top, view_bottom, offset, max, dp, scrollbar_tone(p));
         y += 64.0 * dp;
         let version = concat!("T5 Code for Android ", env!("CARGO_PKG_VERSION"));
         let small = 12.0 * dp;
         let version_width = self.fonts.width(version, small, Weight::Regular);
         self.fonts.draw(pixmap, version, (width - version_width) / 2.0, y + 12.0 * dp, small, Weight::Regular, p.muted_foreground);
 
-        self.top_bar(pixmap, insets, "Settings", "", false);
+        self.top_bar(pixmap, insets, t("Settings"), "", false);
         fill_rect(pixmap, 0.0, view_bottom, width, height - view_bottom, p.background);
     }
 
@@ -563,6 +639,7 @@ mod tests {
             appearance: Some("dark".into()),
             light: None,
             dark: Some(HashMap::from([("canvas".to_owned(), "#123456".to_owned())])),
+            ..Default::default()
         };
         let (palette, dark) = resolve_palette(AppearanceChoice::Desktop, &desktop, false);
         assert_eq!(palette.background, 0x123456ff);

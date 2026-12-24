@@ -106,6 +106,58 @@ describe("usage relay", () => {
     ]);
   });
 
+  it("Auto picks the model that fits and moves to another provider when it fails", async () => {
+    const seenA: Array<{ auth: string | undefined; model: unknown }> = [];
+    const seenB: Array<{ auth: string | undefined; model: unknown }> = [];
+    const apiA = await fakeApi(404, seenA);
+    const apiB = await fakeApi(200, seenB);
+    closers.push(apiA.close, apiB.close);
+    const settingsFile = NodePath.join(home, "userdata", "settings.json");
+    NodeFS.mkdirSync(NodePath.dirname(settingsFile), { recursive: true });
+    const writeMembers = (members: ReadonlyArray<object>) => {
+      NodeFS.writeFileSync(
+        settingsFile,
+        JSON.stringify({
+          autoMode: { members },
+          providerInstances: { "auto-off": { enabled: false } },
+        }),
+      );
+    };
+    writeMembers([
+      { instanceId: "auto-off", model: "t5custom/qwen3-coder-480b" },
+      { instanceId: "auto-b", model: "t5custom/llama-3.1-8b-instant" },
+      { instanceId: "auto-a", model: "t3custom/qwen/qwen3-coder-480b" },
+    ]);
+    const { registerAutoOnlyRoute, registerRelayRoute } = await import("./usageRelay.ts");
+    await registerRelayRoute("auto-off", apiA.url, "key-off");
+    await registerRelayRoute("auto-a", apiA.url, "key-a");
+    registerAutoOnlyRoute("auto-b", apiB.url, "key-b");
+    const auto = await registerRelayRoute("t5_auto", "http://auto.t5code.invalid/v1");
+
+    const listing = (await (await fetch(`${auto}/models`)).json()) as { data: unknown[] };
+    expect(listing.data).toHaveLength(1);
+
+    const ask = () =>
+      fetch(`${auto}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer other" },
+        body: JSON.stringify({
+          model: "auto",
+          messages: [{ role: "user", content: "implement a function" }],
+        }),
+      });
+    expect((await ask()).status).toBe(200);
+    expect(seenA).toEqual([{ auth: "Bearer key-a", model: "qwen/qwen3-coder-480b" }]);
+    expect(seenB).toEqual([{ auth: "Bearer key-b", model: "llama-3.1-8b-instant" }]);
+    // The failed model rests, so the next call goes straight to the one that works.
+    expect((await ask()).status).toBe(200);
+    expect(seenA).toHaveLength(1);
+
+    writeMembers([]);
+    NodeFS.utimesSync(settingsFile, 0, 0);
+    expect((await ask()).status).toBe(502);
+  });
+
   it("drops OpenAI's store field, which Google AI Studio rejects", async () => {
     const { bodyWithoutStore } = await import("./usageRelay.ts");
     const sent = Buffer.from(JSON.stringify({ model: "gemini-2.5-flash", store: false, n: 1 }));

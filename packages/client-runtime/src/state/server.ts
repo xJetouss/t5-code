@@ -1682,6 +1682,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.skillsList,
       staleTimeMs: 0,
     }),
+    mcpStoreEngineProjects: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:mcp-store:engine-projects",
+      tag: WS_METHODS.mcpStoreEngineProjects,
+      staleTimeMs: 0,
+    }),
     mcpStoreSearch: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:mcp-store:search",
       tag: WS_METHODS.mcpStoreSearch,
@@ -2226,6 +2231,22 @@ export function createServerEnvironmentAtoms<R, E>(
     localModelsSearch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:local-models:search",
       tag: WS_METHODS.localModelsSearch,
+    }),
+    composerDraftsList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:composer-drafts:list",
+      tag: WS_METHODS.composerDraftsList,
+    }),
+    composerDraftsSet: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:composer-drafts:set",
+      tag: WS_METHODS.composerDraftsSet,
+    }),
+    plainChatsList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:plain-chats:list",
+      tag: WS_METHODS.plainChatsList,
+    }),
+    plainChatsSet: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:plain-chats:set",
+      tag: WS_METHODS.plainChatsSet,
     }),
     plainChatStart: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:plain-chat:start",

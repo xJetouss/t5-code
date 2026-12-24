@@ -328,6 +328,7 @@ impl Workspace {
         crate::server::send(Request::Send {
             thread_id,
             text,
+            attachments: serde_json::Value::Null,
             model: self.split.composer.selection(),
         });
         self.split.composer.clear(cx);
@@ -691,6 +692,7 @@ impl ThreadWindow {
         crate::server::send(Request::Send {
             thread_id: self.thread_id.clone(),
             text,
+            attachments: serde_json::Value::Null,
             model: self.composer.selection(),
         });
         self.composer.clear(cx);

@@ -11,6 +11,8 @@ import * as NodePath from "node:path";
 import {
   MCP_CATALOG,
   mcpStoreServerName,
+  type McpCatalogEntry,
+  type McpEngineProjectsInput,
   type McpStoreAgent,
   type McpStoreChangeResult,
   type McpStoreInstallInput,
@@ -23,6 +25,8 @@ import {
   type MarketPluginsResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+
+import { listEngineProjects, setupEngineProject } from "./GameEngineSetup.ts";
 
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Plain promise helper outside Effect.
 const IS_WINDOWS = NodeOS.platform() === "win32";
@@ -274,6 +278,75 @@ async function addServer(spec: ServerSpec): Promise<McpStoreChangeResult> {
   return { changed, errors };
 }
 
+/** `uvx`, by its path when it was installed after T5 started and is not on its PATH yet. */
+async function findUvx(): Promise<string | null> {
+  if (await which("uvx")) return "uvx";
+  const path = NodePath.join(home(), ".local", "bin", IS_WINDOWS ? "uvx.exe" : "uvx");
+  return NodeFSP.stat(path).then(
+    () => path,
+    () => null,
+  );
+}
+
+/** Installs uv for this user with its official installer. */
+function installUv(): Promise<void> {
+  const [program, args] = IS_WINDOWS
+    ? [
+        "powershell",
+        [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-Command",
+          "irm https://astral.sh/uv/install.ps1 | iex",
+        ],
+      ]
+    : ["sh", ["-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"]];
+  return new Promise((resolve) => {
+    NodeChildProcess.execFile(
+      program as string,
+      args as string[],
+      { timeout: 180_000, windowsHide: true },
+      () => resolve(),
+    );
+  });
+}
+
+/** Prepares the picked game project, then adds the engine's server to the agents. */
+async function installEngine(
+  entry: McpCatalogEntry & { readonly engine: McpEngineProjectsInput["engine"] },
+  projectPath: string | undefined,
+): Promise<McpStoreChangeResult> {
+  if (!projectPath?.trim()) return failure("Pick a project first.");
+  if ((await availableAgents()).length === 0) {
+    return failure("No agent CLI found (Claude Code, Codex or OpenCode). Install one first.");
+  }
+  let command = entry.command;
+  if (command === "uvx") {
+    let uvx = await findUvx();
+    if (!uvx) {
+      await installUv();
+      uvx = await findUvx();
+    }
+    if (!uvx) return failure("Could not install uv, which runs this server. Are you online?");
+    command = uvx;
+    // Downloads the server now: an agent gives up on one that takes this long at its first start.
+    const args = entry.args?.slice(0, 3) ?? [];
+    const loaded = await run(shellArg(uvx), [...args, "--help"], 300_000);
+    if (!loaded.ok) return failure(`Could not download the server: ${loaded.output}`);
+  }
+  const project = await setupEngineProject(entry.engine, projectPath);
+  if (!project.ok) return failure(project.message);
+  return addServer({
+    name: mcpStoreServerName(entry.id),
+    command,
+    args: entry.args,
+    url: project.url ?? entry.url,
+    transport: entry.transport,
+    env: {},
+  });
+}
+
 const SERVER_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 
 async function install(input: McpStoreInstallInput): Promise<McpStoreChangeResult> {
@@ -327,6 +400,7 @@ async function install(input: McpStoreInstallInput): Promise<McpStoreChangeResul
   }
   const entry = MCP_CATALOG.find((candidate) => candidate.id === input.id);
   if (!entry || entry.manual) return { changed: [], errors: [] };
+  if (entry.engine) return installEngine({ ...entry, engine: entry.engine }, input.projectPath);
   const env: Record<string, string> = {};
   for (const variable of entry.env ?? []) {
     const value = input.env?.[variable.name]?.trim() ?? "";
@@ -611,6 +685,8 @@ export const McpStore = {
   plugins: Effect.promise(plugins),
   pluginChange: (input: MarketPluginChangeInput) => Effect.promise(() => pluginChange(input)),
   list: Effect.promise(list),
+  engineProjects: (input: McpEngineProjectsInput) =>
+    Effect.promise(() => listEngineProjects(input.engine)),
   install: (input: McpStoreInstallInput) => Effect.promise(() => install(input)),
   uninstall: (input: { readonly id: string }) => Effect.promise(() => uninstall(input.id)),
   search: (input: McpRegistrySearchInput) => Effect.promise(() => search(input)),

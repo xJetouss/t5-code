@@ -1,8 +1,7 @@
-// @effect-diagnostics globalFetch:off globalDate:off
 // T5 Code: which T3 Code release this build is based on, and whether a newer stable one exists.
 
-/** The T3 Code release T5 Code is built from. Bump it when T5 is rebased. */
-export const T3_BASE_VERSION = "0.1.15";
+/** The newest T3 Code release merged into this build. The build reads it from Git's tags. */
+export const T3_BASE_VERSION: string = import.meta.env.T3_BASE_VERSION || "0.1.17";
 
 const LATEST_RELEASE_URL = "https://api.github.com/repos/pingdotgg/t3code/releases/latest";
 

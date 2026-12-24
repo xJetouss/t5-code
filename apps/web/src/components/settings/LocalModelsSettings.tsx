@@ -24,6 +24,8 @@ import {
   CheckIcon,
   CpuIcon,
   DownloadIcon,
+  FolderOpenIcon,
+  Trash2Icon,
   ExternalLinkIcon,
   HardDriveIcon,
   LayersIcon,
@@ -607,6 +609,35 @@ export function LocalModelsSettingsPanel() {
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- searchHf is stable per environment; only a new query restarts the timer.
   }, [needle, environmentId]);
 
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const deleteModel = async (model: { readonly runtime: string; readonly id: string }) => {
+    if (environmentId === null) return;
+    const key = `${model.runtime}:${model.id}`;
+    setDeleting(key);
+    setStatus(null);
+    const result = await download({
+      environmentId,
+      input: { id: `delete:${model.runtime}:${model.id}` },
+    });
+    setDeleting(null);
+    if (result._tag !== "Success") setStatus(gt`The model could not be deleted.`);
+    else if (!result.value.ok)
+      setStatus(result.value.message ?? gt`The model could not be deleted.`);
+    query.refresh();
+  };
+  const pickFolder = window.desktopBridge?.pickFolder;
+  const chooseFolder = async () => {
+    if (environmentId === null || !pickFolder) return;
+    const folder = await pickFolder(
+      data?.engine.folder ? { initialPath: data.engine.folder } : undefined,
+    ).catch(() => null);
+    if (!folder) return;
+    const result = await download({ environmentId, input: { id: `folder:${folder}` } });
+    if (result._tag !== "Success") setStatus(gt`That folder can't be used.`);
+    else if (!result.value.ok) setStatus(result.value.message ?? gt`That folder can't be used.`);
+    query.refresh();
+  };
+
   const startDownload = async (entry: { readonly id: string }) => {
     if (environmentId === null) return;
     setStatus(null);
@@ -722,7 +753,14 @@ export function LocalModelsSettingsPanel() {
               <h3 className="text-sm font-semibold">{gt`Engines`}</h3>
               <div className="grid gap-2">
                 {(data?.runtimes ?? [])
-                  .filter((runtime) => runtime.id !== "bionic")
+                  .filter(
+                    (runtime) =>
+                      runtime.id !== "bionic" &&
+                      // Runtimes T5 can neither start nor install stay off the list.
+                      (runtime.installed ||
+                        runtime.running ||
+                        (runtime.installable !== false && runtime.id !== "lmstudio")),
+                  )
                   .toSorted(
                     (a, b) =>
                       Number(b.running) - Number(a.running) ||
@@ -746,6 +784,25 @@ export function LocalModelsSettingsPanel() {
               <h3 className="text-sm font-semibold">
                 {gt`Installed models (${{ count: data?.models.length ?? 0 }})`}
               </h3>
+              {data ? (
+                <div className="flex min-w-0 items-center gap-2 rounded-xl border bg-card p-3">
+                  <FolderOpenIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs text-muted-foreground">{gt`New models are saved in`}</div>
+                    <div className="truncate font-mono text-xs">{data.engine.folder}</div>
+                  </div>
+                  {pickFolder ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={() => void chooseFolder()}
+                    >
+                      {gt`Change`}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="grid gap-2">
                 {data && data.models.length === 0 ? (
                   <p className="text-sm text-muted-foreground">{gt`No model on this computer yet. Get one below.`}</p>
@@ -765,13 +822,35 @@ export function LocalModelsSettingsPanel() {
                         {model.name}
                       </span>
                       {model.loaded ? <Badge variant="success">{gt`Loaded`}</Badge> : null}
-                      <StrataMark
-                        supported={model.strataSupported === true}
-                        show={strataInstalled}
-                      />
+                      {model.draftOnly ? (
+                        <Badge
+                          variant="warning"
+                          className="shrink-0"
+                          title={gt`A speculative-decoding helper without its model. It is no chat model of its own.`}
+                        >
+                          {gt`Helper file only`}
+                        </Badge>
+                      ) : (
+                        <StrataMark
+                          supported={model.strataSupported === true}
+                          show={strataInstalled}
+                        />
+                      )}
                       <Badge variant="outline">{runtimeName(model.runtime)}</Badge>
                       <span className="text-xs text-muted-foreground">{gt`${{ gb: model.sizeGb }} GB`}</span>
-                      <Speed plan={model.plan} />
+                      {model.draftOnly ? null : <Speed plan={model.plan} />}
+                      {model.deletable ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-destructive"
+                          className="shrink-0"
+                          aria-label={gt`Delete ${{ name: model.name }}`}
+                          disabled={deleting === `${model.runtime}:${model.id}`}
+                          onClick={() => void deleteModel(model)}
+                        >
+                          <Trash2Icon className="size-3.5" aria-hidden />
+                        </Button>
+                      ) : null}
                     </div>
                     <TierBar plan={model.plan} />
                   </div>

@@ -163,6 +163,10 @@ export const normalizeCustomApiBaseUrl = (baseUrl: string): string =>
 export const isLoopbackBaseUrl = (baseUrl: string): boolean =>
   /^https?:\/\/(?:127\.\d+\.\d+\.\d+|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(baseUrl.trim());
 
+/** T5's own gateway to the models on this computer (`T5Engine.ts` owns the port). */
+export const isLocalModelsBaseUrl = (baseUrl: string | undefined): boolean =>
+  baseUrl !== undefined && isLoopbackBaseUrl(baseUrl) && /:11435(?:\/|$)/.test(baseUrl.trim());
+
 /** The model ids an existing models file names, so a failed listing can keep them. */
 function modelsFileModelIds(content: string): ReadonlyArray<string> {
   try {

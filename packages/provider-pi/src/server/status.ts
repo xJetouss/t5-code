@@ -48,7 +48,7 @@ import {
   enrichProviderSnapshotWithVersionAdvisory,
   type ProviderMaintenanceCapabilities,
 } from "@t3tools/provider-core/server/maintenanceResolver";
-import { CUSTOM_API_PROVIDER, isLoopbackBaseUrl } from "./customApi.ts";
+import { CUSTOM_API_PROVIDER, isLocalModelsBaseUrl, isLoopbackBaseUrl } from "./customApi.ts";
 import { EMPTY_PI_MODEL_CAPABILITIES, piModelCapabilities } from "./modelCapabilities.ts";
 import {
   parsePiDiscoveredCommands,
@@ -103,10 +103,7 @@ function piModelsFromSettings(
     ? discovered.filter((model) => model.slug.startsWith(`${CUSTOM_API_PROVIDER}/`))
     : discovered;
   return providerModelsFromSettings(
-    [
-      ...inherited.map((model) => ({ ...model, capabilities: defaultModelCapabilities })),
-      ...own,
-    ],
+    [...inherited.map((model) => ({ ...model, capabilities: defaultModelCapabilities })), ...own],
     customModels ?? [],
     EMPTY_PI_MODEL_CAPABILITIES,
   );
@@ -656,22 +653,28 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
   const discovery = piSettings.customProviderBaseUrl?.trim()
     ? { ...discovered, authenticated: models.length > 0 }
     : discovered;
-  const message = !discovery.authenticated
-    ? piSettings.customProviderBaseUrl && isLoopbackBaseUrl(piSettings.customProviderBaseUrl)
-      ? `No local model found at ${piSettings.customProviderBaseUrl}. Download a model under Local models, or start your local engine (Ollama, LM Studio) and refresh.`
-      : piSettings.customProviderBaseUrl && piSettings.freeModelsOnly
-        ? `${piSettings.customProviderBaseUrl} lists no free models. Turn off "Free models only" for this provider to use its other models.`
-        : piSettings.customProviderBaseUrl
-          ? `${piSettings.customProviderBaseUrl} listed no models. Check the URL and API key, then refresh.`
-          : "Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent."
-    : discovery.unavailableActiveModel === undefined
-      ? undefined
-      : yield* describeUnavailablePiModel(
-          piSettings,
-          probeEnvironment,
-          resolvedLaunchArgs.args,
-          discovery.unavailableActiveModel,
-        );
+  // T5's own gateway without a downloaded model is an empty list, not a fault of the provider.
+  const emptyLocalModels =
+    !discovery.authenticated && isLocalModelsBaseUrl(piSettings.customProviderBaseUrl);
+  const usable = discovery.authenticated || emptyLocalModels;
+  const message = emptyLocalModels
+    ? undefined
+    : !discovery.authenticated
+      ? piSettings.customProviderBaseUrl && isLoopbackBaseUrl(piSettings.customProviderBaseUrl)
+        ? `No local model found at ${piSettings.customProviderBaseUrl}. Download a model under Local models, or start your local engine (Ollama, LM Studio) and refresh.`
+        : piSettings.customProviderBaseUrl && piSettings.freeModelsOnly
+          ? `${piSettings.customProviderBaseUrl} lists no free models. Turn off "Free models only" for this provider to use its other models.`
+          : piSettings.customProviderBaseUrl
+            ? `${piSettings.customProviderBaseUrl} listed no models. Check the URL and API key, then refresh.`
+            : "Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent."
+      : discovery.unavailableActiveModel === undefined
+        ? undefined
+        : yield* describeUnavailablePiModel(
+            piSettings,
+            probeEnvironment,
+            resolvedLaunchArgs.args,
+            discovery.unavailableActiveModel,
+          );
   return {
     ...buildServerProvider({
       presentation: PI_PRESENTATION,
@@ -684,8 +687,10 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
         installed: true,
         version,
         // Other Pi models still work when only the default is unavailable, so keep the picker usable.
-        status: discovery.authenticated ? "ready" : "warning",
-        auth: { status: discovery.authenticated ? "authenticated" : "unauthenticated", type: "pi" },
+        status: usable ? "ready" : "warning",
+        auth: emptyLocalModels
+          ? { status: "unknown" }
+          : { status: discovery.authenticated ? "authenticated" : "unauthenticated", type: "pi" },
         ...(message === undefined ? {} : { message }),
       },
     }),

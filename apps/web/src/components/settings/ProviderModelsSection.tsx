@@ -603,7 +603,7 @@ const ProviderModelRow = memo(function ProviderModelRow({
         }
         label={isFavorite ? gt`Remove from favorites` : gt`Add to favorites`}
       >
-        <StarIcon className={cn("size-3", isFavorite && "fill-current text-warning")} />
+        <StarIcon className={cn("size-3", isFavorite && "fill-current text-foreground")} />
       </SharedTooltipTrigger>
       <span className="flex min-w-0 items-baseline gap-2">
         <SharedTooltipTrigger

@@ -96,6 +96,8 @@ export function collectLimitNotices(
       ) {
         continue;
       }
+      // T5 Code: a provider whose limits could not be read (often one not set up) shows nothing.
+      if (limits?.unavailable?.reason === "probeFailed") continue;
       const notice = limits ? limitsNotice(limits, resolve) : null;
       const name = provider.displayName?.trim() || String(provider.driver);
       if (notice) notices.add(`${label(environmentLabel, name)}: ${notice}`);
@@ -119,7 +121,8 @@ export function collectLimitNotices(
       }
       for (const account of source.accounts) {
         const name = failedAccounts.get(account);
-        if (name === undefined) continue;
+        if (name === undefined || account.usageLimits.unavailable?.reason === "probeFailed")
+          continue;
         const notice = limitsNotice(account.usageLimits, resolve);
         notices.add(`${label(environmentLabel, source.label)} · ${name}: ${notice}`);
       }

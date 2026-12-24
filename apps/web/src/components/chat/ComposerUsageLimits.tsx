@@ -167,67 +167,73 @@ function UsageLimitsBannerBody({
   return (
     <ComposerBanner.Scroll>
       <ComposerBanner.Body className="flex flex-col gap-2 pt-1 pb-1.5 pe-2">
-        {report.accounts.map((account) => {
-          const resetCreditInput =
-            account.resetCreditInput ??
-            (account.instanceId ? { instanceId: account.instanceId } : undefined);
-          const notice = limitsNotice(account.limits, messages);
-          const externalUsage = account.limits.externalUsage;
-          return (
-            <div key={account.id} className="flex min-w-0 flex-col gap-1">
-              {report.accounts.length > 1 ? (
-                <span className="truncate text-xs text-muted-foreground">
-                  <AccountSummary account={account} />
-                </span>
-              ) : null}
-              {notice ? (
-                <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  {notice}
-                  {account.limits.needsUsageAccess ? (
-                    <UsageAccessButton
-                      prompt={
-                        account.instanceId
-                          ? {
-                              environmentId,
-                              environmentLabel: "",
-                              instanceId: account.instanceId,
-                              driver: account.driver,
-                            }
-                          : null
-                      }
-                    />
-                  ) : null}
-                </span>
-              ) : (
-                <LimitWindows
-                  compact
-                  driver={account.driver}
-                  accentColor={account.accentColor}
-                  windows={account.limits.windows}
-                  now={now}
-                />
-              )}
-              {externalUsage ? (
-                <Button
-                  size="sm"
-                  variant="link"
-                  className="self-start"
-                  onClick={() => void ensureLocalApi().shell.openExternal(externalUsage.url)}
-                >
-                  <T>Manage usage</T>
-                </Button>
-              ) : null}
-              {resetCreditInput && account.limits.resetCredits ? (
-                <ResetCredits
-                  environmentId={environmentId}
-                  input={resetCreditInput}
-                  credits={account.limits.resetCredits}
-                  now={now}
-                />
-              ) : null}
-            </div>
-          );
-        })}
+        {report.accounts
+          // T5 Code: accounts whose limits could not be read are left out, not listed as errors.
+          .filter(
+            (account) =>
+              account.limits.unavailable?.reason !== "probeFailed" || report.accounts.length === 1,
+          )
+          .map((account) => {
+            const resetCreditInput =
+              account.resetCreditInput ??
+              (account.instanceId ? { instanceId: account.instanceId } : undefined);
+            const notice = limitsNotice(account.limits, messages);
+            const externalUsage = account.limits.externalUsage;
+            return (
+              <div key={account.id} className="flex min-w-0 flex-col gap-1">
+                {report.accounts.length > 1 ? (
+                  <span className="truncate text-xs text-muted-foreground">
+                    <AccountSummary account={account} />
+                  </span>
+                ) : null}
+                {notice ? (
+                  <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    {notice}
+                    {account.limits.needsUsageAccess ? (
+                      <UsageAccessButton
+                        prompt={
+                          account.instanceId
+                            ? {
+                                environmentId,
+                                environmentLabel: "",
+                                instanceId: account.instanceId,
+                                driver: account.driver,
+                              }
+                            : null
+                        }
+                      />
+                    ) : null}
+                  </span>
+                ) : (
+                  <LimitWindows
+                    compact
+                    driver={account.driver}
+                    accentColor={account.accentColor}
+                    windows={account.limits.windows}
+                    now={now}
+                  />
+                )}
+                {externalUsage ? (
+                  <Button
+                    size="sm"
+                    variant="link"
+                    className="self-start"
+                    onClick={() => void ensureLocalApi().shell.openExternal(externalUsage.url)}
+                  >
+                    <T>Manage usage</T>
+                  </Button>
+                ) : null}
+                {resetCreditInput && account.limits.resetCredits ? (
+                  <ResetCredits
+                    environmentId={environmentId}
+                    input={resetCreditInput}
+                    credits={account.limits.resetCredits}
+                    now={now}
+                  />
+                ) : null}
+              </div>
+            );
+          })}
         {report.notices.map((notice) => (
           <span key={notice} className="text-xs text-muted-foreground">
             {notice}

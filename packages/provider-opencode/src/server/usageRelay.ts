@@ -3,6 +3,16 @@
 // unchanged (the key travels in the request's own Authorization header and is never stored) and
 // records what the API reveals only on real traffic: request counts, token usage and rate-limit
 // headers. That gives every custom provider a usage bar, even when its API publishes no limits.
+import {
+  AUTO_MODE_MODEL_ID,
+  type AutoMember,
+  isAutoModeBaseUrl,
+  lastUserText,
+  nextAutoMember,
+  rankAutoMembers,
+} from "@t3tools/shared/autoMode";
+import { upstreamCustomModelId } from "@t3tools/shared/customModelSlug";
+import { classifyTask } from "@t3tools/shared/taskClassifier";
 import { apiKeyLabel, isApiKeyFailoverStatus, parseApiKeys } from "@t3tools/shared/apiKeys";
 import { parseTooLarge, rememberTokenLimit, shrinkRequest } from "./requestShrink.ts";
 import * as NodeHttp from "node:http";
@@ -54,9 +64,13 @@ interface Route {
   apiKeys: ReadonlyArray<string>;
   /** Google AI Studio's own format: no OpenAI-style fallback, quotas from its 429s. */
   google: boolean;
+  /** Auto: every call goes to one of the members chosen in Settings. */
+  auto?: boolean;
 }
 
 const routes = new Map<string, Route>();
+/** OpenAI-style addresses of APIs that otherwise bypass the relay (Google), for Auto only. */
+const autoOnlyRoutes = new Map<string, Route>();
 const stats = new Map<string, RelayStats>();
 let listening: Promise<number> | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -241,6 +255,53 @@ const SETTINGS_FILE = NodePath.join(
   "settings.json",
 );
 let settingsCache: { mtimeMs: number; fallback: FallbackTarget | null } | undefined;
+let autoCache: { mtimeMs: number; members: ReadonlyArray<AutoMember> } | undefined;
+
+/** The models Settings → Providers → Auto lists, in the user's order. */
+function readAutoMembers(): ReadonlyArray<AutoMember> {
+  try {
+    const { mtimeMs } = NodeFS.statSync(SETTINGS_FILE);
+    if (autoCache?.mtimeMs === mtimeMs) return autoCache.members;
+    const parsed = JSON.parse(NodeFS.readFileSync(SETTINGS_FILE, "utf8")) as {
+      autoMode?: { members?: unknown };
+      providerInstances?: Record<string, { enabled?: unknown } | undefined>;
+    } | null;
+    const listed: ReadonlyArray<unknown> = Array.isArray(parsed?.autoMode?.members)
+      ? parsed.autoMode.members
+      : [];
+    const members = listed.flatMap((entry): AutoMember[] => {
+      const { instanceId, model } = (entry ?? {}) as { instanceId?: unknown; model?: unknown };
+      // A provider switched off since keeps its relay route until the next start.
+      return typeof instanceId === "string" &&
+        typeof model === "string" &&
+        parsed?.providerInstances?.[instanceId]?.enabled !== false
+        ? [{ instanceId, model }]
+        : [];
+    });
+    autoCache = { mtimeMs, members };
+    return members;
+  } catch {
+    return [];
+  }
+}
+
+/** A member that failed is tried last for a while, so each call does not wait for it again. */
+const AUTO_COOLDOWN_MS = 60_000;
+/** Without an answer after this long, the next member takes over. A local model may load longer. */
+const AUTO_ANSWER_TIMEOUT_MS = 60_000;
+const AUTO_LOCAL_ANSWER_TIMEOUT_MS = 300_000;
+const autoFailures = new Map<string, number>();
+const autoFailureKey = (member: AutoMember) => `${member.instanceId}|${member.model}`;
+const autoCoolingDown = (member: AutoMember) =>
+  (autoFailures.get(autoFailureKey(member)) ?? 0) > Date.now() - AUTO_COOLDOWN_MS;
+
+function messagesOf(body: Buffer): unknown {
+  try {
+    return (JSON.parse(body.toString("utf8")) as { messages?: unknown }).messages;
+  } catch {
+    return undefined;
+  }
+}
 
 function readFallback(): FallbackTarget | null {
   try {
@@ -327,6 +388,17 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
     return;
   }
   const suffix = rest.join("/");
+  if (route.auto && request.method === "GET") {
+    request.resume();
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        object: "list",
+        data: [{ id: AUTO_MODE_MODEL_ID, object: "model", name: "Auto", free: true }],
+      }),
+    );
+    return;
+  }
   const targetFor = (target: URL) =>
     new URL(`${target.pathname.replace(/\/+$/, "")}/${suffix}${url.search}`, target);
   const isModelCall =
@@ -349,8 +421,37 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
     const received = Buffer.concat(chunks);
     const original = route.google && isModelCall ? bodyWithoutStore(received) : received;
 
+    const autoMembers = route.auto
+      ? rankAutoMembers(
+          readAutoMembers().filter(
+            (member) => autoOnlyRoutes.has(member.instanceId) || routes.has(member.instanceId),
+          ),
+          classifyTask(lastUserText(messagesOf(original))),
+        )
+      : [];
+    const autoTried: AutoMember[] = [];
+    /** Auto's next model for this call, or null when each was tried. */
+    const autoAttempt = (): (() => void) | null => {
+      const current = autoTried.at(-1);
+      if (current) autoFailures.set(autoFailureKey(current), Date.now());
+      for (;;) {
+        const member = nextAutoMember(autoMembers, autoTried, autoCoolingDown);
+        if (!member) return null;
+        autoTried.push(member);
+        const target = autoOnlyRoutes.get(member.instanceId) ?? routes.get(member.instanceId);
+        const body = bodyWithModel(original, upstreamCustomModelId(member.model));
+        if (!target || target.auto || target.google || !body) continue;
+        const memberHeaders: NodeHttp.OutgoingHttpHeaders = { ...headers };
+        // The key of another provider must never reach this one.
+        delete memberHeaders.authorization;
+        return () =>
+          send(member.instanceId, target, body, memberHeaders, { local: false, fallback: false });
+      }
+    };
+
     /** The fallback attempt, or null when there is none or it is this same call. */
     const fallbackAttempt = (): (() => void) | null => {
+      if (route.auto) return autoAttempt();
       if (!isModelCall || route.google) return null;
       const fallback = readFallback();
       if (!fallback) return null;
@@ -404,6 +505,7 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
           : null;
       const destination = targetFor(target.target);
       const client = destination.protocol === "https:" ? NodeHttps : NodeHttp;
+      let answerTimer: ReturnType<typeof setTimeout> | undefined;
       const upstream = client.request(
         destination,
         {
@@ -411,6 +513,7 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
           headers: { ...sendHeaders, host: destination.host, "content-length": body.length },
         },
         (upstreamResponse) => {
+          clearTimeout(answerTimer);
           const status = upstreamResponse.statusCode ?? 502;
           // T5 Code: "Request too large" for a per-minute token limit: send it again smaller
           // (less answer room, then a short prompt and core tools) before giving up.
@@ -451,7 +554,9 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
           }
           const retry =
             nextKeyAttempt(status) ??
-            (!tried.fallback && FAILOVER_STATUS(status) ? fallbackAttempt() : null);
+            (!tried.fallback && (route.auto ? status >= 400 : FAILOVER_STATUS(status))
+              ? fallbackAttempt()
+              : null);
           if (retry) {
             upstreamResponse.resume();
             retry();
@@ -484,7 +589,24 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
           upstreamResponse.pipe(response);
         },
       );
+      if (route.auto) {
+        const local = /^(?:127\.|localhost$|\[::1\]$)/.test(destination.hostname);
+        answerTimer = setTimeout(
+          () => upstream.destroy(new Error(`${statsId} did not answer in time.`)),
+          local ? AUTO_LOCAL_ANSWER_TIMEOUT_MS : AUTO_ANSWER_TIMEOUT_MS,
+        );
+        response.once("close", () => {
+          clearTimeout(answerTimer);
+          if (!response.writableFinished) upstream.destroy();
+        });
+      }
       upstream.on("error", (error: NodeJS.ErrnoException) => {
+        clearTimeout(answerTimer);
+        // The answer already started, or the caller is gone: nothing can be sent again.
+        if (route.auto && (response.headersSent || response.destroyed)) {
+          response.destroy();
+          return;
+        }
         if (!tried.local && error.code === "ECONNREFUSED") {
           void ensureLocalService(target.target.href).then((started) => {
             if (started) {
@@ -504,6 +626,12 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
       upstream.end(body);
     };
 
+    if (route.auto) {
+      const first = autoAttempt();
+      if (first) first();
+      else fail(new Error("Auto has no usable model. Choose some under Settings, Providers."));
+      return;
+    }
     send(id, route, original, headers, { local: false, fallback: false });
   });
 }
@@ -564,8 +692,21 @@ export async function registerRelayRoute(
   apiKey?: string,
 ): Promise<string> {
   const port = await listen();
+  if (isAutoModeBaseUrl(targetBaseUrl)) {
+    routes.set(id, { target: new URL(targetBaseUrl), apiKeys: [], google: false, auto: true });
+    return `http://127.0.0.1:${port}/${encodeURIComponent(id)}`;
+  }
   const google = isGoogleAiStudio(targetBaseUrl);
   const target = google ? googleApiBase(targetBaseUrl) : targetBaseUrl.trim().replace(/\/+$/, "");
   routes.set(id, { target: new URL(target), apiKeys: parseApiKeys(apiKey), google });
   return `http://127.0.0.1:${port}/${encodeURIComponent(id)}`;
+}
+
+/** Lets Auto reach an API whose own calls bypass the relay; `baseUrl` is its OpenAI-style one. */
+export function registerAutoOnlyRoute(id: string, baseUrl: string, apiKey?: string): void {
+  autoOnlyRoutes.set(id, {
+    target: new URL(baseUrl.trim().replace(/\/+$/, "")),
+    apiKeys: parseApiKeys(apiKey),
+    google: false,
+  });
 }

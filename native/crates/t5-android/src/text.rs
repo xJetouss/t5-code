@@ -143,8 +143,24 @@ impl Fonts {
 
     /// Breaks `text` into lines no wider than `max_width` (at spaces, else anywhere).
     pub fn wrap(&self, text: &str, size: f32, weight: Weight, max_width: f32) -> Vec<String> {
+        self.wrap_at(text, size, weight, max_width)
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect()
+    }
+
+    /// [`Fonts::wrap`] with the byte each line starts at in `text`.
+    pub fn wrap_at(
+        &self,
+        text: &str,
+        size: f32,
+        weight: Weight,
+        max_width: f32,
+    ) -> Vec<(usize, String)> {
         let mut lines = Vec::new();
+        let mut at = 0;
         for paragraph in text.split('\n') {
+            let mut start = at;
             let mut line = String::new();
             let mut width = 0.0;
             for word in paragraph.split_inclusive(' ') {
@@ -152,24 +168,29 @@ impl Fonts {
                 if width + word_width <= max_width || line.is_empty() && word_width <= max_width {
                     line.push_str(word);
                     width += word_width;
+                    at += word.len();
                     continue;
                 }
                 if !line.is_empty() {
-                    lines.push(std::mem::take(&mut line).trim_end().to_owned());
+                    lines.push((start, std::mem::take(&mut line).trim_end().to_owned()));
+                    start = at;
                     width = 0.0;
                 }
                 // A word wider than the line breaks between characters.
                 for ch in word.chars() {
                     let advance = self.advance(ch, size, weight);
                     if width + advance > max_width && !line.is_empty() {
-                        lines.push(std::mem::take(&mut line));
+                        lines.push((start, std::mem::take(&mut line)));
+                        start = at;
                         width = 0.0;
                     }
                     line.push(ch);
                     width += advance;
+                    at += ch.len_utf8();
                 }
             }
-            lines.push(line.trim_end().to_owned());
+            lines.push((start, line.trim_end().to_owned()));
+            at += 1;
         }
         lines
     }
@@ -315,23 +336,30 @@ fn blend(pixmap: &mut Pixmap, glyph: &Glyph, x: i32, y: i32, color: u32) {
     let (target_width, target_height) = (pixmap.width() as i32, pixmap.height() as i32);
     let [red, green, blue, alpha] = color.to_be_bytes().map(u32::from);
     let data = pixmap.data_mut();
+    let left = x + glyph.left;
+    let (from, to) = ((-left).max(0), (target_width - left).min(glyph.width as i32));
+    if from >= to {
+        return;
+    }
     for row in 0..glyph.height as i32 {
         let ty = y + glyph.top + row;
         if ty < 0 || ty >= target_height {
             continue;
         }
-        for column in 0..glyph.width as i32 {
-            let tx = x + glyph.left + column;
-            if tx < 0 || tx >= target_width {
+        let line = (row * glyph.width as i32) as usize;
+        let coverage = &glyph.coverage[line + from as usize..line + to as usize];
+        let start = ((ty * target_width + left + from) * 4) as usize;
+        let pixels = data[start..start + coverage.len() * 4].chunks_exact_mut(4);
+        for (pixel, coverage) in pixels.zip(coverage) {
+            // Most of a glyph's box is empty, most of the rest full.
+            if *coverage == 0 {
                 continue;
             }
-            let coverage = u32::from(glyph.coverage[(row * glyph.width as i32 + column) as usize]);
-            let a = coverage * alpha / 255;
-            if a == 0 {
+            let a = u32::from(*coverage) * alpha / 255;
+            if a == 255 {
+                pixel.copy_from_slice(&[red as u8, green as u8, blue as u8, 255]);
                 continue;
             }
-            let index = ((ty * target_width + tx) * 4) as usize;
-            let pixel = &mut data[index..index + 4];
             for (channel, source) in pixel.iter_mut().zip([red, green, blue, 255]) {
                 *channel = ((source * a + u32::from(*channel) * (255 - a)) / 255) as u8;
             }

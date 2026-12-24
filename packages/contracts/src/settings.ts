@@ -333,6 +333,9 @@ export const DesktopThemeSnapshot = Schema.Struct({
   appearance: Schema.optionalKey(Schema.Literals(["light", "dark", "system"])),
   light: Schema.optionalKey(DesktopThemeColors),
   dark: Schema.optionalKey(DesktopThemeColors),
+  /** The thinking animation (`ThinkingAnimation`) and whether its words change. */
+  thinkingAnimation: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(32))),
+  thinkingWords: Schema.optionalKey(Schema.Boolean),
 });
 export type DesktopThemeSnapshot = typeof DesktopThemeSnapshot.Type;
 
@@ -474,6 +477,9 @@ export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
+  hostRequestNotificationsEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // T5 Code: pop-up when a newer stable T3 Code release exists than the one T5 is based on.
   upstreamT3UpdateAlert: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -496,6 +502,9 @@ export const ClientSettingsSchema = Schema.Struct({
   showThreadTabs: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // T5 Code: provider instance ids in the order the user put them; others follow.
   providerOrder: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  notificationsOnlyWhenNeeded: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -663,6 +672,8 @@ export const ClientSettingsSchema = Schema.Struct({
   // When `sidebarRowLayout` last changed here or by an agent; only newer agent sets apply.
   sidebarRowLayoutSetAt: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   sidebarWorkingShelfEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // T5 Code: the thread list shows only threads in use; quiet ones sit in the Settled section.
+  sidebarOnlyActiveThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   // T5 Code: plain folder icons for projects in the sidebar instead of their favicons.
   sidebarFolderIcons: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   sidebarThreadGroupTint: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1550,6 +1561,16 @@ export const TaskRouting = Schema.Struct({
   routes: Schema.Array(TaskRoutingRoute).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type TaskRouting = typeof TaskRouting.Type;
+/** T5 Code: Auto picks one of these models per task and moves on to the next when a call fails. */
+export const AutoModeMember = Schema.Struct({
+  instanceId: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+});
+export type AutoModeMember = typeof AutoModeMember.Type;
+export const AutoModeSettings = Schema.Struct({
+  members: Schema.Array(AutoModeMember).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+});
+export type AutoModeSettings = typeof AutoModeSettings.Type;
 export const CodexMcpToolApproval = Schema.Struct({
   projectId: ProjectId,
   instanceId: ProviderInstanceId,
@@ -1818,6 +1839,7 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
   taskRouting: TaskRouting.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  autoMode: AutoModeSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   observability: ObservabilitySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   sourceControlHosts: Schema.Record(Schema.String, SourceControlHostSettings).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
@@ -2548,6 +2570,7 @@ export const ServerSettingsPatch = Schema.Struct({
   // Replace whole maps to avoid half-merged driver configs.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
   taskRouting: Schema.optionalKey(TaskRouting),
+  autoMode: Schema.optionalKey(AutoModeSettings),
   // Merge per source to avoid racing other edits; null removes an entry.
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),

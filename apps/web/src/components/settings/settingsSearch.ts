@@ -572,6 +572,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   {
+    id: "sidebar-only-active-threads",
+    title: msg("Only active threads"),
+    to: "/settings/general",
+    searchTerms: [msg("sidebar thread list quiet done settled hide old threads")],
+  },
+  {
     id: "sidebar-folder-icons",
     title: msg("Folder icons"),
     to: "/settings/general",
@@ -883,6 +889,19 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Thread notifications"),
     to: "/settings/general",
     searchTerms: [msg("notification sound alert completion input approval desktop")],
+  },
+  {
+    id: "notifications-only-when-needed",
+    title: msg("Only when a thread needs you"),
+    to: "/settings/general",
+    searchTerms: [msg("notification sound quiet completion finished approval input failure")],
+  },
+  {
+    id: "host-request-notifications",
+    title: msg("T3 Connect join requests"),
+    to: "/settings/general",
+    desktopOnly: true,
+    searchTerms: [msg("Notifications"), msg("Add machine")],
   },
   {
     id: "in-app-notifications",
@@ -1330,6 +1349,13 @@ const SETTINGS_SEARCH_ITEMS = [
         "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove",
       ),
     ],
+    providerSettingsOnly: true,
+  },
+  {
+    id: "auto-mode",
+    title: msg("Auto mode"),
+    to: "/settings/providers",
+    searchTerms: [msg("automatic model fallback failover switch provider favorites routing")],
     providerSettingsOnly: true,
   },
   {

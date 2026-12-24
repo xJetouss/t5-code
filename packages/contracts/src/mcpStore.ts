@@ -7,6 +7,13 @@ import * as Schema from "effect/Schema";
 export const McpStoreAgent = Schema.Literals(["claude", "codex", "opencode"]);
 export type McpStoreAgent = typeof McpStoreAgent.Type;
 
+/** Game engines whose projects T5 prepares itself. */
+export const McpEngine = Schema.Literals(["unity", "unreal"]);
+export type McpEngine = typeof McpEngine.Type;
+
+/** The Unity package and its server speak one protocol, so both are pinned to this version. */
+export const UNITY_MCP_VERSION = "10.3.0";
+
 export type McpCatalogCategory =
   | "browser"
   | "desktop"
@@ -43,6 +50,8 @@ export interface McpCatalogEntry {
   readonly requires?: string;
   /** Needs steps T5 cannot do (such as a bridge to pair); the card links to its guide. */
   readonly manual?: boolean;
+  /** Installs into one of this engine's projects, which the user picks. */
+  readonly engine?: McpEngine;
   /** A Simple Icons slug for the logo, or a full image URL. */
   readonly logo?: string;
   readonly homepage: string;
@@ -117,25 +126,32 @@ export const MCP_CATALOG: ReadonlyArray<McpCatalogEntry> = [
     id: "unity",
     name: "Unity",
     description:
-      "Control the Unity editor: scenes, GameObjects, scripts and tests (needs its package).",
+      "Control the Unity editor: scenes, GameObjects, scripts and tests. T5 sets up your project.",
     category: "design",
-    command: "npx",
-    args: ["-y", "mcp-unity"],
-    manual: true,
+    command: "uvx",
+    args: [
+      "--from",
+      `mcpforunityserver==${UNITY_MCP_VERSION}`,
+      "mcp-for-unity",
+      "--transport",
+      "stdio",
+    ],
+    engine: "unity",
     logo: "unity",
-    homepage: "https://github.com/CoderGamester/mcp-unity",
+    homepage: "https://github.com/CoplayDev/unity-mcp",
   },
   {
     id: "unreal",
     name: "Unreal Engine",
-    description: "Spawn actors, edit Blueprints and drive the Unreal editor (needs its plugin).",
+    description:
+      "Spawn actors, edit Blueprints and drive the Unreal editor (5.8 or newer). T5 sets up your project.",
     category: "design",
-    command: "uvx",
-    args: ["unreal-mcp"],
-    requires: "uvx",
-    manual: true,
+    url: "http://127.0.0.1:8000/mcp",
+    transport: "http",
+    engine: "unreal",
     logo: "unrealengine",
-    homepage: "https://github.com/chongdashu/unreal-mcp",
+    homepage:
+      "https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-mcp-in-unreal-editor",
   },
   {
     id: "blender",
@@ -917,8 +933,30 @@ export const McpStoreInstallInput = Schema.Struct({
   id: Schema.String,
   env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   custom: Schema.optional(McpStoreCustomServer),
+  /** The game project to prepare, for a plugin with an `engine`. */
+  projectPath: Schema.optional(Schema.String),
 });
 export type McpStoreInstallInput = typeof McpStoreInstallInput.Type;
+
+export const McpEngineProject = Schema.Struct({
+  /** The project folder for Unity, the .uproject file for Unreal. */
+  path: Schema.String,
+  name: Schema.String,
+  /** The engine version it opens with, when known. */
+  version: Schema.optional(Schema.String),
+  /** Already prepared for its MCP server. */
+  ready: Schema.Boolean,
+  problem: Schema.optional(Schema.Literals(["engineTooOld"])),
+});
+export type McpEngineProject = typeof McpEngineProject.Type;
+
+export const McpEngineProjectsInput = Schema.Struct({ engine: McpEngine });
+export type McpEngineProjectsInput = typeof McpEngineProjectsInput.Type;
+
+export const McpEngineProjectsResult = Schema.Struct({
+  projects: Schema.Array(McpEngineProject),
+});
+export type McpEngineProjectsResult = typeof McpEngineProjectsResult.Type;
 
 /** A server found in the official MCP registry (registry.modelcontextprotocol.io). */
 export const McpRegistryServer = Schema.Struct({

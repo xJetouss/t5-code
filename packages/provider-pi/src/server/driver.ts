@@ -1,5 +1,6 @@
 // User-wide ~/.pi/agent state makes continuation identity use default instance grouping.
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
+import { isAutoModeBaseUrl } from "@t3tools/shared/autoMode";
 import { PiSettings } from "../settings.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -19,6 +20,7 @@ import { piUsageReader, type PiUsageReaderEnv } from "./usage.ts";
 import * as DateTime from "effect/DateTime";
 import { customProviderUsageLimits } from "@t3tools/provider-opencode/server/customProvider";
 import {
+  registerAutoOnlyRoute,
   registerRelayRoute,
   relayKeyStats,
   relayStats,
@@ -133,6 +135,17 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
             ),
           )
         : undefined;
+    if (customApiDir && enabled && !relayBaseUrl) {
+      registerAutoOnlyRoute(
+        instanceId,
+        config.customProviderBaseUrl,
+        customApiApiKeys(config) || undefined,
+      );
+    }
+    // Auto has no API of its own: the relay lists its model.
+    if (relayBaseUrl && isAutoModeBaseUrl(config.customProviderBaseUrl)) {
+      config.customProviderBaseUrl = relayBaseUrl;
+    }
     const instanceEnvironment = customApiDir
       ? withCustomApiEnvironment(environment, customApiDir, customApiApiKey(config))
       : environment;

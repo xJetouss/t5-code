@@ -32,6 +32,11 @@ pub enum Block {
         language: Option<String>,
         text: String,
     },
+    /// A picture on its own line: a web address or a path on the computer.
+    Image {
+        alt: String,
+        url: String,
+    },
     Rule,
     /// The first row is the header.
     Table(Vec<Vec<Vec<Span>>>),
@@ -56,7 +61,24 @@ fn flow(node: &Node, depth: usize, blocks: &mut Vec<Block>) {
             .children
             .iter()
             .for_each(|child| flow(child, depth, blocks)),
-        Node::Paragraph(paragraph) => blocks.push(Block::Paragraph(spans(&paragraph.children))),
+        Node::Paragraph(paragraph) => {
+            // Pictures leave the text they stand in and become blocks of their own.
+            let mut text = 0;
+            let push_text = |nodes: &[Node], blocks: &mut Vec<Block>| {
+                let spans = spans(nodes);
+                if spans.iter().any(|span| !span.text.trim().is_empty()) {
+                    blocks.push(Block::Paragraph(spans));
+                }
+            };
+            for (index, child) in paragraph.children.iter().enumerate() {
+                if let Some(image) = image_block(child) {
+                    push_text(&paragraph.children[text..index], blocks);
+                    blocks.push(image);
+                    text = index + 1;
+                }
+            }
+            push_text(&paragraph.children[text..], blocks);
+        }
         Node::Heading(heading) => {
             blocks.push(Block::Heading(heading.depth, spans(&heading.children)))
         }
@@ -96,8 +118,16 @@ fn flow(node: &Node, depth: usize, blocks: &mut Vec<Block>) {
                             blocks.push(Block::ListItem {
                                 marker: marker.clone(),
                                 depth,
-                                spans: spans(&paragraph.children),
+                                spans: spans(
+                                    &paragraph
+                                        .children
+                                        .iter()
+                                        .filter(|child| image_block(child).is_none())
+                                        .cloned()
+                                        .collect::<Vec<_>>(),
+                                ),
                             });
+                            blocks.extend(paragraph.children.iter().filter_map(image_block));
                             first = false;
                         }
                         Node::List(_) => flow(child, depth + 1, blocks),
@@ -146,6 +176,112 @@ fn flow(node: &Node, depth: usize, blocks: &mut Vec<Block>) {
             }
         }
     }
+}
+
+/// A picture, also one that is itself a link.
+fn image_block(node: &Node) -> Option<Block> {
+    match node {
+        Node::Image(image) => Some(Block::Image {
+            alt: image_label(&image.alt, &image.url),
+            url: image.url.clone(),
+        }),
+        Node::Link(link) if link.children.len() == 1 => image_block(&link.children[0]),
+        _ => None,
+    }
+}
+
+fn image_label(alt: &str, url: &str) -> String {
+    if alt.trim().is_empty() {
+        url.rsplit(['/', '\\']).next().unwrap_or(url).to_owned()
+    } else {
+        alt.trim().to_owned()
+    }
+}
+
+/// The address an attached picture's reference gets from [`resolve_context_links`].
+pub const ATTACHMENT_LINK: &str = "attachment:";
+const CONTEXT_LINK: &str = "context:";
+const CONTEXT_HREF: &str = "](t3-context://v1/";
+
+/// A prompt names what is attached as `![label](t3-context://v1/<kind>/<id>)`. The message's
+/// context says what the id means: pictures become `attachment:<id>`, the rest `context:<path>`.
+pub fn resolve_context_links(text: &str, context: &serde_json::Value) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(CONTEXT_HREF) {
+        let href = &rest[at + CONTEXT_HREF.len()..];
+        let Some((reference, after)) = href.split_once(')') else {
+            break;
+        };
+        let id = reference.rsplit('/').next().unwrap_or_default();
+        let record = context["records"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|record| record["contextId"].as_str() == Some(id));
+        out.push_str(&rest[..at]);
+        out.push_str("](");
+        match record.and_then(|record| record["attachmentId"].as_str()) {
+            Some(attachment) if reference.starts_with("image/") => {
+                out.push_str(ATTACHMENT_LINK);
+                out.push_str(attachment);
+            }
+            _ => {
+                out.push_str(CONTEXT_LINK);
+                out.push_str(
+                    record
+                        .and_then(|record| record["path"].as_str())
+                        .filter(|path| !path.contains(')'))
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        out.push(')');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A user's message as written, only its resolved references as their labels. Pictures link to
+/// `attachment:<id>`, files to their path.
+pub fn user_spans(text: &str) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    let plain = |out: &mut Vec<Span>, text: &str| {
+        if !text.is_empty() {
+            out.push(Span {
+                text: text.to_owned(),
+                ..Span::default()
+            });
+        }
+    };
+    let mut rest = text;
+    loop {
+        let found = [ATTACHMENT_LINK, CONTEXT_LINK]
+            .iter()
+            .filter_map(|prefix| rest.find(&format!("]({prefix}")))
+            .min();
+        let Some(at) = found else { break };
+        let (Some(open), Some(length)) = (rest[..at].rfind('['), rest[at..].find(')')) else {
+            break;
+        };
+        let target = &rest[at + 2..at + length];
+        let start = open - usize::from(rest[..open].ends_with('!'));
+        plain(&mut out, &rest[..start]);
+        let link = match target.strip_prefix(CONTEXT_LINK) {
+            Some(path) => Some(path).filter(|path| !path.is_empty()),
+            None => Some(target),
+        };
+        out.push(Span {
+            text: rest[open + 1..at].to_owned(),
+            bold: link.is_none(),
+            link: link.map(str::to_owned),
+            ..Span::default()
+        });
+        rest = &rest[at + length + 1..];
+    }
+    plain(&mut out, rest);
+    out
 }
 
 fn spans(nodes: &[Node]) -> Vec<Span> {
@@ -229,7 +365,14 @@ fn inline(nodes: &[Node], style: &Span, out: &mut Vec<Span>) {
                 },
                 out,
             ),
-            Node::Image(image) => push(out, &format!("[{}]", image.alt), style),
+            Node::Image(image) => push(
+                out,
+                &image_label(&image.alt, &image.url),
+                &Span {
+                    link: Some(image.url.clone()),
+                    ..style.clone()
+                },
+            ),
             Node::Html(html) => push(out, &html.value, style),
             other => {
                 if let Some(children) = other.children() {
@@ -243,6 +386,47 @@ fn inline(nodes: &[Node], style: &Span, out: &mut Vec<Span>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_blocks_of_their_own() {
+        let blocks = parse("Before ![Shot](C:/tmp/shot.png) after\n\n- item ![](a/b.png)");
+        let image = |alt: &str, url: &str| Block::Image {
+            alt: alt.into(),
+            url: url.into(),
+        };
+        assert!(matches!(&blocks[0], Block::Paragraph(spans) if spans[0].text == "Before "));
+        assert_eq!(blocks[1], image("Shot", "C:/tmp/shot.png"));
+        assert!(matches!(&blocks[2], Block::Paragraph(spans) if spans[0].text == " after"));
+        assert!(matches!(&blocks[3], Block::ListItem { .. }));
+        assert_eq!(blocks[4], image("b.png", "a/b.png"));
+    }
+
+    #[test]
+    fn a_prompt_shows_what_is_attached_by_name() {
+        let context = serde_json::json!({ "records": [
+            { "contextId": "image_1", "kind": "image", "attachmentId": "att-1" },
+            { "contextId": "file_1", "kind": "file", "path": "src/main.rs" },
+        ] });
+        let text = resolve_context_links(
+            "Fix [x] ![a.png](t3-context://v1/image/image_1) in [main.rs](t3-context://v1/file/file_1) and [t](t3-context://v1/thread/gone)!",
+            &context,
+        );
+        let spans = user_spans(&text);
+        let shown: Vec<(&str, Option<&str>)> =
+            spans.iter().map(|span| (span.text.as_str(), span.link.as_deref())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("Fix [x] ", None),
+                ("a.png", Some("attachment:att-1")),
+                (" in ", None),
+                ("main.rs", Some("src/main.rs")),
+                (" and ", None),
+                ("t", None),
+                ("!", None),
+            ]
+        );
+    }
 
     #[test]
     fn blocks_and_spans() {

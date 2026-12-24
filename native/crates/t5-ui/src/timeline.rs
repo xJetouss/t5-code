@@ -178,7 +178,12 @@ fn user_message(message: &ChatMessage) -> impl IntoElement {
             .text_size(px(14.))
             .line_height(px(22.))
             .text_color(c(P.message_foreground))
-            .child(message.text.clone()),
+            .child(
+                t5_client::markdown::user_spans(&message.text)
+                    .into_iter()
+                    .map(|span| span.text)
+                    .collect::<String>(),
+            ),
     )
 }
 
@@ -662,6 +667,16 @@ pub(crate) fn markdown_view(id: &str, text: &str) -> AnyElement {
                         )),
                 )
                 .into_any_element(),
+            Block::Image { alt, url } => {
+                let span = Span {
+                    text: alt.clone(),
+                    link: Some(url.clone()),
+                    ..Span::default()
+                };
+                gap(div(), 10.)
+                    .child(spans_text(key, &[span], body, FontWeight::NORMAL))
+                    .into_any_element()
+            }
             Block::Rule => gap(div(), 16.)
                 .mb(px(6.))
                 .h(px(1.))
@@ -718,6 +733,7 @@ mod tests {
             streaming: false,
             created_at: String::new(),
             tool: tool.then(ToolCall::default),
+            images: Vec::new(),
         }
     }
 

@@ -1,8 +1,11 @@
 //! The Chats screen on the phone: plain chats without an agent, with any local runtime model or
 //! OpenAI-compatible provider of the computer, as in the web app's Chats tab. The chat itself is
-//! drawn by the thread chat view; the chats are kept on the phone (`plain-chats.json`).
+//! drawn by the thread chat view; the chats are kept on the phone (`plain-chats.json`) and shared
+//! with the computer through the server's `plainChats` store, except temporary ones.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use t5_client::local::{
@@ -12,24 +15,44 @@ use t5_client::{Chat, Command};
 use tiny_skia::{Pixmap, Rect};
 
 use super::{
-    Action, App, Focus, Insets, Request, Screen, Scroll, fill_rect, round_rect, stroke_round_rect,
+    Action, App, Focus, Insets, Request, Screen, Scroll, fill_rect, icons, round_rect,
+    scrollbar_tone, stroke_round_rect,
 };
+use crate::i18n::t;
 use crate::text::Weight;
 
 const SNAPSHOT: &str = "plain-snapshot";
 const SETTINGS: &str = "plain-settings";
 const CONFIG: &str = "plain-config";
+const SYNC_LIST: &str = "plain-chats:list";
+const SYNC_SET: &str = "plain-chats:set";
+/// Which reasoning effort new answers use; the file keeps it between starts.
+const EFFORT_FILE: &str = "plain-chat-effort.txt";
+const SYNC_POLL: Duration = Duration::from_secs(3);
 
 pub struct PlainState {
-    chats: PlainChats,
+    pub(super) chats: PlainChats,
     /// The chat screen shows the active plain chat.
     pub open: bool,
     snapshot: Option<Snapshot>,
-    provider_instances: Value,
+    pub(super) provider_instances: Value,
+    /// `providerModelPreferences`: the models switched off per provider instance.
+    pub(super) model_preferences: Value,
+    /// The new chat about to be written is a temporary one.
+    temporary: bool,
+    /// The computer's favourite models: (provider instance, model slug).
+    pub(super) favorites: Vec<(String, String)>,
     providers: Value,
     target_key: Option<String>,
     answering: Option<(PlainChat, ChatProgress)>,
     pub scroll: Scroll,
+    /// The `updatedAt` the phone and the server last agreed on, by chat id.
+    synced: HashMap<String, i64>,
+    last_poll: Option<Instant>,
+    listing: bool,
+    listed_once: bool,
+    /// low, medium or high; empty for the model's own.
+    effort: String,
 }
 
 impl Default for PlainState {
@@ -39,10 +62,18 @@ impl Default for PlainState {
             open: false,
             snapshot: None,
             provider_instances: Value::Null,
+            model_preferences: Value::Null,
+            temporary: false,
+            favorites: Vec::new(),
             providers: Value::Null,
             target_key: None,
             answering: None,
             scroll: Scroll::new(false),
+            synced: HashMap::new(),
+            last_poll: None,
+            listing: false,
+            listed_once: false,
+            effort: String::new(),
         }
     }
 }
@@ -60,6 +91,29 @@ fn now_millis() -> i64 {
 impl PlainState {
     pub fn load(&mut self, data_dir: &Path) {
         self.chats = PlainChats::load(&file(data_dir));
+        let effort = std::fs::read_to_string(data_dir.join(EFFORT_FILE)).unwrap_or_default();
+        self.set_effort(effort.trim());
+    }
+
+    /// The levels of the reasoning slider, as in the desktop's chats.
+    pub(super) fn efforts() -> Vec<(String, String)> {
+        [("default", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High")]
+            .into_iter()
+            .map(|(id, label)| (id.to_owned(), t(label).to_owned()))
+            .collect()
+    }
+
+    pub(super) fn effort(&self) -> &str {
+        if self.effort.is_empty() { "default" } else { &self.effort }
+    }
+
+    fn set_effort(&mut self, level: &str) {
+        self.effort = if matches!(level, "low" | "medium" | "high") { level.into() } else { String::new() };
+    }
+
+    pub(super) fn pick_effort(&mut self, level: &str, data_dir: &Path) {
+        self.set_effort(level);
+        let _ = std::fs::write(data_dir.join(EFFORT_FILE), &self.effort);
     }
 
     fn save(&self, data_dir: &Path) {
@@ -72,7 +126,21 @@ impl PlainState {
         };
         match key {
             SNAPSHOT => self.snapshot = local::parse_snapshot(value),
-            SETTINGS => self.provider_instances = value["providerInstances"].clone(),
+            SETTINGS => {
+                self.provider_instances = value["providerInstances"].clone();
+                self.model_preferences = value["providerModelPreferences"].clone();
+                self.favorites = value["favorites"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|favorite| {
+                        Some((
+                            favorite["provider"].as_str()?.to_owned(),
+                            favorite["model"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect();
+            }
             CONFIG => self.providers = value["providers"].clone(),
             _ => {}
         }
@@ -121,7 +189,7 @@ impl PlainState {
         let chat = |id: &str, title: &str, messages: Vec<ChatMessage>| PlainChat {
             id: id.into(),
             title: title.into(),
-            target_key: Some("local:ollama:qwen3:8b".into()),
+            target_key: Some("local:ollama/qwen3:8b".into()),
             messages,
             updated_at: 0,
             temporary: false,
@@ -163,27 +231,81 @@ impl PlainState {
         }
     }
 
+    /// A list asked for on the old connection never arrives.
+    pub fn reconnected(&mut self) {
+        self.listing = false;
+    }
+
     pub fn answering(&self) -> bool {
         self.answering.is_some()
     }
 
-    fn options(&self) -> Vec<ChatOption> {
+    pub(super) fn options(&self) -> Vec<ChatOption> {
         local::chat_options(
             self.snapshot.as_ref(),
             &self.provider_instances,
             &self.providers,
+            &self.model_preferences,
         )
     }
 
-    fn selected(&self, options: &[ChatOption]) -> Option<ChatOption> {
+    pub(super) fn selected(&self, options: &[ChatOption]) -> Option<ChatOption> {
         let key = self
             .chats
             .active()
             .and_then(|chat| chat.target_key.clone())
             .or_else(|| self.target_key.clone());
-        key.and_then(|key| options.iter().find(|option| option.key == key))
+        key.map(|key| local::migrate_target_key(&key))
+            .and_then(|key| options.iter().find(|option| option.key == key))
             .or_else(|| options.first())
             .cloned()
+    }
+
+    /// Whether the open chat is, or the new one will be, a temporary chat.
+    pub fn temporary(&self) -> bool {
+        self.chats.active().map_or(self.temporary, |chat| chat.temporary)
+    }
+
+    /// Makes the open chat temporary, or keeps it after all.
+    pub fn toggle_temporary(&mut self, data_dir: &Path) {
+        let temporary = !self.temporary();
+        self.temporary = temporary;
+        if let Some((chat, _)) = &mut self.answering {
+            chat.temporary = temporary;
+        }
+        if let Some(mut chat) = self.chats.active().cloned() {
+            chat.temporary = temporary;
+            chat.updated_at = now_millis();
+            self.chats.upsert(chat);
+            self.save(data_dir);
+        }
+    }
+
+    /// Leaves the open chat: a temporary one is gone then. True when its answer has to stop too.
+    pub fn leave(&mut self) -> bool {
+        self.open = false;
+        self.temporary = false;
+        self.chats.select(None);
+        let stop = self.answering.as_ref().is_some_and(|(chat, _)| chat.temporary);
+        if stop {
+            self.answering = None;
+        }
+        stop
+    }
+
+    /// Whether `option` is the favourite `slug` of `instance`. Models on this computer carry no
+    /// instance: they match by the API the favourite's provider talks to.
+    pub(super) fn is_favorite(&self, option: &ChatOption, instance: &str, slug: &str) -> bool {
+        let provider = match option.target["providerInstanceId"].as_str() {
+            Some(id) => id == instance,
+            None => {
+                let base = |url: &Value| url.as_str().map(local::base_url_key);
+                let config = &self.provider_instances[instance]["config"];
+                base(&option.target["baseUrl"]).is_some()
+                    && base(&option.target["baseUrl"]) == base(&config["customProviderBaseUrl"])
+            }
+        };
+        provider && option.target["model"].as_str() == Some(local::upstream_model(slug))
     }
 
     pub fn pick(&mut self, key: &str, data_dir: &Path) {
@@ -219,22 +341,21 @@ impl PlainState {
                         streaming: false,
                         created_at: String::new(),
                         tool: None,
+                        images: Vec::new(),
                     })
                     .collect()
             })
             .unwrap_or_default();
-        if let Some(progress) = progress {
+        // Before the first word the chat view shows the thinking animation instead.
+        if let Some(progress) = progress.filter(|progress| !progress.text.is_empty()) {
             messages.push(t5_client::ChatMessage {
                 id: format!("plain-{id}-{}", messages.len()),
                 role: "assistant".into(),
-                text: if progress.text.is_empty() {
-                    "Thinking…".into()
-                } else {
-                    progress.text.clone()
-                },
+                text: progress.text.clone(),
                 streaming: true,
                 created_at: String::new(),
                 tool: None,
+                images: Vec::new(),
             });
         }
         let options = self.options();
@@ -247,16 +368,128 @@ impl PlainState {
         }
         let chat = Chat {
             thread_id: id.to_owned(),
-            title: plain.map_or_else(|| "New chat".to_owned(), |chat| chat.title.clone()),
+            title: plain.map_or_else(|| t("New chat").to_owned(), |chat| chat.title.clone()),
             messages,
             loaded: true,
             context: None,
+            ..Chat::default()
         };
         (chat, subtitle)
     }
 }
 
 impl App {
+    /// Polls the server's shared chats and pushes the ones changed or deleted here.
+    pub(super) fn tick_plain_sync(&mut self) {
+        if self.commands.is_none() || self.session.is_none() {
+            return;
+        }
+        let watching = self.screen == Screen::Chats || self.plain.open;
+        let due = self.plain.last_poll.is_none_or(|at| at.elapsed() >= SYNC_POLL);
+        if watching && due && !self.plain.listing {
+            self.plain.last_poll = Some(Instant::now());
+            self.plain.listing = true;
+            self.send(Command::Call {
+                key: SYNC_LIST.into(),
+                tag: "plainChats.list".into(),
+                payload: json!({}),
+            });
+        }
+        if !self.plain.listed_once {
+            return;
+        }
+        let changed: Vec<Value> = self
+            .plain
+            .chats
+            .chats
+            .iter()
+            .filter(|chat| !chat.temporary && self.plain.synced.get(&chat.id) != Some(&chat.updated_at))
+            .map(PlainChat::to_json)
+            .collect();
+        for chat in &self.plain.chats.chats {
+            if !chat.temporary {
+                self.plain.synced.insert(chat.id.clone(), chat.updated_at);
+            }
+        }
+        let gone: Vec<String> = self
+            .plain
+            .synced
+            .keys()
+            .filter(|id| {
+                !self.plain.chats.chats.iter().any(|chat| &chat.id == *id && !chat.temporary)
+            })
+            .cloned()
+            .collect();
+        for id in &gone {
+            self.plain.synced.remove(id);
+        }
+        let deleted = gone.into_iter().map(|id| {
+            json!({ "id": id, "title": "", "messages": [], "updatedAt": now_millis(), "deleted": true })
+        });
+        for payload in changed.into_iter().chain(deleted) {
+            self.send(Command::Call {
+                key: SYNC_SET.into(),
+                tag: "plainChats.set".into(),
+                payload,
+            });
+        }
+    }
+
+    /// Answers of `plainChats.*`; false for other keys.
+    pub(super) fn plain_sync_reply(&mut self, key: &str, result: &Result<Value, String>) -> bool {
+        let remote: Vec<Value> = match (key, result) {
+            (SYNC_LIST, Ok(value)) => value["chats"].as_array().cloned().unwrap_or_default(),
+            (SYNC_SET, Ok(value)) => vec![value["chat"].clone()],
+            (SYNC_LIST | SYNC_SET, Err(_)) => Vec::new(),
+            _ => return false,
+        };
+        if key == SYNC_LIST {
+            self.plain.listing = false;
+        }
+        let mut changed = false;
+        for value in remote {
+            let Some(id) = value["id"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            let updated_at = value["updatedAt"].as_f64().unwrap_or_default() as i64;
+            let mine = self.plain.chats.chats.iter().find(|chat| chat.id == id);
+            if value["deleted"] == true {
+                self.plain.synced.remove(&id);
+                if mine.is_some_and(|chat| !chat.temporary && chat.updated_at <= updated_at) {
+                    self.plain.chats.remove(&id);
+                    changed = true;
+                }
+                continue;
+            }
+            if mine.is_some_and(|chat| chat.updated_at >= updated_at) {
+                if mine.is_some_and(|chat| chat.updated_at == updated_at) {
+                    self.plain.synced.insert(id, updated_at);
+                }
+                continue;
+            }
+            self.plain.synced.insert(id, updated_at);
+            self.plain.chats.apply_remote(PlainChat::from_json(&value));
+            changed = true;
+        }
+        if key == SYNC_LIST && result.is_ok() {
+            self.plain.listed_once = true;
+        }
+        if changed {
+            self.plain.save(&self.data_dir);
+            self.dirty = true;
+        }
+        true
+    }
+
+    /// Asks for the computer's settings: provider logos and favourite models.
+    pub(super) fn request_settings(&mut self) {
+        self.send(Command::Call {
+            key: SETTINGS.into(),
+            tag: "server.getSettings".into(),
+            payload: json!({}),
+        });
+    }
+
     pub(super) fn open_chats(&mut self) {
         for (key, tag) in [
             (SNAPSHOT, "localModels.snapshot"),
@@ -273,8 +506,17 @@ impl App {
         self.screen = Screen::Chats;
     }
 
+    /// Closes the plain chat view; a temporary chat ends with it.
+    pub(super) fn leave_plain_chat(&mut self) {
+        if self.plain.leave() {
+            self.send(Command::ChatStop);
+        }
+        self.composer.clear();
+    }
+
     pub(super) fn open_plain_chat(&mut self, id: Option<String>) {
-        self.plain.chats.active_id = id;
+        self.plain.chats.select(id);
+        self.plain.temporary = false;
         self.plain.open = true;
         self.failure = None;
         self.chat_scroll = Scroll::new(true);
@@ -293,7 +535,7 @@ impl App {
         let options = self.plain.options();
         let Some(selected) = self.plain.selected(&options) else {
             self.failure = Some(
-                "No chat model yet. Start a local runtime or add an API provider on the computer."
+                t("No chat model yet. Start a local runtime or add an API provider on the computer.")
                     .into(),
             );
             return;
@@ -310,7 +552,7 @@ impl App {
                 target_key: None,
                 messages: Vec::new(),
                 updated_at: now_millis(),
-                temporary: false,
+                temporary: self.plain.temporary,
             });
         chat.messages.push(ChatMessage {
             role: "user".into(),
@@ -325,6 +567,11 @@ impl App {
         self.send(Command::ChatStart {
             target: selected.target.clone(),
             messages: local::messages_json(&chat.messages),
+            options: if self.plain.effort.is_empty() {
+                Value::Null
+            } else {
+                json!({ "reasoningEffort": self.plain.effort })
+            },
         });
         self.plain.answering = Some((chat, ChatProgress::default()));
         self.composer.clear();
@@ -343,35 +590,21 @@ impl App {
         enum Row {
             Note(String),
             Heading(&'static str),
-            Model(ChatOption, bool),
             NewChat,
             Chat(String, String),
         }
-        let options = self.plain.options();
-        let selected = self.plain.selected(&options).map(|option| option.key);
         let mut rows = vec![Row::NewChat];
-        rows.push(Row::Heading("Chats"));
-        if self.plain.chats.chats.is_empty() {
-            rows.push(Row::Note("No chats yet.".into()));
+        rows.push(Row::Heading(t("Chats")));
+        if self.plain.chats.chats.iter().all(|chat| chat.temporary) {
+            rows.push(Row::Note(t("No chats yet.").into()));
         }
-        for chat in &self.plain.chats.chats {
+        for chat in self.plain.chats.chats.iter().filter(|chat| !chat.temporary) {
             rows.push(Row::Chat(chat.id.clone(), chat.title.clone()));
-        }
-        rows.push(Row::Heading("Model"));
-        if options.is_empty() {
-            rows.push(Row::Note(
-                "No chat model yet. Start a local runtime (Settings, Local models) or add an API provider."
-                    .into(),
-            ));
-        }
-        for option in options {
-            let picked = selected.as_deref() == Some(option.key.as_str());
-            rows.push(Row::Model(option, picked));
         }
         let row_height = |row: &Row| match row {
             Row::Note(_) => 44.0 * dp,
             Row::Heading(_) => 40.0 * dp,
-            Row::Model(..) | Row::Chat(..) => 52.0 * dp,
+            Row::Chat(..) => 52.0 * dp,
             Row::NewChat => 64.0 * dp,
         };
         let total: f32 = rows.iter().map(row_height).sum::<f32>() + 8.0 * dp;
@@ -423,56 +656,6 @@ impl App {
                             Action::OpenPlainChat(None),
                         );
                     }
-                    Row::Model(option, picked) => {
-                        let rect = Rect::from_xywh(
-                            8.0 * dp,
-                            y + 2.0 * dp,
-                            width - 16.0 * dp,
-                            h - 4.0 * dp,
-                        )
-                        .unwrap();
-                        if picked {
-                            round_rect(pixmap, rect, 10.0 * dp, p.accent);
-                        }
-                        let size = 15.0 * dp;
-                        let small = 13.0 * dp;
-                        let group_width = self.fonts.width(&option.group, small, Weight::Regular);
-                        let baseline = y + h / 2.0 + self.fonts.ascent(size) / 2.0 - 2.0 * dp;
-                        let label = self.fonts.ellipsize(
-                            &option.label,
-                            size,
-                            if picked {
-                                Weight::Medium
-                            } else {
-                                Weight::Regular
-                            },
-                            width - 2.0 * margin - group_width - 28.0 * dp,
-                        );
-                        self.fonts.draw(
-                            pixmap,
-                            &label,
-                            margin + 8.0 * dp,
-                            baseline,
-                            size,
-                            if picked {
-                                Weight::Medium
-                            } else {
-                                Weight::Regular
-                            },
-                            p.foreground,
-                        );
-                        self.fonts.draw(
-                            pixmap,
-                            &option.group,
-                            width - margin - 8.0 * dp - group_width,
-                            baseline,
-                            small,
-                            Weight::Regular,
-                            p.muted_foreground,
-                        );
-                        self.hits
-                            .push((rect, Action::PickPlainModel(option.key.clone())));
-                    }
                     Row::Chat(id, title) => {
                         let rect = Rect::from_xywh(
                             8.0 * dp,
@@ -483,15 +666,14 @@ impl App {
                         .unwrap();
                         stroke_round_rect(pixmap, rect, 10.0 * dp, p.border, dp);
                         let size = 15.0 * dp;
-                        let small = 13.0 * dp;
-                        let delete = "Delete";
-                        let delete_width = self.fonts.width(delete, small, Weight::Regular);
+                        // A trash button at the right end: a tinted square with the icon.
+                        let button = 36.0 * dp;
                         let baseline = y + h / 2.0 + self.fonts.ascent(size) / 2.0 - 2.0 * dp;
                         let title = self.fonts.ellipsize(
                             &title,
                             size,
                             Weight::Regular,
-                            width - 2.0 * margin - delete_width - 32.0 * dp,
+                            width - 2.0 * margin - button - 24.0 * dp,
                         );
                         self.fonts.draw(
                             pixmap,
@@ -502,32 +684,27 @@ impl App {
                             Weight::Regular,
                             p.foreground,
                         );
-                        let delete_x = width - margin - 8.0 * dp - delete_width;
-                        self.fonts.draw(
-                            pixmap,
-                            delete,
-                            delete_x,
-                            baseline,
-                            small,
-                            Weight::Regular,
-                            p.destructive,
-                        );
+                        let button_x = width - 14.0 * dp - button;
+                        if let Some(square) =
+                            Rect::from_xywh(button_x, y + (h - button) / 2.0, button, button)
+                        {
+                            round_rect(pixmap, square, 9.0 * dp, (p.destructive & 0xffff_ff00) | 0x1f);
+                        }
+                        icons::trash(pixmap, button_x + button / 2.0, y + h / 2.0, dp, p.destructive);
                         self.hits
                             .push((rect, Action::OpenPlainChat(Some(id.clone()))));
-                        let delete_rect = Rect::from_xywh(
-                            delete_x - 12.0 * dp,
-                            y,
-                            delete_width + 12.0 * dp + margin,
-                            h,
-                        )
-                        .unwrap();
+                        let delete_rect =
+                            Rect::from_xywh(button_x - 8.0 * dp, y, width - button_x + 8.0 * dp, h)
+                                .unwrap();
                         self.hits.push((delete_rect, Action::DeletePlainChat(id)));
                     }
                 }
             }
             y += h;
         }
-        self.top_bar(pixmap, insets, "Chats", "", false);
+        let (offset, max) = (self.plain.scroll.offset, self.plain.scroll.max);
+        icons::scrollbar(pixmap, width, view_top, view_bottom, offset, max, dp, scrollbar_tone(p));
+        self.top_bar(pixmap, insets, t("Chats"), "", false);
         fill_rect(
             pixmap,
             0.0,

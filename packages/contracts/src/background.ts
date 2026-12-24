@@ -4,6 +4,7 @@ import {
   AuthSessionId,
   EnvironmentId,
   RpcClientId,
+  RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -104,3 +105,19 @@ export const BackgroundPolicySnapshot = Schema.Struct({
   updatedAt: Schema.DateTimeUtc,
 });
 export type BackgroundPolicySnapshot = typeof BackgroundPolicySnapshot.Type;
+
+/**
+ * What a phone notifies about: an agent's question that waits while nobody is at the server's
+ * computer.
+ */
+export const QuestionAlert = Schema.Struct({
+  requestId: RuntimeRequestId,
+  threadId: ThreadId,
+  threadTitle: Schema.String,
+  question: Schema.String,
+});
+export type QuestionAlert = typeof QuestionAlert.Type;
+
+/** Every alert that is due now; a question that left the list was answered or withdrawn. */
+export const QuestionAlerts = Schema.Struct({ alerts: Schema.Array(QuestionAlert) });
+export type QuestionAlerts = typeof QuestionAlerts.Type;

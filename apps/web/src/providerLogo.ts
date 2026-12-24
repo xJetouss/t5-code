@@ -3,6 +3,7 @@
 import { resolveOfficialAcpRegistryIconUrl, type ProviderInstanceConfig } from "@t3tools/contracts";
 
 import { customProviderPresetForUrl } from "./customProviderPresets";
+import { knownApiLogo } from "./knownApiLogos";
 
 /** Oh My Pi, a Pi fork run on the Pi driver: a π monogram, bundled so it shows offline. */
 export const OH_MY_PI_LOGO = `data:image/svg+xml;base64,${btoa(
@@ -66,6 +67,8 @@ export function resolveProviderInstanceLogo(
   const binary = typeof config?.binaryPath === "string" ? config.binaryPath.trim() : "";
   if (!apiUrl && /(?:^|[\\/])omp(?:\.exe|\.cmd)?$/i.test(binary)) return OH_MY_PI_LOGO;
   if (preset?.logo) return preset.logo;
+  const known = knownApiLogo(apiUrl);
+  if (known) return known;
   const fromWebsite = faviconUrlForWebsite(instance.websiteUrl);
   if (fromWebsite) return fromWebsite;
   if (preset?.websiteUrl) return faviconUrlForWebsite(preset.websiteUrl);

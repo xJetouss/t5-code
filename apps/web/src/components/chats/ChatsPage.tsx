@@ -4,6 +4,7 @@
 // a temporary chat is never saved and is deleted as soon as you leave it.
 import { LocalRuntimeSwitch } from "../localModels/LocalRuntimeSwitch";
 import {
+  AuthProvidersManageScope,
   type PlainChatTarget,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -11,7 +12,7 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
-import { upstreamCustomModelId } from "@t3tools/shared/customModelSlug";
+import { sameModelSlug, upstreamCustomModelId } from "@t3tools/shared/customModelSlug";
 import {
   ArrowUpIcon,
   CpuIcon,
@@ -19,15 +20,18 @@ import {
   GaugeIcon,
   MessageCircleIcon,
   ChevronDownIcon,
+  PlusIcon,
   SquareIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useEnvironmentModelPreferences, useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { modelFamilyLogo } from "../../modelFamilyLogos";
 import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../../providerInstances";
 import { useEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
+import { useManagedPolicy } from "../../state/managedPolicy";
+import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -41,6 +45,7 @@ import { ComposerContextBar } from "../chat/ComposerContextMeter";
 import { ComposerProviderLimit } from "../chat/ComposerProviderLimit";
 import { ReasoningSlider } from "../chat/TraitsPicker";
 import { MessageCopyButton } from "../chat/MessageCopyButton";
+import { ThinkingMarkIcon, useThinkingMark, useThinkingWord } from "../chat/ThinkingIndicator";
 import {
   ActivityShimmerOverlay,
   MESSAGE_HEADING_LEVEL,
@@ -50,6 +55,12 @@ import ChatMarkdown from "../ChatMarkdown";
 import type { MarkdownExtensions } from "../../markdown/wordsHast";
 import { type ChatMessage, type PlainChat, usePlainChats } from "./plainChatsStore";
 import { isLocalModelsProvider, LOCAL_MODELS_PROVIDER_NAME } from "../../localRuntimeLogos";
+
+const LazyAddProviderDialog = lazy(() =>
+  import("../chat/ComposerAddProviderDialog").then((module) => ({
+    default: module.ComposerAddProviderDialog,
+  })),
+);
 
 interface ModelOption {
   readonly key: string;
@@ -114,6 +125,7 @@ function useModelOptions(): {
     environmentId ?? ("" as never),
     (settings) => settings.providerInstances ?? {},
   );
+  const { providerModelPreferences } = useEnvironmentModelPreferences(environmentId);
   const options: ModelOption[] = [];
   const snapshots: ServerProvider[] = [];
   const seenBases = new Set<string>();
@@ -122,60 +134,80 @@ function useModelOptions(): {
   // starts the engine on demand: no need for it to be running already.
   const backendId = local.data?.engine.backend ?? "t5engine";
   const gatewayUrl = local.data?.engine.baseUrl ? normalizeBase(local.data.engine.baseUrl) : "";
-  const engineModels = (local.data?.models ?? []).filter((model) => model.runtime === backendId);
-  if (gatewayUrl && engineModels.length > 0) {
+  const localInstanceId = ProviderInstanceId.make("local-models");
+  // Every model on this computer sits under the one "Local models" entry: the chosen engine's
+  // through the gateway (which starts it on demand), then those of other runtimes already running.
+  const localModels: Array<{ readonly id: string; readonly name: string }> = [];
+  const addLocal = (
+    model: { readonly id: string; readonly name: string },
+    slug: string,
+    baseUrl: string,
+  ) => {
+    localModels.push({ id: slug, name: model.name });
+    options.push({
+      key: `local:${slug}`,
+      label: model.name,
+      group: LOCAL_MODELS_PROVIDER_NAME,
+      local: true,
+      logo: modelFamilyLogo(model.id, model.name),
+      instanceId: localInstanceId,
+      slug,
+      target: { baseUrl, model: model.id },
+    });
+  };
+  if (gatewayUrl) {
     seenBases.add(gatewayUrl);
     const backendRuntime = local.data?.runtimes.find((runtime) => runtime.id === backendId);
     if (backendRuntime) seenBases.add(normalizeBase(backendRuntime.baseUrl));
-    const instanceId = ProviderInstanceId.make("local-models");
-    snapshots.push(localRuntimeSnapshot(instanceId, LOCAL_MODELS_PROVIDER_NAME, engineModels));
-    for (const model of engineModels) {
-      options.push({
-        key: `local:gateway:${model.id}`,
-        label: model.name,
-        group: LOCAL_MODELS_PROVIDER_NAME,
-        local: true,
-        logo: modelFamilyLogo(model.id, model.name),
-        instanceId,
-        slug: model.id,
-        target: { baseUrl: gatewayUrl, model: model.id },
-      });
+    // The gateway also runs every GGUF file on llama.cpp while another engine is chosen.
+    const ownToo = local.data?.engine.installed === true;
+    for (const model of (local.data?.models ?? []).filter(
+      (entry) =>
+        (entry.runtime === backendId || (ownToo && entry.runtime === "t5engine")) &&
+        entry.draftOnly !== true,
+    )) {
+      addLocal(model, model.id, gatewayUrl);
     }
   }
   for (const runtime of local.data?.runtimes ?? []) {
     if (!runtime.running || seenBases.has(normalizeBase(runtime.baseUrl))) continue;
     seenBases.add(normalizeBase(runtime.baseUrl));
-    const instanceId = ProviderInstanceId.make(`local-${runtime.id}`);
-    const models = (local.data?.models ?? []).filter((model) => model.runtime === runtime.id);
-    if (models.length === 0) continue;
-    snapshots.push(localRuntimeSnapshot(instanceId, runtime.name, models));
-    for (const model of models) {
-      options.push({
-        key: `local:${runtime.id}:${model.id}`,
-        label: model.name,
-        group: runtime.name,
-        local: true,
-        logo: modelFamilyLogo(model.id, model.name),
-        instanceId,
-        slug: model.id,
-        target: { baseUrl: runtime.baseUrl, model: model.id },
-      });
+    for (const model of (local.data?.models ?? []).filter(
+      (entry) => entry.runtime === runtime.id && entry.draftOnly !== true,
+    )) {
+      addLocal(model, `${runtime.id}/${model.id}`, runtime.baseUrl);
     }
+  }
+  // Shown even without a model, so its engine can be picked (and started) from Chats.
+  if (local.data) {
+    snapshots.push(localRuntimeSnapshot(localInstanceId, LOCAL_MODELS_PROVIDER_NAME, localModels));
   }
   const providers = environmentId ? (providersByEnvironment.get(environmentId) ?? []) : [];
   for (const provider of providers) {
     const config = instances[provider.instanceId]?.config as Record<string, unknown> | undefined;
     const baseUrl = normalizeBase(String(config?.customProviderBaseUrl ?? ""));
-    if (!baseUrl || seenBases.has(baseUrl) || provider.models.length === 0) continue;
-    snapshots.push(provider);
-    const isLocal = /^https?:\/\/(127\.0\.0\.1|\[::1\])/.test(baseUrl);
-    for (const model of provider.models) {
+    // Providers on this computer are local runtimes: they already sit under "Local models".
+    // A local API that is no model runtime (FreeLLMAPI) stays its own entry.
+    const isLocal =
+      /^https?:\/\/(127\.0\.0\.1|\[::1\])/.test(baseUrl) &&
+      (local.data?.runtimes ?? []).some((runtime) =>
+        baseUrl.startsWith(normalizeBase(runtime.baseUrl).replace(/\/v1$/, "")),
+      );
+    if (!baseUrl || seenBases.has(baseUrl) || isLocal || provider.models.length === 0) continue;
+    // Models switched off in Settings stay out of chats, as they do in threads.
+    const hidden = providerModelPreferences[provider.instanceId]?.hiddenModels ?? [];
+    const models = provider.models.filter(
+      (model) => model.isCustom || !hidden.some((slug) => sameModelSlug(slug, model.slug)),
+    );
+    if (!provider.enabled || models.length === 0) continue;
+    snapshots.push({ ...provider, models });
+    for (const model of models) {
       const id = upstreamCustomModelId(model.slug);
       options.push({
         key: `provider:${provider.instanceId}:${id}`,
         label: model.name || id,
         group: provider.displayName ?? String(provider.instanceId),
-        local: isLocal,
+        local: false,
         logo: modelFamilyLogo(id, model.name),
         instanceId: provider.instanceId,
         slug: model.slug,
@@ -256,6 +288,14 @@ function SpeedBadge({ speed }: { readonly speed: number | undefined }) {
   );
 }
 
+/** Saved keys from before every local model sat under "Local models". */
+function migrateTargetKey(key: string | null | undefined): string | null {
+  if (!key) return null;
+  if (key.startsWith("local:gateway:")) return `local:${key.slice("local:gateway:".length)}`;
+  const runtime = /^local:([^:/]+):(.+)$/.exec(key);
+  return runtime ? `local:${runtime[1]}/${runtime[2]}` : key;
+}
+
 /** Outside render: when a chat or message is made. */
 function timestamp(): number {
   return Date.now();
@@ -268,6 +308,11 @@ export function ChatsPage() {
   const { chats, activeId, temporaryByDefault, upsert, setTemporaryByDefault, pending, errors } =
     usePlainChats();
   const active = chats.find((chat) => chat.id === activeId) ?? null;
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const managedPolicy = useManagedPolicy(environmentId);
+  const canAddProvider =
+    canManageProviders && managedPolicy?.limits?.providers?.allowedDrivers?.length !== 0;
+  const [addingProvider, setAddingProvider] = useState(false);
   const [targetKey, setTargetKey] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   // The answer being written lives in the store, so it goes on while this page is closed.
@@ -277,7 +322,7 @@ export function ChatsPage() {
   const poll = useAtomCommand(serverEnvironment.plainChatPoll, { reportFailure: false });
   const stop = useAtomCommand(serverEnvironment.plainChatStop, { reportFailure: false });
 
-  const selectedKey = active?.targetKey ?? targetKey ?? options[0]?.key ?? null;
+  const selectedKey = migrateTargetKey(active?.targetKey ?? targetKey) ?? options[0]?.key ?? null;
   const selected = options.find((option) => option.key === selectedKey) ?? null;
   const temporary = active ? active.temporary === true : temporaryByDefault;
   const selectedEntry = selected
@@ -325,10 +370,6 @@ export function ChatsPage() {
       return;
     }
     const { jobId } = started.value;
-    // Speed is only shown for models on this computer; for an API it says little.
-    const onThisComputer = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/.test(
-      selected.target.baseUrl,
-    );
     store.setPending(chat.id, { jobId, text: "" });
     for (;;) {
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -338,12 +379,15 @@ export function ChatsPage() {
         break;
       }
       const { text: answer, done, error: failure } = result.value;
-      const tokensPerSecond = onThisComputer ? result.value.tokensPerSecond : undefined;
+      const { tokensPerSecond } = result.value;
+      const totalTokens =
+        (result.value.promptTokens ?? 0) + (result.value.completionTokens ?? 0) || undefined;
       if (!done) {
         store.setPending(chat.id, {
           jobId,
           text: answer,
           ...(tokensPerSecond ? { speed: tokensPerSecond } : {}),
+          ...(totalTokens ? { totalTokens } : {}),
         });
         continue;
       }
@@ -354,6 +398,7 @@ export function ChatsPage() {
           content: answer,
           modelLabel: label,
           ...(tokensPerSecond ? { tokensPerSecond } : {}),
+          ...(totalTokens ? { totalTokens } : {}),
         });
       }
       break;
@@ -459,10 +504,7 @@ export function ChatsPage() {
                 ) : (
                   // Codex-style: the label shimmers only while waiting, then the element is gone.
                   <div role="status" className="text-sm text-muted-foreground">
-                    <span className="relative">
-                      {gt`Thinking…`}
-                      <ActivityShimmerOverlay>{gt`Thinking…`}</ActivityShimmerOverlay>
-                    </span>
+                    <ChatThinking chatId={active?.id ?? ""} />
                   </div>
                 )}
                 <AnswerMeta
@@ -513,6 +555,7 @@ export function ChatsPage() {
                       modelOptionsByInstance={modelsByInstance}
                       size="xs"
                       popupAlign="start"
+                      {...(canAddProvider ? { onAddProvider: () => setAddingProvider(true) } : {})}
                       onInstanceModelChange={(instanceId, model) => {
                         const next = options.find(
                           (option) => option.instanceId === instanceId && option.slug === model,
@@ -523,9 +566,20 @@ export function ChatsPage() {
                       }}
                     />
                   ) : (
-                    <span className="px-2 text-xs text-muted-foreground">{gt`No model yet`}</span>
+                    <>
+                      <span className="px-2 text-xs text-muted-foreground">{gt`No model yet`}</span>
+                      {environmentId !== null && canAddProvider ? (
+                        <ComposerControl
+                          size="xs"
+                          aria-label={gt`Add provider`}
+                          onClick={() => setAddingProvider(true)}
+                        >
+                          <PlusIcon className="size-3.5" aria-hidden />
+                        </ComposerControl>
+                      ) : null}
+                    </>
                   )}
-                  {isLocalModelsProvider(selected?.group) ? (
+                  {selected === null || isLocalModelsProvider(selected.group) ? (
                     <LocalRuntimeSwitch compact className="h-6 border-transparent" />
                   ) : null}
                   <ChatEffortControl busy={streaming !== null} />
@@ -586,7 +640,31 @@ export function ChatsPage() {
           </ComposerSurface.Shell>
         </div>
       </div>
+      {addingProvider && environmentId !== null ? (
+        <Suspense fallback={null}>
+          <LazyAddProviderDialog
+            environmentId={environmentId}
+            onClose={() => setAddingProvider(false)}
+          />
+        </Suspense>
+      ) : null}
     </WorkspaceFullPage>
+  );
+}
+
+/** The same moving mark and changing words as a thread's while it thinks. */
+function ChatThinking({ chatId }: { readonly chatId: string }) {
+  const gt = useGT();
+  const mark = useThinkingMark(chatId);
+  const word = useThinkingWord(gt`Thinking…`);
+  return (
+    <span className="inline-flex items-center gap-2">
+      <ThinkingMarkIcon mark={mark} />
+      <span className="relative">
+        {word}
+        <ActivityShimmerOverlay>{word}</ActivityShimmerOverlay>
+      </span>
+    </span>
   );
 }
 

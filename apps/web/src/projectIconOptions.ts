@@ -1,3 +1,4 @@
+import { searchIconNames } from "@t3tools/client-runtime/icon-search";
 import { ProjectMonogramText } from "@t3tools/contracts";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import * as Schema from "effect/Schema";
@@ -204,17 +205,12 @@ const ICON_ALIASES: Readonly<Record<string, string>> = {
 
 export function filterProjectIconNames(query: string): ReadonlyArray<string> {
   const normalized = query.trim().toLowerCase().replaceAll(/\s+/g, "-");
-  if (!normalized) return CATEGORY_ICONS;
-  const matches = new Set<string>(
-    Object.entries(ICON_ALIASES)
-      .filter(([alias]) => alias.includes(normalized))
-      .map(([, name]) => name),
-  );
-  for (const name of lucideIconNames) {
-    if (matches.size >= 60) break;
-    if (name.includes(normalized)) matches.add(name);
-  }
-  return [...matches];
+  const aliased = Object.entries(ICON_ALIASES)
+    .filter(([alias]) => normalized && alias.includes(normalized))
+    .map(([, name]) => name);
+  const found = searchIconNames(lucideIconNames, query);
+  if (found === undefined) return aliased.length > 0 ? aliased : CATEGORY_ICONS;
+  return [...new Set([...aliased, ...found])];
 }
 
 // The server also rejects monograms longer than two graphemes (ProjectCommands.ts).

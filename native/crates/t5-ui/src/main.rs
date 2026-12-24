@@ -49,6 +49,7 @@ fn main() {
                             server::send(server::Request::Send {
                                 thread_id: "probe-missing-thread".into(),
                                 text: "probe".into(),
+                                attachments: serde_json::Value::Null,
                                 model: None,
                             });
                         }
@@ -61,6 +62,7 @@ fn main() {
                             server::send(server::Request::CreateThread {
                                 project_id: project.id.clone(),
                                 text: "probe".into(),
+                                attachments: serde_json::Value::Null,
                                 model: serde_json::json!({
                                     "instanceId": "probe-missing-provider",
                                     "model": "probe-model"

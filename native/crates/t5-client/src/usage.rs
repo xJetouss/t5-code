@@ -81,21 +81,16 @@ pub fn parse_limits(config: &Value) -> Vec<ProviderLimits> {
                     uncapped: window["uncapped"] == true,
                 })
                 .collect();
-            let notice = if limits.get("needsUsageAccess").is_some_and(|v| v == true) {
-                Some("Allow usage access to read this provider's limits.".to_owned())
-            } else {
-                limits.get("unavailable").map(|unavailable| {
-                    unavailable["message"]
-                        .as_str()
-                        .unwrap_or("Limits could not be read.")
-                        .to_owned()
-                })
-            };
+            // Limits that could not be read stay off the page: no "could not be read" notes.
+            let notice = limits
+                .get("needsUsageAccess")
+                .is_some_and(|v| v == true)
+                .then(|| "Allow usage access to read this provider's limits.".to_owned());
             let external = limits.get("externalUsage").and_then(|link| {
                 Some((link["label"].as_str()?.to_owned(), link["url"].as_str()?.to_owned()))
             });
             // Providers that report nothing used and no limit stay off the page.
-            if windows.iter().all(|window| window.uncapped) && notice.is_none() && external.is_none() {
+            if windows.iter().all(|window| window.uncapped) && notice.is_none() {
                 return None;
             }
             Some(ProviderLimits {

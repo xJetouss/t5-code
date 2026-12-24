@@ -55,6 +55,7 @@ import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { AbilitiesView, InstalledSkillsSection } from "./AbilitiesStore";
+import { EngineSetupDialog } from "./EngineSetupDialog";
 import { githubRepoOf, StoreItemIcon, StoreLogoTile, StorePreview } from "./StorePreview";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { EXTRA_CONNECTORS, extraServerName, resolveExtraConnector } from "./marketExtraConnectors";
@@ -188,10 +189,13 @@ function StoreCard(props: {
   readonly busy: boolean;
   readonly onInstall: (env: Record<string, string>) => void;
   readonly onRemove: () => void;
+  /** An engine's setup finished in its own dialog. */
+  readonly onChanged: () => void;
 }) {
   const gt = useGT();
   const resolve = useMessages();
   const { entry } = props;
+  const [settingUp, setSettingUp] = useState(false);
   const [env, setEnv] = useState<Record<string, string>>({});
   const [asking, setAsking] = useState(false);
   const [details, setDetails] = useState(false);
@@ -214,6 +218,15 @@ function StoreCard(props: {
           </DialogPanel>
         </DialogPopup>
       </Dialog>
+      {entry.engine ? (
+        <EngineSetupDialog
+          entry={entry}
+          engine={entry.engine}
+          open={settingUp}
+          onOpenChange={setSettingUp}
+          onInstalled={props.onChanged}
+        />
+      ) : null}
       <button
         type="button"
         aria-label={gt`Details for ${{ name: entry.name }}`}
@@ -236,7 +249,7 @@ function StoreCard(props: {
                 {gt`Installed`}
               </Badge>
             ) : null}
-            {entry.url ? <Badge variant="outline">{gt`Hosted`}</Badge> : null}
+            {entry.url && !entry.engine ? <Badge variant="outline">{gt`Hosted`}</Badge> : null}
             <Button
               size="icon-xs"
               variant="ghost"
@@ -268,7 +281,11 @@ function StoreCard(props: {
               {gt`Remove`}
             </Button>
           ) : null}
-          {entry.manual ? (
+          {entry.engine ? (
+            <Button size="xs" disabled={props.busy} onClick={() => setSettingUp(true)}>
+              {props.installed ? gt`Projects` : gt`Set up`}
+            </Button>
+          ) : entry.manual ? (
             <Button size="xs" variant="outline" onClick={() => openLink(entry.homepage)}>
               {gt`Setup guide`}
             </Button>
@@ -675,6 +692,7 @@ export function McpStoreSettingsPanel() {
                     installed={isInstalled(entry.id)}
                     busy={busy}
                     onInstall={(env) => installEntry(entry, env)}
+                    onChanged={() => query.refresh()}
                     onRemove={() => {
                       if (environmentId === null) return;
                       const id = MCP_CATALOG.some((candidate) => candidate.id === entry.id)

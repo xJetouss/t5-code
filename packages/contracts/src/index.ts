@@ -77,6 +77,7 @@ export * from "./resourceTelemetry.ts";
 export * from "./mcpStore.ts";
 export * from "./skillCatalog.ts";
 export * from "./localModels.ts";
+export * from "./composerDrafts.ts";
 export * from "./rpc.ts";
 export * from "./worktreeSetup.ts";
 export * from "./secretRequest.ts";

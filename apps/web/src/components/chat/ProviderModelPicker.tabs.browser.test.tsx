@@ -95,7 +95,9 @@ it("shows one model list after switching to a provider without models", async ()
   await vi.waitFor(() => {
     expect(document.querySelectorAll('[role="option"]').length).toBe(0);
   });
-  await expect.element(page.getByRole("button", { name: "Get models in Settings" })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Download one or choose the folder yours are in" }))
+    .toBeVisible();
 });
 
 /** At most one list is mounted, and the rows on screen are exactly `models`, in order. */

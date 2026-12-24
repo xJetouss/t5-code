@@ -100,6 +100,54 @@ export function t5Root(): string {
 }
 
 export const modelsDir = () => NodePath.join(t5Root(), "models");
+
+/**
+ * Moves where new models (and the engine) go. Models already downloaded stay where they are;
+ * the old folder is still searched, so they keep working.
+ */
+export function setT5Root(folder: string): void {
+  NodeFS.mkdirSync(folder, { recursive: true });
+  let saved: Record<string, unknown> = {};
+  try {
+    saved = JSON.parse(NodeFS.readFileSync(STATE_FILE, "utf8")) as Record<string, unknown>;
+  } catch {}
+  const previous = t5Root();
+  if (previous !== folder) {
+    const earlier = Array.isArray(saved.earlierRoots) ? saved.earlierRoots : [];
+    saved.earlierRoots = [...new Set([...earlier, previous])].filter(
+      (path): path is string => typeof path === "string" && path !== folder,
+    );
+  }
+  saved.root = folder;
+  NodeFS.mkdirSync(NodePath.dirname(STATE_FILE), { recursive: true });
+  NodeFS.writeFileSync(STATE_FILE, JSON.stringify(saved, null, 2));
+  rootCache = folder;
+  invalidateEngineModels();
+}
+
+/** Folders T5 used before the folder was moved. */
+function earlierRoots(): ReadonlyArray<string> {
+  try {
+    const saved = JSON.parse(NodeFS.readFileSync(STATE_FILE, "utf8")) as {
+      earlierRoots?: unknown;
+    };
+    return Array.isArray(saved.earlierRoots)
+      ? saved.earlierRoots.filter((path): path is string => typeof path === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+const earlierModelDirs = () => earlierRoots().map((root) => NodePath.join(root, "models"));
+
+/**
+ * Speculative-decoding helpers (MTP heads, DFlash/DSpark drafters, EAGLE, Medusa) ship as GGUF
+ * files next to the real weights, but are no chat model of their own.
+ */
+export function isDraftModelFile(name: string): boolean {
+  return /(^|[\\/])(mtp|dflash|dspark|draft|drafter|eagle\d*|medusa)[-_.]/i.test(name);
+}
 const engineDir = () => NodePath.join(t5Root(), "engine");
 
 function findFile(root: string, name: string, depth = 3): string | null {
@@ -125,8 +173,11 @@ function findFile(root: string, name: string, depth = 3): string | null {
 /** llama-server: T5's own copy, then T5_LLAMA_SERVER, then one on the PATH. */
 function enginePath(): string | null {
   const exe = IS_WINDOWS ? "llama-server.exe" : "llama-server";
-  const own = findFile(engineDir(), exe);
-  if (own) return own;
+  // The engine stays where it was installed when the folder moves.
+  for (const dir of [engineDir(), ...earlierRoots().map((root) => NodePath.join(root, "engine"))]) {
+    const own = findFile(dir, exe);
+    if (own) return own;
+  }
   const fromEnv = process.env.T5_LLAMA_SERVER;
   if (fromEnv && NodeFS.existsSync(fromEnv)) return fromEnv;
   for (const dir of (process.env.PATH ?? "").split(NodePath.delimiter)) {
@@ -314,6 +365,7 @@ export interface EngineModel {
 function modelRoots(): ReadonlyArray<readonly [string, string]> {
   return [
     [modelsDir(), "T5"],
+    ...earlierModelDirs().map((dir) => [dir, "T5"] as const),
     [NodePath.join(home, ".lmstudio", "models"), "LM Studio"],
     [NodePath.join(home, ".cache", "lm-studio", "models"), "LM Studio"],
     [NodePath.join(home, "jan", "models"), "Jan"],
@@ -321,11 +373,18 @@ function modelRoots(): ReadonlyArray<readonly [string, string]> {
   ];
 }
 
-let modelsCache: { readonly at: number; readonly models: ReadonlyArray<EngineModel> } | undefined;
+let modelsCache:
+  | {
+      readonly at: number;
+      readonly models: ReadonlyArray<EngineModel>;
+      readonly drafts: ReadonlyArray<string>;
+    }
+  | undefined;
 
 export function engineModels(): ReadonlyArray<EngineModel> {
   if (modelsCache && Date.now() - modelsCache.at < 5000) return modelsCache.models;
   const found = new Map<string, EngineModel>();
+  const drafts: string[] = [];
   for (const [root, source] of modelRoots()) {
     const walk = (dir: string, level: number) => {
       if (level > 5 || found.size > 400) return;
@@ -342,6 +401,10 @@ export function engineModels(): ReadonlyArray<EngineModel> {
           continue;
         }
         if (!/\.gguf$/i.test(entry.name) || /mmproj|\.part$/i.test(entry.name)) continue;
+        if (isDraftModelFile(entry.name)) {
+          drafts.push(path);
+          continue;
+        }
         const shard = /-(\d{5})-of-(\d{5})\.gguf$/i.exec(entry.name);
         if (shard && shard[1] !== "00001") continue;
         let size = 0;
@@ -371,8 +434,21 @@ export function engineModels(): ReadonlyArray<EngineModel> {
     walk(root, 0);
   }
   const models = [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
-  modelsCache = { at: Date.now(), models };
+  modelsCache = { at: Date.now(), models, drafts };
   return models;
+}
+
+/** Drafter files on disk without the model they speed up: shown so they can be deleted. */
+export function engineDraftFiles(): ReadonlyArray<EngineModel> {
+  engineModels();
+  return (modelsCache?.drafts ?? []).flatMap((path) => {
+    try {
+      const id = NodePath.basename(path).replace(/\.gguf$/i, "");
+      return [{ id, path, sizeBytes: NodeFS.statSync(path).size, source: "T5" }];
+    } catch {
+      return [];
+    }
+  });
 }
 
 export function invalidateEngineModels(): void {
@@ -690,15 +766,64 @@ export function setBackendLauncher(
   backendLauncher = launcher;
 }
 
+/** Model ids a runtime is known to serve while it is not running (set by LocalModels). */
+let backendModelHint: ((id: string) => ReadonlyArray<string>) | null = null;
+export function setBackendModelHint(hint: (id: string) => ReadonlyArray<string>): void {
+  backendModelHint = hint;
+}
+
+/** The last model list each runtime answered with, so a cold runtime still lists its models. */
+const knownBackendModels = new Map<string, ReadonlyArray<string>>();
+
+async function backendAnswers(origin: string): Promise<boolean> {
+  try {
+    const reply = await fetch(`${origin}/v1/models`, { signal: AbortSignal.timeout(1500) });
+    if (!reply.ok) return reply.status < 500;
+    const ids = list((record(await reply.json()) as { data?: unknown }).data)
+      .map((entry) => String(record(entry).id ?? ""))
+      .filter((id) => id.length > 0);
+    if (ids.length > 0 && backend) knownBackendModels.set(backend.id, ids);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+function list(value: unknown): ReadonlyArray<unknown> {
+  return Array.isArray(value) ? value : [];
+}
+
 /** Passes a request through to the chosen runtime unchanged, starting the runtime first. */
 async function proxyToBackend(
   target: Backend,
   request: NodeHttp.IncomingMessage,
   response: NodeHttp.ServerResponse,
   url: URL,
+  read: Buffer | null,
 ): Promise<void> {
-  const body = request.method === "POST" ? await readBody(request) : Buffer.alloc(0);
-  await backendLauncher?.(target.id, target.origin).catch(() => false);
+  const body = read ?? (request.method === "POST" ? await readBody(request) : Buffer.alloc(0));
+  const isModelList =
+    request.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/models");
+  if (isModelList && !(await backendAnswers(target.origin))) {
+    // A slow runtime (Strata loads for minutes) keeps starting; the list answers from what it
+    // served before, so providers stay ready and the first message waits for the engine instead.
+    const launch = backendLauncher?.(target.id, target.origin).catch(() => false);
+    const ids = knownBackendModels.get(target.id) ?? backendModelHint?.(target.id) ?? [];
+    if (ids.length > 0) {
+      sendJson(response, 200, {
+        object: "list",
+        data: ids.map((id) => ({ id, object: "model", owned_by: `t5 (${target.id}, starting)` })),
+      });
+      return;
+    }
+    await launch;
+  } else {
+    await backendLauncher?.(target.id, target.origin).catch(() => false);
+  }
   const origin = new URL(target.origin);
   const path = url.pathname.startsWith("/v1") ? url.pathname : `/v1${url.pathname}`;
   const upstream = NodeHttp.request(
@@ -742,26 +867,63 @@ function findModel(id: string): EngineModel | null {
   );
 }
 
+/** GGUF files llama.cpp runs, listed next to another engine's models. */
+function ownModelEntries(): ReadonlyArray<Record<string, unknown>> {
+  return engineModels().map((model) => {
+    const info = readGguf(model.path);
+    return {
+      id: model.id,
+      object: "model",
+      owned_by: `t5 (${model.source})`,
+      ...(info?.contextLength ? { context_length: info.contextLength } : {}),
+    };
+  });
+}
+
+/** A GGUF file named exactly, which llama.cpp serves even while another engine is chosen. */
+function ownModelNamed(id: string): EngineModel | null {
+  if (!id || enginePath() === null) return null;
+  const lower = id.toLowerCase();
+  return engineModels().find((model) => model.id.toLowerCase() === lower) ?? null;
+}
+
 async function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
   const isHealth = url.pathname === "/health" || url.pathname === "/";
-  if (backend && !isHealth) {
-    await proxyToBackend(backend, request, response, url);
-    return;
-  }
-  if (request.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/models")) {
+  const isModelList =
+    request.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/models");
+  if (backend && isModelList && enginePath() !== null && engineModels().length > 0) {
+    const target = backend;
+    const theirs = (await backendAnswers(target.origin))
+      ? (knownBackendModels.get(target.id) ?? [])
+      : (knownBackendModels.get(target.id) ?? backendModelHint?.(target.id) ?? []);
+    const own = ownModelEntries();
+    const ownIds = new Set(own.map((entry) => String(entry.id).toLowerCase()));
     sendJson(response, 200, {
       object: "list",
-      data: engineModels().map((model) => {
-        const info = readGguf(model.path);
-        return {
-          id: model.id,
-          object: "model",
-          owned_by: `t5 (${model.source})`,
-          ...(info?.contextLength ? { context_length: info.contextLength } : {}),
-        };
-      }),
+      data: [
+        ...theirs
+          .filter((id) => !ownIds.has(id.toLowerCase()))
+          .map((id) => ({ id, object: "model", owned_by: `t5 (${target.id})` })),
+        ...own,
+      ],
     });
+    return;
+  }
+  let body: Buffer | null = null;
+  let modelId = "";
+  if (backend && request.method === "POST") {
+    body = await readBody(request);
+    try {
+      modelId = String((JSON.parse(body.toString("utf8")) as { model?: unknown }).model ?? "");
+    } catch {}
+  }
+  if (backend && !isHealth && (body === null || ownModelNamed(modelId) === null)) {
+    await proxyToBackend(backend, request, response, url, body);
+    return;
+  }
+  if (isModelList) {
+    sendJson(response, 200, { object: "list", data: ownModelEntries() });
     return;
   }
   if (request.method === "GET" && (url.pathname === "/health" || url.pathname === "/")) {
@@ -772,11 +934,12 @@ async function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.Serv
     sendJson(response, 404, { error: { message: "Not found" } });
     return;
   }
-  const body = await readBody(request);
-  let modelId = "";
-  try {
-    modelId = String((JSON.parse(body.toString("utf8")) as { model?: unknown }).model ?? "");
-  } catch {}
+  if (body === null) {
+    body = await readBody(request);
+    try {
+      modelId = String((JSON.parse(body.toString("utf8")) as { model?: unknown }).model ?? "");
+    } catch {}
+  }
   const model = modelId ? findModel(modelId) : (running?.model ?? engineModels()[0] ?? null);
   if (!model) {
     sendJson(response, 404, { error: { message: `Local models has no model named ${modelId}.` } });

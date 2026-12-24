@@ -329,6 +329,7 @@ function layerBackgroundPolicy(shouldRunScopeWork: (scope: BackgroundScope) => b
   return Layer.succeed(
     BackgroundPolicy.BackgroundPolicy,
     BackgroundPolicy.BackgroundPolicy.of({
+      requestHostPowerSample: Effect.void,
       reportClientActivity: () => Effect.void,
       removeRpcClient: () => Effect.void,
       snapshot: Effect.succeed({

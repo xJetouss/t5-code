@@ -8,36 +8,6 @@ const avatar = (owner: string) => `https://github.com/${owner}.png?size=96`;
 
 export const EXTRA_CONNECTORS: ReadonlyArray<McpCatalogEntry> = [
   {
-    id: "unity",
-    name: "Unity",
-    description:
-      "Control the Unity editor: scenes, GameObjects, components, tests and the console. Add the Unity package from Package Manager (git URL in the guide), then open Tools > MCP Unity and click Configure.",
-    category: "design",
-    manual: true,
-    logo: "unity",
-    homepage: "https://github.com/CoderGamester/mcp-unity",
-  },
-  {
-    id: "unity-mcp",
-    name: "Unity MCP (AI Game Developer)",
-    description:
-      "Alternative Unity bridge with runtime tools. Install the Unity plugin from the releases page; it sets up its server for you.",
-    category: "design",
-    manual: true,
-    logo: "unity",
-    homepage: "https://github.com/IvanMurzak/Unity-MCP",
-  },
-  {
-    id: "unreal",
-    name: "Unreal Engine",
-    description:
-      "Spawn actors, edit Blueprints and drive the Unreal editor. Copy the UnrealMCP plugin into your project, then run its Python server with uv (steps in the guide).",
-    category: "design",
-    manual: true,
-    logo: "unrealengine",
-    homepage: "https://github.com/chongdashu/unreal-mcp",
-  },
-  {
     id: "roblox-studio",
     name: "Roblox Studio",
     description: "Let agents read and edit places in Roblox Studio (installer in the guide).",

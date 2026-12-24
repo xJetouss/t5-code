@@ -5,7 +5,13 @@
 // from each tier. Strata (MIT) and Magnitude (Apache-2.0) do that tiering themselves for large and
 // mixture-of-experts models; T5 talks to them over their OpenAI-compatible APIs and uses no code of
 // theirs. Downloads go through Ollama. Plain chats send messages straight to a model, no agent.
-import { basaltDir, canInstallRuntime, installRuntime, launchRuntime } from "./Runtimes.ts";
+import {
+  basaltDir,
+  canInstallRuntime,
+  installRuntime,
+  launchRuntime,
+  strataModelNames,
+} from "./Runtimes.ts";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -42,14 +48,19 @@ import {
 } from "./HuggingFace.ts";
 import {
   ENGINE_BASE_URL,
+  engineDraftFiles,
   engineModels,
+  invalidateEngineModels,
+  modelsDir,
   engineStatus,
   gatewayAlive,
   installEngine,
   readGguf,
   setBackendLauncher,
+  setBackendModelHint,
   setEngineBackend,
   setEngineHardwareSource,
+  setT5Root,
   startEngineGateway,
 } from "./T5Engine.ts";
 
@@ -322,6 +333,11 @@ const RUNTIMES: ReadonlyArray<RuntimeSpec> = [
 setBackendLauncher((id, origin) =>
   launchRuntime(id, origin, RUNTIMES.find((runtime) => runtime.id === id)?.installPaths ?? []),
 );
+setBackendModelHint((id) =>
+  id === "strata"
+    ? strataModelNames(RUNTIMES.find((runtime) => runtime.id === id)?.installPaths ?? [])
+    : [],
+);
 
 async function getJson(url: string, timeoutMs = 1500): Promise<unknown> {
   const controller = new AbortController();
@@ -520,14 +536,38 @@ function strataInstalledModels(): ReadonlyArray<RawModel> {
 }
 
 /**
- * Whether Strata's engine runs this model. Strata ships engines for a few model families only
- * (Qwen3.5/3.6 MoE, DeepSeek V3/V4, Inkling, Hunyuan, Kimi, MiniMax, GLM-4, Ornith, Gemma 3/4);
- * anything else has to run on llama.cpp, Ollama or LM Studio.
+ * Strata only runs the families in its custom_models.FAMILY_TAGS (Qwen3.8-Flash-Next, Qwen3.6 and
+ * Qwen4 35B-A3B, Ornith, HY-4 Flash, Inkling-2, Ling-3.2); DeepSeek, Gemma, GLM and the rest need
+ * llama.cpp, Ollama or LM Studio.
  */
 function runsOnStrata(name: string): boolean {
-  return /qwen[-_ ]?3[._-]?[5-9]|qwen3(5|6)moe|qwen3[-_.]?next|deepseek|inkling|hunyuan|\bhy[-_]?4|kimi|minimax|glm[-_]?4|ornith|gemma[-_]?[34]/i.test(
+  return /qwen[-_ .]?3[._-]?8[-_ .]?flash|flash[-_ .]?next|qwen[-_ .]?3[._-]?6[-_ .]?35b|qwen[-_ .]?4[-_ .]?35b|ornith|hy[-_ .]?4[-_ .]?flash|hy_v4_flash|inkling[-_ .]?2|\bling[-_ .]?3[._-]?2|qwen4exp|qwen35moe|bailing_moe_v3/i.test(
     name,
   );
+}
+
+/** Lower case without separators, to compare model names across runtimes. */
+function squash(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * A catalog model is installed when a runtime holds a model with its name, e.g. the Ollama tag
+ * qwen3:8b as LM Studio's qwen/qwen3-8b or the file Qwen3-8B-Q4_K_M.gguf.
+ */
+function catalogNameInstalled(
+  entry: { readonly id: string; readonly hfRepo?: string | undefined },
+  installedNames: ReadonlyArray<string>,
+): boolean {
+  const repoName = entry.hfRepo
+    ?.split("/")
+    .pop()
+    ?.replace(/-gguf$/i, "");
+  const keys = [entry.id.replace(/:latest$/i, ""), repoName]
+    .filter((key): key is string => Boolean(key))
+    .map(squash)
+    .filter((key) => key.length >= 5);
+  return keys.some((key) => installedNames.some((name) => name.includes(key)));
 }
 
 function installed(spec: RuntimeSpec): boolean {
@@ -984,6 +1024,24 @@ async function download(id: string): Promise<LocalModelActionResult> {
       runtimeId === "basalt" ? "Basalt is installed" : "The installer is open",
     );
   }
+  // "delete:<runtime>:<model id>": removes an installed model from this computer.
+  if (id.startsWith("delete:")) {
+    const rest = id.slice("delete:".length);
+    const colon = rest.indexOf(":");
+    if (colon < 0) return { ok: false, message: "Unknown model." };
+    return deleteModel(rest.slice(0, colon), rest.slice(colon + 1));
+  }
+  // "folder:<path>": new models and the engine go into this folder from now on.
+  if (id.startsWith("folder:")) {
+    const folder = id.slice("folder:".length).trim();
+    if (!NodePath.isAbsolute(folder)) return { ok: false, message: "Choose a full folder path." };
+    try {
+      setT5Root(folder);
+    } catch (error) {
+      return { ok: false, message: `That folder can't be used: ${String(error)}` };
+    }
+    return { ok: true, message: `New models now go to ${NodePath.join(folder, "models")}.` };
+  }
   // "use:<id>": the T5 Engine provider now runs on that runtime (t5engine: its own llama.cpp).
   if (id.startsWith("use:")) {
     const runtimeId = id.slice("use:".length);
@@ -1196,6 +1254,23 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
       loaded: engine.loadedModel === file.id,
       plan: planTiers(sizeGb, hardware, planId),
       strataSupported: runsOnStrata(`${file.id} ${info?.architecture ?? ""}`),
+      deletable: true,
+    });
+  }
+  for (const file of engineDraftFiles()) {
+    const sizeGb = round1(file.sizeBytes / GB);
+    models.push({
+      id: file.id,
+      name: file.id,
+      runtime: "t5engine",
+      sizeGb,
+      parameters: null,
+      quantization: null,
+      loaded: false,
+      plan: planTiers(sizeGb, hardware, file.id),
+      strataSupported: false,
+      deletable: true,
+      draftOnly: true,
     });
   }
   const seenOrigins = new Set<string>();
@@ -1256,10 +1331,14 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
         loaded: model.loaded,
         plan: planTiers(sizeGb, hardware, model.id),
         strataSupported: spec.id === "strata" || runsOnStrata(model.id),
+        deletable: spec.id === "ollama" || spec.id === "strata",
       });
     }
   }
   const installedIds = new Set(models.filter((m) => m.runtime === "ollama").map((m) => m.id));
+  const installedNames = models
+    .filter((model) => model.draftOnly !== true)
+    .map((model) => squash(`${model.id} ${model.name}`));
   const enginePaths = engineModels().map((file) => file.path.toLowerCase());
   const memory = (hardware.vramGb ?? 0) + hardware.ramGb * 0.6;
   const catalog: LocalCatalogModel[] = CATALOG.map((entry) => {
@@ -1271,7 +1350,8 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
       installed:
         installedIds.has(entry.id) ||
         installedIds.has(`${entry.id}:latest`) ||
-        (folder !== null && enginePaths.some((path) => path.startsWith(folder))),
+        (folder !== null && enginePaths.some((path) => path.startsWith(folder))) ||
+        catalogNameInstalled(entry, installedNames),
       plan,
       recommended: false,
       maxContextTokens: maxContext(entry.sizeGb, hardware, entry.contextTokens),
@@ -1311,6 +1391,7 @@ interface ChatJob {
   tokens: number;
   /** Exact count from the server's usage block, when it sends one. */
   reportedTokens?: number;
+  promptTokens?: number;
   /** The engine's own decode speed (llama.cpp timings), when it sends one. */
   reportedSpeed?: number;
   controller: AbortController;
@@ -1433,6 +1514,8 @@ function startChat(
         }
         const completionTokens = num(record(chunk.usage).completion_tokens);
         if (completionTokens) job.reportedTokens = completionTokens;
+        const promptTokens = num(record(chunk.usage).prompt_tokens);
+        if (promptTokens) job.promptTokens = promptTokens;
         const predicted = num(record(chunk.timings).predicted_per_second);
         if (predicted) job.reportedSpeed = predicted;
       };
@@ -1520,7 +1603,124 @@ function pollChat(jobId: string): PlainChatPollResult {
     done: job.done,
     ...(job.error ? { error: job.error } : {}),
     ...(speed > 0 ? { tokensPerSecond: round1(speed) } : {}),
+    ...(job.promptTokens ? { promptTokens: job.promptTokens } : {}),
+    ...(tokens > 0 ? { completionTokens: tokens } : {}),
   };
+}
+
+/** Deletes a split model's parts too, and the folder T5 downloaded it into once it is empty. */
+function deleteModelFile(path: string): void {
+  const shard = /-(\d{5})-of-(\d{5})\.gguf$/i.exec(path);
+  const parts = shard
+    ? Array.from({ length: Number(shard[2]) }, (_, index) =>
+        path.replace(/-(\d{5})-of-/, `-${String(index + 1).padStart(5, "0")}-of-`),
+      )
+    : [path];
+  for (const part of parts) NodeFS.rmSync(part, { force: true });
+  const folder = NodePath.dirname(path);
+  const inT5 = NodePath.relative(modelsDir(), folder);
+  if (inT5 && !inT5.startsWith("..") && !NodePath.isAbsolute(inT5)) {
+    try {
+      if (NodeFS.readdirSync(folder).length === 0) NodeFS.rmdirSync(folder);
+    } catch {}
+  }
+}
+
+async function deleteModel(runtime: string, modelId: string): Promise<LocalModelActionResult> {
+  try {
+    if (runtime === "t5engine") {
+      const file = [...engineModels(), ...engineDraftFiles()].find((entry) => entry.id === modelId);
+      if (!file) return { ok: false, message: "That model is no longer there." };
+      deleteModelFile(file.path);
+      invalidateEngineModels();
+      return { ok: true, message: `${modelId} is deleted.` };
+    }
+    if (runtime === "ollama") {
+      const ollama = RUNTIMES.find((spec) => spec.id === "ollama")!;
+      await ensureLocalService(`${ollama.origin}/v1`);
+      const response = await fetch(`${ollama.origin}/api/delete`, {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: modelId }),
+      });
+      return response.ok
+        ? { ok: true, message: `${modelId} is deleted.` }
+        : { ok: false, message: `Ollama answered ${response.status}.` };
+    }
+    if (runtime === "strata") return deleteStrataModel(modelId);
+  } catch (error) {
+    return { ok: false, message: `${modelId} could not be deleted: ${String(error)}` };
+  }
+  return { ok: false, message: "Delete this model in its own app." };
+}
+
+/** A Strata model: its run config, start script and log, and the weights the config names. */
+function deleteStrataModel(modelId: string): LocalModelActionResult {
+  let removed = false;
+  for (const folder of MODEL_FOLDERS.strata ?? []) {
+    let names: string[] = [];
+    try {
+      names = NodeFS.readdirSync(folder);
+    } catch {
+      continue;
+    }
+    for (const name of names.filter((entry) => /^strata-.+\.json$/i.test(entry))) {
+      const path = NodePath.join(folder, name);
+      let config: Record<string, unknown>;
+      try {
+        config = record(JSON.parse(NodeFS.readFileSync(path, "utf8")));
+      } catch {
+        continue;
+      }
+      const id = str(config.model_name) ?? name.replace(/^strata-|\.json$/gi, "");
+      if (id.toLowerCase() !== modelId.toLowerCase()) continue;
+      const weights = list(config.args).find(
+        (arg): arg is string => typeof arg === "string" && /\.(gguf|strata)$/i.test(arg),
+      );
+      if (weights && NodeFS.existsSync(weights)) deleteModelFile(weights);
+      const stem = name.replace(/^strata-|\.json$/gi, "");
+      for (const extra of [name, `${name}.bak`, `strata-${stem}.log`, `run-${stem}.bat`]) {
+        NodeFS.rmSync(NodePath.join(folder, extra), { force: true });
+      }
+      removed = true;
+    }
+  }
+  // A model file in Strata's models folder without a run config.
+  if (!removed) {
+    for (const dir of strataDataDirs()) {
+      const file = modelFilesInWithPath(NodePath.join(dir, "models")).find(
+        (entry) => entry.id.toLowerCase() === modelId.toLowerCase(),
+      );
+      if (file) {
+        deleteModelFile(file.path);
+        removed = true;
+      }
+    }
+  }
+  return removed
+    ? { ok: true, message: `${modelId} is deleted.` }
+    : { ok: false, message: "That model is no longer there." };
+}
+
+function modelFilesInWithPath(root: string): ReadonlyArray<{ id: string; path: string }> {
+  const found: Array<{ id: string; path: string }> = [];
+  const walk = (dir: string, level: number) => {
+    if (level > 4) return;
+    let entries: NodeFS.Dirent[];
+    try {
+      entries = NodeFS.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const path = NodePath.join(dir, entry.name);
+      if (entry.isDirectory()) walk(path, level + 1);
+      else if (/\.(gguf|strata)$/i.test(entry.name))
+        found.push({ id: entry.name.replace(/\.(gguf|strata)$/i, ""), path });
+    }
+  };
+  walk(root, 0);
+  return found;
 }
 
 function stopChat(jobId: string): LocalModelActionResult {

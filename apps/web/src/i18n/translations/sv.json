@@ -482,19 +482,7 @@
   "a5d0450a81e31cfa": "Klistra in hemligheten",
   "5b9acf8a434c232e": "Sparad säkert och hålls privat",
   "383ec0d25615ca90": ["Använd en 1Password-referens som ", ["example"], "."],
-  "6e0ac92f285866e9": ["Inte tillgängligt på den här servern: ", ["hint"]],
-  "a033a865a7861bfe": ["Autentiserad som ", ["account"], " · ", ["detail"]],
-  "c0012a8eed24d513": ["Autentiserad som ", ["account"]],
-  "2dd1b3ac133792fd": ["Autentiserad · ", ["detail"]],
   "ba513bd51a61d626": "Autentiserad",
-  "c00323370f90cbca": ["Tillgänglig. ", ["hint"]],
-  "42ea98e35c9634c1": ["Alla värdar för ", ["provider"], " är avstängda."],
-  "b614bcadc63db44f": [
-    "Inte autentiserad på den här servern. Logga in med verktyget ",
-    ["tool"],
-    " på servervärden eller spara en token här."
-  ],
-  "98ab3de98919a4ea": ["Kunde inte verifiera ", ["provider"], ". ", ["detail"]],
   "449bdf8b5897d197": [
     [
       "count",
@@ -2670,6 +2658,12 @@
   "b069ded57ef01684": "Granska introduktionstexterna",
   "01f591cca48d38b4": "Uppgradera redigeraren till nya API:et",
   "10205cfa484b5416": "Ta reda på varför sidofältet hoppar när fönstret ändrar storlek i delad vy",
+  "cbf47c59b0ae22c4": "Inloggad",
+  "a41f942a5d5544d7": "Kräver inloggning",
+  "c7b3ae5f93e6f973": "Andra servrar",
+  "e68dd637d9cfef4e": "MCP-gatewayen är avstängd, så du kan inte logga in här.",
+  "ebdbdde697bb064d": "MCP-gatewayen är avstängd, så agenter använder inte de här inloggningarna.",
+  "8fe865d8891b046f": "MCP-gatewayen är avstängd. Slå på den i Labs för att använda inloggningar här.",
   "d6064ab3de2ceb9b": "Glöm det här sändningsförsöket?",
   "95f6e6eb39eb739a": "Leveransen har inte bekräftats. Det ursprungliga meddelandet kan fortfarande komma fram.",
   "5862b59a59f2ffb3": "Ditt utkast finns kvar här. Om du glömmer det här försöket startar en ny sidochatt nästa gång du skickar meddelandet.",
@@ -2930,9 +2924,6 @@
     ["provider"],
     " är inte autentiserad. Öppna inställningarna för versionshantering för hjälp med konfigurationen."
   ],
-  "34edf13e0fbde802": "Ange en projektsökväg.",
-  "4959f93cc44b0b17": "Sökvägar i Windows-stil stöds bara i Windows-miljöer.",
-  "f1d1686e9329c118": "Relativa sökvägar kräver ett aktivt projekt i den här miljön.",
   "52e0f2acd8eefc92": "Bifogad bild",
   "a9406cb603a18154": "Bifogade bilder",
   "d18a37db2d462005": ["Fil: ", ["name"]],
@@ -3099,25 +3090,7 @@
   "5906e2d9c2a37c35": ["”", ["name"], "” överskrider gränsen på ", ["size"], " för bilagor."],
   "b4761d662bed1fc9": "Det går inte att forka från det senaste svaret.",
   "7a852a806bf97a90": "Kunde inte nå den miljön via T3 Connect med det här kontot.",
-  "2cab5cc58b8bf952": "Versionerna av enhetsverktygen har inte kontrollerats.",
   "faf9a54c3da0cfa0": "Enhetshubb",
-  "dd60f32ec278b01d": "Agentverktyg",
-  "59d37f458cb2ba37": "inga",
-  "6953d289ea04ff15": [
-    ["name"],
-    ": installerad ",
-    ["installed"],
-    "; krävs ",
-    ["required"],
-    "; körs ",
-    ["running"],
-    "."
-  ],
-  "ad0ab5d36745a22b": [["name"], ": installerad ", ["installed"], "; krävs ", ["required"], "."],
-  "805d4132c9755233": "Versionerna har inte kontrollerats. Återanslut värden och kontrollera versionerna.",
-  "ee8f10f9673d9aa2": "Uppdatering väntar. Nödvändiga verktyg installeras automatiskt nästa gång de används. Värden behöver nätverksåtkomst; en äldre installation används inte som reserv.",
-  "97ecf466ac79272d": "Nödvändiga verktyg installeras automatiskt när de behövs. Att kontrollera versioner installerar eller startar ingenting.",
-  "6f99299bcc321604": "Den här miljöns T3-server väljer versioner av enhetsverktygen för sig själv och sina SSH-värdar. Uppdatera den servern för att få nyare verktygsversioner; att bara uppdatera webbläsaren eller mobilappen uppdaterar inte en fjärrserver.",
   "eb6ece736b73c30b": "Ingen DPoP-signerare finns för att auktorisera miljöbegäran.",
   "1cc3606699b32265": "Kunde inte skapa auktoriseringsbeviset för miljöbegäran.",
   "80f2e896f90df81a": "Miljön är inte ansluten.",
@@ -3173,142 +3146,11 @@
   "773c05ddfc6e1fd3": "Grenen är uppdaterad. Ingen åtgärd behövs.",
   "4ff099da295322ea": "Worktree är ren. Gör ändringar innan du committar.",
   "3185100fcff5e9b5": "Commit är inte tillgängligt just nu.",
-  "208b09bf47d09af2": "Frånkopplat HEAD: checka ut en gren innan du pushar.",
-  "4c0ada2e443d6ec8": "Committa eller stasha lokala ändringar innan du pushar.",
   "967be4590b4e8cee": "Grenen ligger efter upstream. Pulla/rebasa innan du pushar.",
   "2f6451d740159f3f": "Lägg till en ”origin”-remote innan du pushar.",
   "ab6c5c4ec7614435": "Push är inte tillgängligt just nu.",
-  "e0080dcb2944e8cd": ["Visa ", ["shortLabel"], " är inte tillgängligt just nu."],
-  "c078adba3169f37a": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": "Frånkopplat HEAD: checka ut en gren innan du skapar en ändringsbegäran.",
-        "mr": "Frånkopplat HEAD: checka ut en gren innan du skapar en MR.",
-        "other": ["Frånkopplat HEAD: checka ut en gren innan du skapar ", ["changeRequest"], "."],
-        "pr": "Frånkopplat HEAD: checka ut en gren innan du skapar en PR."
-      }
-    ]
-  ],
-  "4fd533f92a56594a": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": "Lägg till en fjärr som heter ”origin” innan du skapar en ändringsbegäran.",
-        "mr": "Lägg till en fjärr som heter ”origin” innan du skapar en MR.",
-        "other": ["Lägg till en fjärr som heter ”origin” innan du skapar ", ["changeRequest"], "."],
-        "pr": "Lägg till en fjärr som heter ”origin” innan du skapar en PR."
-      }
-    ]
-  ],
-  "9e63c7a3ca9ae59d": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": "Inga lokala commits att ta med i en ändringsbegäran.",
-        "mr": "Inga lokala commits att ta med i en MR.",
-        "other": ["Inga lokala commits att ta med i ", ["changeRequest"], "."],
-        "pr": "Inga lokala commits att ta med i en PR."
-      }
-    ]
-  ],
-  "4fcad24f8b86e331": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": "Grenen ligger efter upstream. Gör pull/rebase innan du skapar en ändringsbegäran.",
-        "mr": "Grenen ligger efter upstream. Gör pull/rebase innan du skapar en MR.",
-        "other": [
-          "Grenen ligger efter upstream. Gör pull/rebase innan du skapar ",
-          ["changeRequest"],
-          "."
-        ],
-        "pr": "Grenen ligger efter upstream. Gör pull/rebase innan du skapar en PR."
-      }
-    ]
-  ],
-  "c81b5fc1ee2bc0e6": ["Skapa ", ["shortLabel"], " är inte tillgängligt just nu."],
-  "bc98e8d56c68de29": "Committa och pusha till standardgrenen?",
-  "7421576012c25066": [
-    "Den här åtgärden committar och pushar ändringar på ”",
-    ["branch"],
-    "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-  ],
   "cf48122cc0de72b7": ["Committa och pusha till ", ["branch"]],
-  "c6a62a801b7b9054": "Pusha till standardgrenen?",
-  "01717a8c21b9b8f8": [
-    "Den här åtgärden pushar lokala commits på ”",
-    ["branch"],
-    "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-  ],
   "3e12875cfcd4c782": ["Pusha till ", ["branch"]],
-  "f4f6ceda3c10578f": ["Committa, pusha och skapa ", ["shortLabel"], " från standardgrenen?"],
-  "4680723b6d1db669": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": [
-          "Den här åtgärden committar, pushar och skapar en ändringsbegäran på ”",
-          ["branch"],
-          "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-        ],
-        "mr": [
-          "Den här åtgärden committar, pushar och skapar en MR på ”",
-          ["branch"],
-          "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-        ],
-        "other": [
-          "Den här åtgärden committar, pushar och skapar ",
-          ["changeRequest"],
-          " på ”",
-          ["branch"],
-          "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-        ],
-        "pr": [
-          "Den här åtgärden committar, pushar och skapar en PR på ”",
-          ["branch"],
-          "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-        ]
-      }
-    ]
-  ],
-  "736e4e2ee18a6b47": ["Committa, pusha och skapa ", ["shortLabel"]],
-  "5fa8f1eec56e4cc5": ["Pusha och skapa ", ["shortLabel"], " från standardgrenen?"],
-  "6d3dd673a2fcb218": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": [
-          "Den här åtgärden pushar lokala commits och skapar en ändringsbegäran på ”",
-          ["branch"],
-          "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-        ],
-        "mr": [
-          "Den här åtgärden pushar lokala commits och skapar en MR på ”",
-          ["branch"],
-          "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-        ],
-        "other": [
-          "Den här åtgärden pushar lokala commits och skapar ",
-          ["changeRequest"],
-          " på ”",
-          ["branch"],
-          "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-        ],
-        "pr": [
-          "Den här åtgärden pushar lokala commits och skapar en PR på ”",
-          ["branch"],
-          "”. Du kan fortsätta på den här grenen eller skapa en funktionsgren och köra samma åtgärd där."
-        ]
-      }
-    ]
-  ],
   "12ebc88b678d7a97": "Det går inte att bläddra bland ärenden för den här värden än.",
   "bee6095ec0820dd2": "Inte ansluten. Lägg till din personliga API-nyckel för att lista dess ärenden.",
   "6c9e9697e0097edd": "Inte ansluten. Lägg till din API-token för att lista dess ärenden.",
@@ -3558,7 +3400,6 @@
   "1bd9dfcadea4c554": ["Kör ", ["groups"]],
   "4b4347a583a51a97": "Behöver dig",
   "2b33fbdee40824e8": "Behöver dig",
-  "94d9357656f20c22": ["Väntar på dig · ", ["tasks"]],
   "d0a56145cb89b208": "Väntar på en subagent",
   "b20c254fc4f4c948": "Kör en subagent",
   "70e182db5b885c48": "Väntar på ett kommando",
@@ -3593,17 +3434,6 @@
   "b194c0c461e28712": ["Feedback skickad till OpenAI.\n\nTråd-ID: `", ["feedbackId"], "`"],
   "a1dbcb6bfbe48af8": ["Kunde inte skicka feedback till OpenAI.\n\n", ["errorMessage"]],
   "4f6f8b15315d1da7": "Ett fel uppstod.",
-  "7c3356f5c9b20257": "<1 min",
-  "be0b1613de92e6ea": [["count"], " min"],
-  "2623428ac6566efa": [["count"], " h"],
-  "0494da6b334ce1dc": [["count"], " d"],
-  "99176868269d7231": "Mer",
-  "768276567a03861e": "Markera som klar",
-  "9d8419ae066f8832": "Ändra ordning",
-  "a0e3354bdf2fe7d5": "Fäst",
-  "08a29ac62ed7b44d": "Lossa",
-  "912fa18b4e5bb780": "Markera som ej klar",
-  "1fd83569bffef27c": "Avsluta snooze",
   "0311ad49db915a1c": "Repon",
   "ffb70d35dc17a8fa": "Välj repon",
   "3b547051bce84063": "Inga repon",
@@ -3784,8 +3614,6 @@
   "ffe2543835965fb9": ["Uppdaterar ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Uppdaterar ", ["count"], " leverantörer…"],
   "c0c720add533e30c": "Uppdaterar…",
-  "8f1d27e2eb919df2": ["Uppdaterar ", ["environment"], "…"],
-  "08450a53b35a1bec": ["Uppdaterar ", ["count"], " miljöer…"],
   "e47bff1f4fec4e62": ["Versionshanteringsåtgärden ”", ["operation"], "” är inte tillgänglig."],
   "a901983e4e48c1a4": [
     "Versionshanteringsåtgärden ”",
@@ -3807,34 +3635,8 @@
   "db435cff553147fd": "Kör versionshanteringsåtgärd",
   "958ec4f90d68fdc9": "Versionshanteringsåtgärden misslyckades.",
   "826ca2fdfddfd546": ["Kör ", ["hook"], "..."],
-  "710b4429b8e77959": "Du är offline",
-  "73ae933280f91012": "Synkroniserar trådar...",
-  "4b1d10bc052bf149": "Läser in trådar...",
-  "b657e8b493467eb8": ["Återansluter till ", ["environment"]],
-  "d4efac8239be04b7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Återansluter ", ["count"], " miljö"],
-        "other": ["Återansluter ", ["count"], " miljöer"]
-      }
-    ]
-  ],
   "db330a304b3c7a17": "Inte ansluten",
-  "5bd53cc3c8ecec50": "Läser in miljöer",
-  "06a6837ef2355d03": "Kontrollerar sparade miljöer på den här enheten.",
-  "476fd625ccf17b09": "Inga miljöer anslutna",
-  "e5739bec88e46560": "Lägg till en miljö för att läsa in projekt och starta kodsessioner.",
   "b0a2aea74890dbd9": "Miljön är inte tillgänglig",
-  "a1b1ad7638c27b05": "Den sparade miljön är offline. Kontrollera URL:en eller starta miljön och försök sedan igen.",
-  "4232ec1946495fe2": "Läser in trådar",
-  "45309e4e87cd56db": "Ansluter till miljön",
-  "552e6bb504844616": "Läser in projekt och trådar från den sparade miljön.",
-  "78ae0b1006dcefe8": "Inga projekt hittades",
-  "f5fc4bc69775b43d": "Den anslutna miljön rapporterade inga projekt.",
-  "2451a27fb2dd15e8": "Inga trådar än",
-  "7c2012f984145017": "Skapa en uppgift för att starta en ny kodkörning i ett av dina anslutna projekt.",
   "693b52d94887fcc3": "Mikrofonåtkomst krävs för röstinmatning. Tillåt åtkomst i webbläsarens eller systemets inställningar och försök igen.",
   "32797e6594b78e39": "Rösttranskriberingen håller fortfarande på att slutföras. Försök igen snart.",
   "e0296e22375fb2af": "Rösttranskribering är inte tillgänglig för det här språket.",
@@ -6048,7 +5850,7 @@
   "6201064c845571c1": "Återanslut till miljön och försök igen.",
   "973ddef4f49f2163": "Enhet",
   "8d7d4c2cb1e435e6": ["Försöker igen med leverantören (", ["progress"], ")"],
-  "bbcaa620cee86923": [
+  "263afa19a3ef31de": [
     [
       "attempt",
       "plural",
@@ -6058,7 +5860,7 @@
       }
     ]
   ],
-  "4eabca0c205a03e4": [
+  "52d574b7f1eaf3ce": [
     [
       "attempt",
       "plural",
@@ -6068,7 +5870,7 @@
       }
     ]
   ],
-  "16c4ec04bb4ced1f": [
+  "a0b431fe56ba143a": [
     [
       "attempt",
       "plural",
@@ -9454,7 +9256,8 @@
   "5b56b7c5d024d2f2": "Läser in utdata…",
   "890b662798f00182": "Inga utdata.",
   "346e42415ac6d374": "Tidigare utdata visas inte",
-  "c1bd3baa29cca071": "Fler kontroller för inmatningsfältet",
+  "5764ad3d5fb14dcd": ["Effort and mode: ", ["mode"]],
+  "f1e1dc74eb233c16": "Plan",
   "3276283a85b605cb": "Bildbilaga",
   "2b42c1091a72572f": "Utkastets bilaga kanske inte sparas",
   "92628396c558d315": "Förbereder",
@@ -10058,6 +9861,8 @@
   "a6979d1580d6e58e": "Söker projektmodeller...",
   "1c0ea80db888744e": "Inga modeller hittades",
   "1b4fa45dbaca4b1d": "Leverantörsinställningar",
+  "04c2c5ef0a9a469b": "There is no model on this computer yet.",
+  "7bca0098ed781d05": "Download one or choose the folder yours are in",
   "573648d51e8407c4": [["label"], ": Inaktiverad i inställningarna."],
   "4133fd562fbb0859": [["label"], ": Inte tillgänglig. ", ["message"]],
   "bb351f81dd72771f": [["label"], ": Begränsad. ", ["message"]],
@@ -15744,6 +15549,20 @@
   "cbff27b770de81c2": "Konfiguration krävs",
   "1c5879d287821457": "Ange som standard",
   "4082cde5252183e6": "Nås på",
+  "91980578b3d559db": "Search models or providers",
+  "3d4100a88648be13": [["count"], " selected"],
+  "ff6a7a03f32bdb34": ["All models of ", ["provider"]],
+  "1e2e573562ca119d": "Models in Auto",
+  "77716770902414f6": "Tick a provider to take all of its models, or unfold it to pick single ones.",
+  "1a0b21dde5a8cb9d": "Add all favorites",
+  "14ef219061146243": "Add all found",
+  "3a18b5b2d2268ff5": "Add all",
+  "89d35f96068fbc93": "Clear selection",
+  "83a8acdd9b76b101": "No model matches.",
+  "e321d312eb7386a8": "Apply",
+  "9c9687aa4d3e9b2c": "Auto mode",
+  "a82df1638cb49a26": "Models in Auto",
+  "023d626886d2ed4f": [["provider"], " · not available, skipped"],
   "61918b75e76d6335": "Balanserad",
   "60be730d7d5032dc": "Prestanda",
   "1cf82eac83527dee": "Batterisparläge",
@@ -17448,20 +17267,20 @@
   "e97d4e7821636f8b": "Sparat. Skriv för att ersätta det.",
   "29dd981bf838aad1": "Bara om klienten har en",
   "a09e9567c6f08d66": ["T3 Code behåller inte de här inställningarna: ", ["settings"], "."],
-  "be21b2f58d2e4c60": "Rubriknamn",
+  "be21b2f58d2e4c60": "Huvudnamn",
   "1894118c5ac15892": "Variabelnamn",
   "3bcdb4aa83c99ebf": "Värde",
-  "427ae6ae4b00ea39": ["Värde för rubriken ", ["name"]],
+  "427ae6ae4b00ea39": ["Värde för huvudet ", ["name"]],
   "9d81377ebcc1ad8c": ["Värde för ", ["name"]],
-  "305dbd9eab931373": "Ta bort rubrik",
+  "305dbd9eab931373": "Ta bort huvud",
   "a8f1086a51ee475d": "Ta bort variabel",
   "6c0859dc1af3b156": "Alla agenter får den från T3 Code. Agentens egen konfiguration förblir som den är.",
   "c6441dec648218e1": "Alla agenter i den här miljön får den.",
   "dc634d8a4725cea7": "URL",
   "4b38d6d240fa28ea": "Argument, ett per rad",
-  "6447d18e36447191": "Rubriker",
+  "6447d18e36447191": "HTTP-huvuden",
   "9cdd790f59a62a8e": "Miljövariabler",
-  "c9ecf66bcd100d79": "Lägg till rubrik",
+  "c9ecf66bcd100d79": "Lägg till huvud",
   "68a76cecbc1e0b6d": "Lägg till variabel",
   "51084dc8b78ed141": [
     "Skriv ",
@@ -17496,6 +17315,13 @@
   "cf6dd5eb5d624b4b": "Mikrofoner, föredragen först",
   "77ed3a8ee4c895f3": ["Flytta upp ", ["name"]],
   "efea9381e4240de0": ["Flytta ned ", ["name"]],
+  "035d919fa2d121dc": ["Remove ", ["name"], " from Auto"],
+  "0bbd6d5274c50a2d": ["Show all ", ["count"], " models"],
+  "3e8de4236aaed203": "Adds “Auto” to your favorites in threads, chats, and on the phone. It picks the model that fits the task and switches to another provider with another model when one fails.",
+  "abe52ce5d78f0fc5": "Add a provider with its own API first. Models of coding agents can't be used.",
+  "d3f6d62e066fd2a2": "Any model of a provider with its own API. Between models that fit equally well, the upper one goes first.",
+  "c60b87aa801acaa0": "Choose models",
+  "ace3070cbeb32e31": "Show fewer",
   "83cae9e2273bb008": ["Glöm ", ["name"]],
   "e78e2b3c49707388": "Inte ansluten",
   "6cb2ba29a0e46a59": "Mikrofontest är inte tillgängligt i den här webbläsaren. Använd HTTPS eller skrivbordsappen.",
@@ -17938,6 +17764,8 @@
   "5c23fb5b38762b09": "GCP-projekt",
   "fddda8ab066bb6b8": "GCP-plats",
   "ec1c7c1a84bb3b28": "ACP-källa",
+  "47f76d696cbf19c5": "Show paid models",
+  "73b025dea2bceff8": "Kilo Code lists only its free models. Turn this on to list the paid ones too.",
   "ab30616d31f823d5": "Agent-ID i registret",
   "4e2a2bf842db5e74": "Åsidosätt körbar fil",
   "5a12444804ce2cf4": "Autentiseringsmetod",
@@ -18422,7 +18250,7 @@
   "bb1b44f68d7576b1": "Körningen schemaläggs när fönstret stängs; ingen körning har startat än.",
   "981734974dd1e4e5": "Ingen körning startades för den här begäran.",
   "c346cb0e2efc48cc": ["Tomma platshållare: ", ["fields"]],
-  "35acdd5b785b9f56": "Rubriker",
+  "35acdd5b785b9f56": "HTTP-huvuden",
   "c4a5007af7ea4eb1": "Fråga",
   "87735bb456317f47": "Brödtext (avkortad)",
   "d713a16db5371d65": "Brödtext",
@@ -18458,7 +18286,7 @@
   "e27927a14d0cbb8a": "Lägg till en titel, prompt, ett projekt och en modell.",
   "a401b88ac0ef40f3": "Ogiltigt filter",
   "c41d78e668dd462a": "Signeringshemlighet krävs",
-  "7d244941d6f1de30": "Ange signaturrubriken och hemligheten.",
+  "7d244941d6f1de30": "Ange signaturhuvudet och hemligheten.",
   "4f24fa4f183c947d": "Ogiltigt intervall",
   "20ff7cde5d7004c3": "Ange ett intervall på minst en minut.",
   "5e234c337a1af33b": "En gång är inte tillgängligt här",
@@ -18499,7 +18327,7 @@
   "bd129acbdbfac7e9": "Sammanslagningsnyckel",
   "3c4ed51259b1f89a": "Sammanslagningsfönster",
   "f05dae4f9e2093dd": "sekunder, 10–3600",
-  "9db33b41d0c1c895": "Rubrik",
+  "9db33b41d0c1c895": "HTTP-huvud",
   "4d1ce2c25d0cde77": "Prefix",
   "cfee91ca237c457d": "Kodning",
   "d8506254b2ca66a2": "Hemlighet",
@@ -18773,6 +18601,7 @@
   "8093a166374c3111": "Panelanimeringar",
   "4289aa2fe13992f5": "Språk",
   "3ac964c639e5b2de": "Tidsformat",
+  "652e3e4292197762": "Bara när en tråd behöver dig",
   "6a994710fa6038b8": "Aviseringar i appen",
   "34e6a30e96e3a25c": "Projektgruppering",
   "c1ad7ceaf68ebad5": "Projektordning",
@@ -18822,6 +18651,7 @@
   "dc07aa37cbf0c321": "Projektgruppering",
   "2d56fec612cd7754": "Återställ projektordning till standard",
   "a5169b903d6a9126": "Återställ avsnittet Arbetar till standard",
+  "12f7720e83d92334": "Only active threads",
   "3ab816eed991790d": "Bekräftelser",
   "4eb6ec087020ac5a": "Återställ bekräftelse vid lossning till standard",
   "9bbc5272ef9e9c14": "Bekräfta lossning av trådar",
@@ -18951,10 +18781,12 @@
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",
   "0dde92a0e2d0258a": "Senaste",
+  "80a5a5cada75eaa6": "Godkännanden, frågor och fel. Avslutade turer förblir tysta.",
   "cbf6a6bbc17e75e1": "Visa ett popup-meddelande när en annan tråd blir klar, misslyckas eller behöver indata eller godkännande medan appen har fokus.",
   "83ca942c7163904f": "Slå ihop matchande repon från olika miljöer.",
   "609da998ca13521e": "Ordningen på projekt i sidofältets projektväljare och kommandopaletten.",
   "b4c541137a76b351": "Fäll in arbetande och övervakande trådar i avsnittet Arbetar. De återvänder överst i inkorgen när de behöver dig. Det enkla sidofältet i Labs har inget avsnitt Arbetar.",
+  "8a32115c69804cb6": "List only threads that are working, wait for you, have an unread answer or were used in the last three hours. The others move to the Settled section below.",
   "e815f49e5abedcfd": "Fråga innan en tråd lossas från avsnittet för fästa trådar.",
   "41210f99adeeba78": "Kräv ett andra klick på arkiveringsåtgärden innan en tråd arkiveras.",
   "84f3d2cefc8d2a74": "Fråga innan en tråd och dess chatthistorik tas bort.",
@@ -20402,9 +20234,9 @@
   "507dc2d8e54de112": "Okrypterad HTTP till en annan dator; T3 Code skickar ingen inloggning dit. T3 Code har kvar inloggningen.",
   "eb18941d08cbd941": "Nåddes inte",
   "56f2dbd498ad43c7": "Kunde inte nå den för att kontrollera inloggning.",
-  "6e26e63dc5feafca": "Använder rubriker",
-  "f32721eb9465ffc3": "Använder rubrikerna som anges här. Alla agenter får den.",
-  "2c61b7165fa9c4bb": "Använder rubrikerna som anges här. Alla agenter i det här projektet får den.",
+  "6e26e63dc5feafca": "Använder HTTP-huvuden",
+  "f32721eb9465ffc3": "Använder HTTP-huvudena som anges här. Alla agenter får den.",
+  "2c61b7165fa9c4bb": "Använder HTTP-huvudena som anges här. Alla agenter i det här projektet får den.",
   "599789f783e8fee1": "Ingen inloggning",
   "9eac33b5dfe37339": "Behöver ingen inloggning. Alla agenter får den.",
   "c81395b5770debd2": "Behöver ingen inloggning. Alla agenter i det här projektet får den.",
@@ -20418,13 +20250,7 @@
   "dd2e77252c30ab9d": "Inga MCP-servrar är konfigurerade i den här miljön.",
   "d2186474e9a34805": "Server",
   "e0f1789c4964d62c": "Adress eller kommando",
-  "27e7ad8e58037a82": "MCP-gatewayen är avstängd, så du kan inte logga in här.",
-  "19eb5d33bba23381": "MCP-gatewayen är avstängd, så agenter använder inte de här inloggningarna.",
-  "412211be51fc42c1": "MCP-gatewayen är avstängd. Slå på den i Labs för att använda inloggningar här.",
   "96a93da2b0cbb58c": "Öppna Labs",
-  "1513719fec2eab1c": "Inloggad",
-  "09699211838572a5": "Kräver inloggning",
-  "4cfc9c05b5b568d7": "Andra servrar",
   "ce3e67b64d87bb9c": "Loggar ut …",
   "1982fcdabf3508e7": "T3 Code loggar ut dig om ingen annan konfiguration använder inloggningen.",
   "e1c877654d08f0ac": "Agenterna slutar få den från T3 Code.",
@@ -20601,6 +20427,11 @@
   "f08f50f15e5fb4d4": "Hantera nyckel",
   "a00f790f49e96b07": "Inte nedladdad",
   "5d91deb6e6c5cb88": "Klar",
+  "06093982f3e55398": "Konfigurerar…",
+  "3cfb5b36f2689637": "Konfigurera igen",
+  "6f3bb08b46601894": "Annan projektmapp",
+  "16b4c53c12aac779": "Välj mapp",
+  "64ea56e5c9546de2": "Första gången kan det ta några minuter.",
   "d659486fcc3a2f0b": [
     "Din första diktering använder ",
     ["label"],
@@ -20737,6 +20568,14 @@
     ["idleMinutes"],
     " inaktiva min"
   ],
+  "ee0c7687fdd39843": ["Konfigurera ", ["name"]],
+  "d8a29023f2b9f925": "Välj ett projekt. T5 lägger till paketet MCP for Unity i det och ansluter dina agenter. Om uv saknas installerar T5 det.",
+  "258a08abf9de1715": "Välj ett projekt. T5 slår på Unreals egna MCP-plugins i det och ansluter dina agenter. Stäng Unreal-redigeraren först.",
+  "7c7e44a530faf302": "Klart. Öppna projektet i Unity och starta en ny tråd.",
+  "dc8e1a0942909c5e": "Klart. Öppna projektet i Unreal och starta en ny tråd.",
+  "9f928350b6af458c": "Letar efter projekt…",
+  "78bdbbb2a76ab50e": "Inga projekt hittades. Ange en projektmapp nedan.",
+  "af9bb74a667e8028": "Kräver Unreal 5.8",
   "d0e96f3fe761fab8": "Anpassad API-slutpunkt",
   "8666717172688da8": "Kontrollerar leverantörsstatus",
   "e855a298a345f695": "Väntar på att servern rapporterar detaljer om installation och autentisering.",
@@ -20874,6 +20713,7 @@
   "79cc709a153be9b7": "användning kvot hastighetsbegränsning återställning vakna återhämta fortsätt",
   "97159b8f9c3349a4": "användning kvot hastighetsbegränsning återställning återhämta fortsätt",
   "cac7d70a0cd22347": "dölj fäll ihop pågående bevakning trådar inkorg sidofält hylla",
+  "765937d348bded5a": "sidebar thread list quiet done settled hide old threads",
   "743dda5e37bdd614": "beta mappar projektträd klassiskt sidofält",
   "43eeee8c6cc810b8": "beta enkelt sidofält mapprader flera rader gren pull request detaljer",
   "87826b0c9c56666e": "dölj verktygsanrop kommandon redigeringar sökningar arbetslogg aktivitet tyst chatt zen bara slutliga svar",
@@ -20911,6 +20751,7 @@
   "6481013eafb34fdb": "pull request inaktivitet markera som klar automatiskt merge stäng sidofält",
   "f1c5283ef348ebb4": "tråd tidsgräns aktivitet sidofält",
   "06fc34ffaa476b64": "avisering ljud varning slutförd indata godkännande skrivbord",
+  "0aa70bdc67e51816": "avisering ljud tyst slutförd klar godkännande indata fel",
   "e53926e46882fb86": "avisering toast popup slutförd indata godkännande fel",
   "5ac8ffe5a0115823": "språk lokal översättning svenska swedish english engelska deutsch tyska español spanska français franska português portugisiska brasil brasiliansk kinesiska 中文 japanska 日本語 koreanska 한국어 ryska русский sprache idioma langue 语言 言語 언어 язык",
   "c07429ef849c64c3": "tidsstämpel klocka språk system webbläsare os 12 timmar 24 timmar",
@@ -20967,6 +20808,7 @@
   "7d8c4fc69eb08bd8": "agenter cli codex claude cursor grok fx kiro opencode antigravity google logga in logga ut installera prenumeration instanser autentisering api-nyckel modeller konfiguration binär sökväg konfigurationskatalog codex_home skugghem slutpunkt argument miljövariabler visningsnamn accentfärg anpassad favorit dold automatisk komprimering inbyggda sessioner importera återuppta",
   "c7d523a8080278d1": "Användningsleverantörer",
   "5adabd515ad931c3": "användningskällor CLIProxyAPI CLI-proxy hubb kvot prenumeration gränser hanteringsnyckel lägg till ta bort",
+  "4b19930b29ddb692": "automatic model fallback failover switch provider favorites routing",
   "9064800223f7e641": "Textgeneratorer",
   "4789486105d5b4aa": "modell api api-nyckel openai openrouter anthropic ollama lm studio anpassad slutpunkt bas-url trådtitlar commit-meddelanden",
   "ba742ef27be1950e": "Intervall för hälsokontroll",
@@ -21975,14 +21817,28 @@
   "d1d1a52cef61e4ec": "Standard",
   "713e62905a105d79": "Snabb",
   "b451c62a2d45932a": "Ultrasnabb",
-  "f8bfe6b9e3a7d662": [
-    ["target"],
-    " mappar den här modellen. Ta bort den från ”Tillämpa på” eller rensa dess mappning först."
-  ],
   "bb2db27d3ed868e3": "Mappa till en annan modell.",
   "71d97f138542bbf4": [["field"], " krävs på ", ["target"], "."],
+  "49a7a4ee4cebf518": "Modellmappningar får inte bilda en cykel.",
   "e54f751c41b4342b": "Använd icke-negativa tal för priser.",
+  "479fd7841e2bcf7c": [["field"], " krävs."],
   "ffcc98184d347eb2": ["Modellmappningar får inte bilda en cykel på ", ["target"], "."],
+  "c3de9d2c72180c5a": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": [
+          ["target"],
+          " mappar den här modellen. Ta bort den från ”Tillämpa på” eller rensa dess mappning först."
+        ],
+        "other": [
+          ["target"],
+          " mappar den här modellen. Ta bort dem från ”Tillämpa på” eller rensa deras mappningar först."
+        ]
+      }
+    ]
+  ],
   "bb73dd0d9c91a45a": "Uppdatera servern för att mappa modeller",
   "00933e00ea3ba26b": "Kunde inte spara. Försök igen.",
   "99a4c3e88fad5453": "Gränser",
@@ -22640,8 +22496,6 @@
   "aefb74928bd5de6a": "Markera som klar",
   "4412f47232ce48f8": "Lämna över",
   "5ca008b1629ffacb": ["Pull requests: ", ["count"]],
-  "41c31c6ea26aba37": "Organisera",
-  "cdba86ce40c29852": "Lämna över",
   "1957ad8996a70911": [
     "I kö (#",
     ["position"],
@@ -23120,8 +22974,6 @@
   "b3664e5f15e7cdcd": "Graphify på: färre token",
   "f476cd40ed7050e3": "Graphify av",
   "f5e0d5faec5f17f2": "Det gick inte att köra filen",
-  "6e468f6a8de2f584": "Inga modeller installerade.",
-  "9f3b0031578286ab": "Hämta modeller i Inställningar",
   "33a2acdd12f22ba5": "Skickat av T5 Code",
   "8e6cdc0ed90de4f3": "Uppdatera den här miljöns T5 Code-server för att bläddra bland pull requests.",
   "9ee7f609299d1178": "Uppdatera T5 Code-servern i den här miljön för att bläddra bland ärenden.",
@@ -23455,6 +23307,8 @@
   "bb162a85df6edde7": ["Storlek ", ["gb"], " GB, ", ["params"], " parametrar"],
   "f1725b0996e1bba4": ["T5 score ", ["score"], " (", ["name"], ")"],
   "5306fee032a8e005": "Hämta den",
+  "2d60f5e3cc9b9f9f": "The model could not be deleted.",
+  "c708b1394b4d6543": "That folder can't be used.",
   "cfcc393f2563c90a": "Nedladdningen kunde inte starta.",
   "9585523d5f445cd4": "Lokala modeller",
   "b1c6b003cdee67fa": "Local models view",
@@ -23467,8 +23321,12 @@
   "ad6f8032eb7147ce": "Letar efter lokala modeller…",
   "b9b4b8d2ca8fec39": "Motorer",
   "f430b1df3970b534": ["Installerade modeller (", ["count"], ")"],
+  "9976eb83ca0d9b97": "New models are saved in",
+  "d253b9898166cedc": "Change",
   "782ede05f80e1f4c": "Ingen modell på den här datorn än. Hämta en nedan.",
   "efd22160d2a11d99": "Inläst",
+  "44f3a9e5ddca2a49": "A speculative-decoding helper without its model. It is no chat model of its own.",
+  "2c82916d0507139a": "Helper file only",
   "db745ad8a038ba54": "Hämta modeller",
   "aa86814d09a29212": "Sök modeller på Hugging Face, t.ex. qwen coder, gemma, vision",
   "c151326231153be7": "Söker på Hugging Face…",
@@ -23702,5 +23560,133 @@
     ["version"],
     " igen med uppdateringsknappen."
   ],
-  "b053968cbdd9a706": "Ingen gräns"
+  "b053968cbdd9a706": "Ingen gräns",
+  "9f42ea1a264a99bd": [
+    "Öppnades ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["för ", ["count"], " h sedan"],
+        "minutes": ["för ", ["count"], " min sedan"],
+        "now": "nyss",
+        "other": ["för ", ["count"], " d sedan"]
+      }
+    ]
+  ],
+  "dd64ea6549b72a54": [
+    "Stängdes ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["för ", ["count"], " h sedan"],
+        "minutes": ["för ", ["count"], " min sedan"],
+        "now": "nyss",
+        "other": ["för ", ["count"], " d sedan"]
+      }
+    ]
+  ],
+  "0ae5631a48a3f69f": [
+    "Uppdaterades ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["för ", ["count"], " h sedan"],
+        "minutes": ["för ", ["count"], " min sedan"],
+        "now": "nyss",
+        "other": ["för ", ["count"], " d sedan"]
+      }
+    ]
+  ],
+  "9da2c420fd6b4f71": [
+    "Begärd ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["för ", ["count"], " h sedan"],
+        "minutes": ["för ", ["count"], " min sedan"],
+        "now": "nyss",
+        "other": ["för ", ["count"], " d sedan"]
+      }
+    ]
+  ],
+  "6788f89a9d8b676d": [
+    "frågade ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["för ", ["count"], " h sedan"],
+        "minutes": ["för ", ["count"], " min sedan"],
+        "now": "nyss",
+        "other": ["för ", ["count"], " d sedan"]
+      }
+    ]
+  ],
+  "82db057fe2984d62": [
+    "besvarades ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["för ", ["count"], " h sedan"],
+        "minutes": ["för ", ["count"], " min sedan"],
+        "now": "nyss",
+        "other": ["för ", ["count"], " d sedan"]
+      }
+    ]
+  ],
+  "87b26e723e2264c4": [
+    "av dig, ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["för ", ["count"], " h sedan"],
+        "minutes": ["för ", ["count"], " min sedan"],
+        "now": "nyss",
+        "other": ["för ", ["count"], " d sedan"]
+      }
+    ]
+  ],
+  "f1acf6250b2122a1": [
+    "av ",
+    ["who"],
+    ", ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["för ", ["count"], " h sedan"],
+        "minutes": ["för ", ["count"], " min sedan"],
+        "now": "nyss",
+        "other": ["för ", ["count"], " d sedan"]
+      }
+    ]
+  ],
+  "0423fedc1a75d222": [
+    ["workflow"],
+    " · startade ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["för ", ["count"], " h sedan"],
+        "minutes": ["för ", ["count"], " min sedan"],
+        "now": "nyss",
+        "other": ["för ", ["count"], " d sedan"]
+      }
+    ]
+  ],
+  "945d51eefb352167": "En gäst har skickat ett meddelande till tråden. Läs det innan du snoozar tråden.",
+  "1e7db752035af50b": "Tråden håller fortfarande på att starta en omgång. Försök igen när den körs.",
+  "0a3aced20df43c2c": "Lägg till maskin i T3 Connect?",
+  "a45e9ac0fee48bf8": "Granska",
+  "c92bbabf1eecd3d7": "Förfrågningar om att gå med i T3 Connect",
+  "af82430ae1f4707a": "Visa en avisering när en maskin vill ansluta. Om du stänger aviseringen eller avslår förfrågan tystas nya aviseringar i 24 timmar.",
+  "01a419e11bbdf6df": "Lägg till maskin",
+  "db97f5806fa2df30": "Rapporterat namn"
 }

@@ -487,19 +487,7 @@
   "a5d0450a81e31cfa": "Cole o segredo",
   "5b9acf8a434c232e": "Salvo com segurança e mantido privado",
   "383ec0d25615ca90": ["Use uma referência do 1Password como ", ["example"], "."],
-  "6e0ac92f285866e9": ["Indisponível neste servidor: ", ["hint"]],
-  "a033a865a7861bfe": ["Autenticado como ", ["account"], " · ", ["detail"]],
-  "c0012a8eed24d513": ["Autenticado como ", ["account"]],
-  "2dd1b3ac133792fd": ["Autenticado · ", ["detail"]],
   "ba513bd51a61d626": "Autenticado",
-  "c00323370f90cbca": ["Disponível. ", ["hint"]],
-  "42ea98e35c9634c1": ["Todos os hosts do ", ["provider"], " estão desativados."],
-  "b614bcadc63db44f": [
-    "Não autenticado neste servidor. Entre com a ferramenta ",
-    ["tool"],
-    " no host do servidor ou salve um token aqui."
-  ],
-  "98ab3de98919a4ea": ["Não foi possível verificar o ", ["provider"], ". ", ["detail"]],
   "449bdf8b5897d197": [
     [
       "count",
@@ -2663,6 +2651,12 @@
   "b069ded57ef01684": "Revisar os textos de boas-vindas",
   "01f591cca48d38b4": "Atualizar o editor para a nova API",
   "10205cfa484b5416": "Descobrir por que a barra lateral pula ao redimensionar a janela na tela dividida",
+  "cbf47c59b0ae22c4": "Conectado",
+  "a41f942a5d5544d7": "Precisa de login",
+  "c7b3ae5f93e6f973": "Outros servidores",
+  "e68dd637d9cfef4e": "O Gateway MCP está desativado, então você não pode fazer login aqui.",
+  "ebdbdde697bb064d": "O Gateway MCP está desativado, então os agentes não usam estes logins.",
+  "8fe865d8891b046f": "O Gateway MCP está desativado. Ative-o em Labs para usar logins aqui.",
   "d6064ab3de2ceb9b": "Esquecer esta tentativa de envio?",
   "95f6e6eb39eb739a": "A entrega não foi confirmada. A mensagem original ainda pode chegar.",
   "5862b59a59f2ffb3": "Seu rascunho ficará aqui. Se você esquecer esta tentativa, o próximo envio iniciará outro chat lateral.",
@@ -2927,9 +2921,6 @@
     ["provider"],
     " não está autenticado. Abra as configurações de Controle de versão para ver as instruções de configuração."
   ],
-  "34edf13e0fbde802": "Informe o caminho de um projeto.",
-  "4959f93cc44b0b17": "Caminhos no estilo Windows só são compatíveis com ambientes Windows.",
-  "f1d1686e9329c118": "Caminhos relativos exigem um projeto ativo neste ambiente.",
   "52e0f2acd8eefc92": "Imagem anexada",
   "a9406cb603a18154": "Imagens anexadas",
   "d18a37db2d462005": ["Arquivo: ", ["name"]],
@@ -3110,25 +3101,7 @@
   "5906e2d9c2a37c35": ["'", ["name"], "' excede o limite de anexo de ", ["size"], "."],
   "b4761d662bed1fc9": "Não é possível criar um fork a partir da última resposta.",
   "7a852a806bf97a90": "Não foi possível acessar esse ambiente pelo T3 Connect com esta conta.",
-  "2cab5cc58b8bf952": "As versões das ferramentas de dispositivo não foram verificadas.",
   "faf9a54c3da0cfa0": "Hub de dispositivos",
-  "dd60f32ec278b01d": "Ferramentas do agente",
-  "59d37f458cb2ba37": "nenhuma",
-  "6953d289ea04ff15": [
-    ["name"],
-    ": instalada ",
-    ["installed"],
-    "; exigida ",
-    ["required"],
-    "; em execução ",
-    ["running"],
-    "."
-  ],
-  "ad0ab5d36745a22b": [["name"], ": instalada ", ["installed"], "; exigida ", ["required"], "."],
-  "805d4132c9755233": "As versões não foram verificadas. Reconecte o host e verifique as versões.",
-  "ee8f10f9673d9aa2": "Atualização pendente. As ferramentas necessárias serão instaladas automaticamente no próximo uso. O host precisa de acesso à rede; uma instalação antiga não é usada como alternativa.",
-  "97ecf466ac79272d": "As ferramentas necessárias são instaladas automaticamente quando preciso. Verificar as versões não instala nem inicia nada.",
-  "6f99299bcc321604": "O servidor T3 deste ambiente escolhe as versões das ferramentas de dispositivo para si e para seus hosts SSH. Atualize esse servidor para receber versões mais novas; atualizar só o navegador ou o app móvel não atualiza um servidor remoto.",
   "eb6ece736b73c30b": "Não há um assinante DPoP disponível para autorizar a solicitação ao ambiente.",
   "1cc3606699b32265": "Não foi possível criar a prova de autorização da solicitação ao ambiente.",
   "80f2e896f90df81a": "O ambiente não está conectado.",
@@ -3184,150 +3157,11 @@
   "773c05ddfc6e1fd3": "O branch está atualizado. Nenhuma ação necessária.",
   "4ff099da295322ea": "O worktree está limpo. Faça alterações antes de fazer commit.",
   "3185100fcff5e9b5": "O commit não está disponível no momento.",
-  "208b09bf47d09af2": "HEAD desanexado: faça checkout de um branch antes de fazer push.",
-  "4c0ada2e443d6ec8": "Faça commit ou stash das alterações locais antes de fazer push.",
   "967be4590b4e8cee": "O branch está atrás do upstream. Faça pull/rebase antes de fazer push.",
   "2f6451d740159f3f": "Adicione um remote \"origin\" antes de fazer push.",
   "ab6c5c4ec7614435": "O push não está disponível no momento.",
-  "e0080dcb2944e8cd": ["Ver ", ["shortLabel"], " não está disponível no momento."],
-  "c078adba3169f37a": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": "HEAD desanexado: faça checkout de um branch antes de criar uma solicitação de alteração.",
-        "mr": "HEAD desanexado: faça checkout de um branch antes de criar um MR.",
-        "other": [
-          "HEAD desanexado: faça checkout de um branch antes de criar ",
-          ["changeRequest"],
-          "."
-        ],
-        "pr": "HEAD desanexado: faça checkout de um branch antes de criar um PR."
-      }
-    ]
-  ],
-  "4fd533f92a56594a": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": "Adicione um remote \"origin\" antes de criar uma solicitação de alteração.",
-        "mr": "Adicione um remote \"origin\" antes de criar um MR.",
-        "other": ["Adicione um remote \"origin\" antes de criar ", ["changeRequest"], "."],
-        "pr": "Adicione um remote \"origin\" antes de criar um PR."
-      }
-    ]
-  ],
-  "9e63c7a3ca9ae59d": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": "Não há commits locais para incluir em uma solicitação de alteração.",
-        "mr": "Não há commits locais para incluir em um MR.",
-        "other": ["Não há commits locais para incluir em ", ["changeRequest"], "."],
-        "pr": "Não há commits locais para incluir em um PR."
-      }
-    ]
-  ],
-  "4fcad24f8b86e331": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": "O branch está atrás do upstream. Faça pull/rebase antes de criar uma solicitação de alteração.",
-        "mr": "O branch está atrás do upstream. Faça pull/rebase antes de criar um MR.",
-        "other": [
-          "O branch está atrás do upstream. Faça pull/rebase antes de criar ",
-          ["changeRequest"],
-          "."
-        ],
-        "pr": "O branch está atrás do upstream. Faça pull/rebase antes de criar um PR."
-      }
-    ]
-  ],
-  "c81b5fc1ee2bc0e6": ["Criar ", ["shortLabel"], " não está disponível no momento."],
-  "bc98e8d56c68de29": "Fazer commit e push no branch padrão?",
-  "7421576012c25066": [
-    "Esta ação vai fazer commit e push das alterações em \"",
-    ["branch"],
-    "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-  ],
   "cf48122cc0de72b7": ["Commit e push em ", ["branch"]],
-  "c6a62a801b7b9054": "Fazer push no branch padrão?",
-  "01717a8c21b9b8f8": [
-    "Esta ação vai fazer push dos commits locais em \"",
-    ["branch"],
-    "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-  ],
   "3e12875cfcd4c782": ["Push em ", ["branch"]],
-  "f4f6ceda3c10578f": [
-    "Fazer commit, push e criar ",
-    ["shortLabel"],
-    " a partir do branch padrão?"
-  ],
-  "4680723b6d1db669": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": [
-          "Esta ação vai fazer commit, push e criar uma solicitação de alteração em \"",
-          ["branch"],
-          "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-        ],
-        "mr": [
-          "Esta ação vai fazer commit, push e criar um MR em \"",
-          ["branch"],
-          "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-        ],
-        "other": [
-          "Esta ação vai fazer commit, push e criar ",
-          ["changeRequest"],
-          " em \"",
-          ["branch"],
-          "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-        ],
-        "pr": [
-          "Esta ação vai fazer commit, push e criar um PR em \"",
-          ["branch"],
-          "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-        ]
-      }
-    ]
-  ],
-  "736e4e2ee18a6b47": ["Commit, push e criar ", ["shortLabel"]],
-  "5fa8f1eec56e4cc5": ["Fazer push e criar ", ["shortLabel"], " a partir do branch padrão?"],
-  "6d3dd673a2fcb218": [
-    [
-      "kind",
-      "select",
-      {
-        "generic": [
-          "Esta ação vai fazer push dos commits locais e criar uma solicitação de alteração em \"",
-          ["branch"],
-          "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-        ],
-        "mr": [
-          "Esta ação vai fazer push dos commits locais e criar um MR em \"",
-          ["branch"],
-          "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-        ],
-        "other": [
-          "Esta ação vai fazer push dos commits locais e criar ",
-          ["changeRequest"],
-          " em \"",
-          ["branch"],
-          "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-        ],
-        "pr": [
-          "Esta ação vai fazer push dos commits locais e criar um PR em \"",
-          ["branch"],
-          "\". Você pode continuar neste branch ou criar um branch de feature e executar a mesma ação nele."
-        ]
-      }
-    ]
-  ],
   "12ebc88b678d7a97": "Ainda não é possível navegar pelas issues deste host.",
   "bee6095ec0820dd2": "Não conectado. Adicione sua chave de API pessoal para listar as issues.",
   "6c9e9697e0097edd": "Não conectado. Adicione seu token de API para listar as issues.",
@@ -3589,7 +3423,6 @@
   "1bd9dfcadea4c554": ["Executando ", ["groups"]],
   "4b4347a583a51a97": "Precisa de você",
   "2b33fbdee40824e8": "Precisa de você",
-  "94d9357656f20c22": ["Aguardando você · ", ["tasks"]],
   "d0a56145cb89b208": "Aguardando um subagente",
   "b20c254fc4f4c948": "Executando um subagente",
   "70e182db5b885c48": "Aguardando um comando",
@@ -3624,17 +3457,6 @@
   "b194c0c461e28712": ["Feedback enviado para a OpenAI.\n\nID da thread: `", ["feedbackId"], "`"],
   "a1dbcb6bfbe48af8": ["Não foi possível enviar o feedback para a OpenAI.\n\n", ["errorMessage"]],
   "4f6f8b15315d1da7": "Ocorreu um erro.",
-  "7c3356f5c9b20257": "<1min",
-  "be0b1613de92e6ea": [["count"], "min"],
-  "2623428ac6566efa": [["count"], "h"],
-  "0494da6b334ce1dc": [["count"], "d"],
-  "99176868269d7231": "Mais",
-  "768276567a03861e": "Concluir",
-  "9d8419ae066f8832": "Reordenar",
-  "a0e3354bdf2fe7d5": "Fixar",
-  "08a29ac62ed7b44d": "Desafixar",
-  "912fa18b4e5bb780": "Reabrir",
-  "1fd83569bffef27c": "Cancelar adiamento",
   "0311ad49db915a1c": "Repositórios",
   "ffb70d35dc17a8fa": "Escolher repositórios",
   "3b547051bce84063": "Nenhum repositório",
@@ -3815,8 +3637,6 @@
   "ffe2543835965fb9": ["Atualizando ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Atualizando ", ["count"], " provedores…"],
   "c0c720add533e30c": "Atualizando…",
-  "8f1d27e2eb919df2": ["Atualizando ", ["environment"], "…"],
-  "08450a53b35a1bec": ["Atualizando ", ["count"], " ambientes…"],
   "e47bff1f4fec4e62": [
     "A operação de controle de versão '",
     ["operation"],
@@ -3842,34 +3662,8 @@
   "db435cff553147fd": "Executando ação de controle de versão",
   "958ec4f90d68fdc9": "A ação de controle de versão falhou.",
   "826ca2fdfddfd546": ["Executando ", ["hook"], "..."],
-  "710b4429b8e77959": "Você está offline",
-  "73ae933280f91012": "Sincronizando threads...",
-  "4b1d10bc052bf149": "Carregando threads...",
-  "b657e8b493467eb8": ["Reconectando a ", ["environment"]],
-  "d4efac8239be04b7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Reconectando ", ["count"], " ambiente"],
-        "other": ["Reconectando ", ["count"], " ambientes"]
-      }
-    ]
-  ],
   "db330a304b3c7a17": "Não conectado",
-  "5bd53cc3c8ecec50": "Carregando ambientes",
-  "06a6837ef2355d03": "Verificando os ambientes salvos neste dispositivo.",
-  "476fd625ccf17b09": "Nenhum ambiente conectado",
-  "e5739bec88e46560": "Adicione um ambiente para carregar projetos e iniciar sessões de programação.",
   "b0a2aea74890dbd9": "Ambiente indisponível",
-  "a1b1ad7638c27b05": "O ambiente salvo está offline. Verifique a URL ou inicie o ambiente e tente novamente.",
-  "4232ec1946495fe2": "Carregando threads",
-  "45309e4e87cd56db": "Conectando ao ambiente",
-  "552e6bb504844616": "Carregando projetos e threads do ambiente salvo.",
-  "78ae0b1006dcefe8": "Nenhum projeto encontrado",
-  "f5fc4bc69775b43d": "O ambiente conectado não informou nenhum projeto.",
-  "2451a27fb2dd15e8": "Nenhuma thread ainda",
-  "7c2012f984145017": "Crie uma tarefa para iniciar um novo runtime de programação em um dos seus projetos conectados.",
   "693b52d94887fcc3": "É necessário acesso ao microfone para a entrada de voz. Permita o acesso nas configurações do navegador ou do sistema e tente novamente.",
   "32797e6594b78e39": "A transcrição de voz ainda está terminando. Tente novamente em instantes.",
   "e0296e22375fb2af": "A transcrição de voz não está disponível para este idioma.",
@@ -6091,32 +5885,32 @@
   "6201064c845571c1": "Reconecte-se ao ambiente e tente novamente.",
   "973ddef4f49f2163": "Dispositivo",
   "8d7d4c2cb1e435e6": ["Tentando o provedor novamente (", ["progress"], ")"],
-  "bbcaa620cee86923": [
+  "263afa19a3ef31de": [
     [
       "attempt",
       "plural",
       {
-        "one": ["Provedor recuperado (", ["progress"], " tentativas)"],
+        "one": ["Provedor recuperado (", ["progress"], " tentativa)"],
         "other": ["Provedor recuperado (", ["progress"], " tentativas)"]
       }
     ]
   ],
-  "4eabca0c205a03e4": [
+  "52d574b7f1eaf3ce": [
     [
       "attempt",
       "plural",
       {
-        "one": ["Limite de uso atingido após ", ["progress"], " tentativas"],
+        "one": ["Limite de uso atingido após ", ["progress"], " tentativa"],
         "other": ["Limite de uso atingido após ", ["progress"], " tentativas"]
       }
     ]
   ],
-  "16c4ec04bb4ced1f": [
+  "a0b431fe56ba143a": [
     [
       "attempt",
       "plural",
       {
-        "one": ["Erro do provedor após ", ["progress"], " tentativas"],
+        "one": ["Erro do provedor após ", ["progress"], " tentativa"],
         "other": ["Erro do provedor após ", ["progress"], " tentativas"]
       }
     ]
@@ -9538,7 +9332,8 @@
   "5b56b7c5d024d2f2": "Carregando a saída…",
   "890b662798f00182": "Sem saída.",
   "346e42415ac6d374": "Saída anterior não mostrada",
-  "c1bd3baa29cca071": "Mais controles do editor de mensagens",
+  "5764ad3d5fb14dcd": ["Effort and mode: ", ["mode"]],
+  "f1e1dc74eb233c16": "Plan",
   "3276283a85b605cb": "Imagem anexada",
   "2b42c1091a72572f": "O anexo do rascunho pode não ser mantido",
   "92628396c558d315": "Preparando",
@@ -10138,6 +9933,8 @@
   "a6979d1580d6e58e": "Pesquisando modelos do projeto...",
   "1c0ea80db888744e": "Nenhum modelo encontrado",
   "1b4fa45dbaca4b1d": "Configurações do provedor",
+  "04c2c5ef0a9a469b": "There is no model on this computer yet.",
+  "7bca0098ed781d05": "Download one or choose the folder yours are in",
   "573648d51e8407c4": [["label"], ": desativado nas configurações."],
   "4133fd562fbb0859": [["label"], ": indisponível. ", ["message"]],
   "bb351f81dd72771f": [["label"], ": limitado. ", ["message"]],
@@ -15855,6 +15652,20 @@
   "cbff27b770de81c2": "Configuração necessária",
   "1c5879d287821457": "Definir como padrão",
   "4082cde5252183e6": "Acessível em",
+  "91980578b3d559db": "Search models or providers",
+  "3d4100a88648be13": [["count"], " selected"],
+  "ff6a7a03f32bdb34": ["All models of ", ["provider"]],
+  "1e2e573562ca119d": "Models in Auto",
+  "77716770902414f6": "Tick a provider to take all of its models, or unfold it to pick single ones.",
+  "1a0b21dde5a8cb9d": "Add all favorites",
+  "14ef219061146243": "Add all found",
+  "3a18b5b2d2268ff5": "Add all",
+  "89d35f96068fbc93": "Clear selection",
+  "83a8acdd9b76b101": "No model matches.",
+  "e321d312eb7386a8": "Apply",
+  "9c9687aa4d3e9b2c": "Auto mode",
+  "a82df1638cb49a26": "Models in Auto",
+  "023d626886d2ed4f": [["provider"], " · not available, skipped"],
   "61918b75e76d6335": "Equilibrado",
   "60be730d7d5032dc": "Desempenho",
   "1cf82eac83527dee": "Economia de bateria",
@@ -17617,6 +17428,13 @@
   "cf6dd5eb5d624b4b": "Microfones, preferido primeiro",
   "77ed3a8ee4c895f3": ["Mover ", ["name"], " para cima"],
   "efea9381e4240de0": ["Mover ", ["name"], " para baixo"],
+  "035d919fa2d121dc": ["Remove ", ["name"], " from Auto"],
+  "0bbd6d5274c50a2d": ["Show all ", ["count"], " models"],
+  "3e8de4236aaed203": "Adds “Auto” to your favorites in threads, chats, and on the phone. It picks the model that fits the task and switches to another provider with another model when one fails.",
+  "abe52ce5d78f0fc5": "Add a provider with its own API first. Models of coding agents can't be used.",
+  "d3f6d62e066fd2a2": "Any model of a provider with its own API. Between models that fit equally well, the upper one goes first.",
+  "c60b87aa801acaa0": "Choose models",
+  "ace3070cbeb32e31": "Show fewer",
   "83cae9e2273bb008": ["Esquecer ", ["name"]],
   "e78e2b3c49707388": "Não conectado",
   "6cb2ba29a0e46a59": "O teste de microfone não está disponível neste navegador. Use HTTPS ou o app desktop.",
@@ -18060,6 +17878,8 @@
   "5c23fb5b38762b09": "Projeto do GCP",
   "fddda8ab066bb6b8": "Local do GCP",
   "ec1c7c1a84bb3b28": "Origem do ACP",
+  "47f76d696cbf19c5": "Show paid models",
+  "73b025dea2bceff8": "Kilo Code lists only its free models. Turn this on to list the paid ones too.",
   "ab30616d31f823d5": "ID do agente no registro",
   "4e2a2bf842db5e74": "Substituição do executável",
   "5a12444804ce2cf4": "Método de autenticação",
@@ -18896,6 +18716,7 @@
   "8093a166374c3111": "Animações dos painéis",
   "4289aa2fe13992f5": "Idioma",
   "3ac964c639e5b2de": "Formato de horário",
+  "652e3e4292197762": "Só quando uma thread precisar de você",
   "6a994710fa6038b8": "Notificações no app",
   "34e6a30e96e3a25c": "Agrupamento de projetos",
   "c1ad7ceaf68ebad5": "Ordem dos projetos",
@@ -18945,6 +18766,7 @@
   "dc07aa37cbf0c321": "Agrupamento de projetos",
   "2d56fec612cd7754": "Redefinir a ordem dos projetos para o padrão",
   "a5169b903d6a9126": "Redefinir a seção Trabalhando para o padrão",
+  "12f7720e83d92334": "Only active threads",
   "3ab816eed991790d": "Confirmações",
   "4eb6ec087020ac5a": "Redefinir a confirmação ao desafixar para o padrão",
   "9bbc5272ef9e9c14": "Confirmar ao desafixar threads",
@@ -19074,10 +18896,12 @@
   "7c0512387c3a42ea": "Estável",
   "3476687eaa175b32": "Nightly",
   "0dde92a0e2d0258a": "Mais recente",
+  "80a5a5cada75eaa6": "Aprovações, perguntas e falhas. Turnos concluídos ficam em silêncio.",
   "cbf6a6bbc17e75e1": "Mostra um aviso quando outra thread termina, falha ou precisa de uma resposta ou aprovação enquanto o app está em foco.",
   "83ca942c7163904f": "Combina repositórios correspondentes entre ambientes.",
   "609da998ca13521e": "Ordem dos projetos no seletor da barra lateral e na paleta de comandos.",
   "b4c541137a76b351": "Agrupa as threads em andamento e em monitoramento em uma seção Trabalhando. Elas voltam ao topo da caixa de entrada quando precisam de você. A barra lateral sem graça do Labs não tem seção Trabalhando.",
+  "8a32115c69804cb6": "List only threads that are working, wait for you, have an unread answer or were used in the last three hours. The others move to the Settled section below.",
   "e815f49e5abedcfd": "Pergunta antes de desafixar uma thread da seção de fixadas.",
   "41210f99adeeba78": "Exige um segundo clique para confirmar antes de arquivar uma thread.",
   "84f3d2cefc8d2a74": "Pergunta antes de excluir uma thread e o histórico dela.",
@@ -20530,13 +20354,7 @@
   "dd2e77252c30ab9d": "Nenhum servidor MCP configurado neste ambiente.",
   "d2186474e9a34805": "Servidor",
   "e0f1789c4964d62c": "Endereço ou comando",
-  "27e7ad8e58037a82": "O Gateway MCP está desativado, então você não pode fazer login aqui.",
-  "19eb5d33bba23381": "O Gateway MCP está desativado, então os agentes não usam estes logins.",
-  "412211be51fc42c1": "O Gateway MCP está desativado. Ative-o em Labs para usar logins aqui.",
   "96a93da2b0cbb58c": "Abrir Labs",
-  "1513719fec2eab1c": "Conectado",
-  "09699211838572a5": "Precisa de login",
-  "4cfc9c05b5b568d7": "Outros servidores",
   "ce3e67b64d87bb9c": "Saindo…",
   "1982fcdabf3508e7": "O T3 Code encerra a sessão, a menos que outra configuração a utilize.",
   "e1c877654d08f0ac": "Os agentes deixam de recebê-lo do T3 Code.",
@@ -20713,6 +20531,11 @@
   "f08f50f15e5fb4d4": "Gerenciar chave",
   "a00f790f49e96b07": "Não baixado",
   "5d91deb6e6c5cb88": "Pronto",
+  "06093982f3e55398": "Configurando…",
+  "3cfb5b36f2689637": "Configurar novamente",
+  "6f3bb08b46601894": "Outra pasta de projeto",
+  "16b4c53c12aac779": "Escolher pasta",
+  "64ea56e5c9546de2": "A primeira vez pode levar alguns minutos.",
   "d659486fcc3a2f0b": [
     "Seu primeiro ditado usa ",
     ["label"],
@@ -20858,6 +20681,14 @@
     ["idleMinutes"],
     " min de inatividade"
   ],
+  "ee0c7687fdd39843": ["Configurar ", ["name"]],
+  "d8a29023f2b9f925": "Escolha um projeto. O T5 adiciona a ele o pacote MCP for Unity e conecta seus agentes. Se faltar o uv, o T5 o instala.",
+  "258a08abf9de1715": "Escolha um projeto. O T5 ativa nele os plugins MCP do próprio Unreal e conecta seus agentes. Feche antes o editor do Unreal.",
+  "7c7e44a530faf302": "Pronto. Abra o projeto no Unity e inicie uma nova thread.",
+  "dc8e1a0942909c5e": "Pronto. Abra o projeto no Unreal e inicie uma nova thread.",
+  "9f928350b6af458c": "Procurando projetos…",
+  "78bdbbb2a76ab50e": "Nenhum projeto encontrado. Informe uma pasta de projeto abaixo.",
+  "af9bb74a667e8028": "Requer Unreal 5.8",
   "d0e96f3fe761fab8": "Endpoint de API personalizado",
   "8666717172688da8": "Verificando o status do provedor",
   "e855a298a345f695": "Aguardando o servidor informar os detalhes de instalação e autenticação.",
@@ -20995,6 +20826,7 @@
   "79cc709a153be9b7": "uso cota limite de taxa redefinir despertar recuperar continuar",
   "97159b8f9c3349a4": "uso cota limite de taxa redefinir recuperar continuar",
   "cac7d70a0cd22347": "ocultar agrupar em execução monitoramento threads caixa de entrada barra lateral prateleira",
+  "765937d348bded5a": "sidebar thread list quiet done settled hide old threads",
   "743dda5e37bdd614": "beta pastas projeto árvore barra lateral clássica",
   "43eeee8c6cc810b8": "beta barra lateral sem graça pasta linhas várias linhas branch pull request detalhes",
   "87826b0c9c56666e": "ocultar chamadas de ferramentas comandos edições pesquisas registro de trabalho atividade chat silencioso zen só respostas finais",
@@ -21032,6 +20864,7 @@
   "6481013eafb34fdb": "pull request inatividade conclusão automática merge fechar barra lateral",
   "f1c5283ef348ebb4": "thread tempo limite atividade barra lateral",
   "06fc34ffaa476b64": "notificação som alerta conclusão resposta aprovação desktop",
+  "0aa70bdc67e51816": "notificação som silêncio conclusão concluído aprovação resposta falha",
   "e53926e46882fb86": "notificação aviso pop-up conclusão resposta aprovação falha",
   "5ac8ffe5a0115823": "idioma localidade tradução inglês english deutsch alemão español espanhol français francês português portuguese brasil brasileiro chinês 中文 japonês 日本語 coreano 한국어 russo русский sueco swedish svenska sprache idioma langue 语言 言語 언어 язык",
   "c07429ef849c64c3": "horário relógio localidade sistema navegador so 12 horas 24 horas",
@@ -21088,6 +20921,7 @@
   "7d8c4fc69eb08bd8": "agentes cli codex claude cursor grok fx kiro opencode antigravity google entrar sair instalar assinatura instâncias autenticação chave de api modelos configuração caminho do binário diretório de configuração codex_home shadow home endpoint argumentos variáveis de ambiente nome de exibição cor de destaque personalizado favorito oculto compactação automática sessões nativas importar retomar",
   "c7d523a8080278d1": "Provedores de uso",
   "5adabd515ad931c3": "fontes de uso CLIProxyAPI proxy de CLI hub cota assinatura limites chave de gerenciamento adicionar remover",
+  "4b19930b29ddb692": "automatic model fallback failover switch provider favorites routing",
   "9064800223f7e641": "Geradores de texto",
   "4789486105d5b4aa": "modelo api chave de api openai openrouter anthropic ollama lm studio endpoint personalizado url base títulos de threads mensagens de commit",
   "ba742ef27be1950e": "Intervalo de verificação de saúde",
@@ -22127,14 +21961,28 @@
   "d1d1a52cef61e4ec": "Padrão",
   "713e62905a105d79": "Rápido",
   "b451c62a2d45932a": "Ultrarrápido",
-  "f8bfe6b9e3a7d662": [
-    ["target"],
-    " mapeia este modelo. Remova-o de \"Aplicar a\" ou limpe o mapeamento dele primeiro."
-  ],
   "bb2db27d3ed868e3": "Mapeie para outro modelo.",
-  "71d97f138542bbf4": [["field"], " é obrigatório em ", ["target"], "."],
+  "71d97f138542bbf4": [["field"], " é obrigatória em ", ["target"], "."],
+  "49a7a4ee4cebf518": "Os mapeamentos de modelos não podem formar um ciclo.",
   "e54f751c41b4342b": "Use números não negativos para os preços.",
+  "479fd7841e2bcf7c": [["field"], " é obrigatória."],
   "ffcc98184d347eb2": ["Os mapeamentos de modelos não podem formar um ciclo em ", ["target"], "."],
+  "c3de9d2c72180c5a": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": [
+          ["target"],
+          " mapeia este modelo. Remova-o de \"Aplicar a\" ou limpe o mapeamento dele primeiro."
+        ],
+        "other": [
+          ["target"],
+          " mapeiam este modelo. Remova-os de \"Aplicar a\" ou limpe os mapeamentos deles primeiro."
+        ]
+      }
+    ]
+  ],
   "bb73dd0d9c91a45a": "Atualize o servidor para mapear modelos",
   "00933e00ea3ba26b": "Não foi possível salvar. Tente novamente.",
   "99a4c3e88fad5453": "Limites",
@@ -22793,8 +22641,6 @@
   "aefb74928bd5de6a": "Concluir",
   "4412f47232ce48f8": "Transferir",
   "5ca008b1629ffacb": ["Pull requests: ", ["count"]],
-  "41c31c6ea26aba37": "Organizar",
-  "cdba86ce40c29852": "Transferir",
   "1957ad8996a70911": [
     "Na fila (#",
     ["position"],
@@ -23277,8 +23123,6 @@
   "b3664e5f15e7cdcd": "Graphify ativado: menos tokens",
   "f476cd40ed7050e3": "Graphify desativado",
   "f5e0d5faec5f17f2": "Não foi possível executar o arquivo",
-  "6e468f6a8de2f584": "Nenhum modelo instalado.",
-  "9f3b0031578286ab": "Obter modelos nas Configurações",
   "33a2acdd12f22ba5": "Enviado pelo T5 Code",
   "8e6cdc0ed90de4f3": "Atualize o servidor do T5 Code deste ambiente para navegar pelos pull requests.",
   "9ee7f609299d1178": "Atualize o servidor do T5 Code deste ambiente para navegar pelas issues.",
@@ -23625,6 +23469,8 @@
   "bb162a85df6edde7": ["Tamanho ", ["gb"], " GB, ", ["params"], " parâmetros"],
   "f1725b0996e1bba4": ["T5 score ", ["score"], " (", ["name"], ")"],
   "5306fee032a8e005": "Obter",
+  "2d60f5e3cc9b9f9f": "The model could not be deleted.",
+  "c708b1394b4d6543": "That folder can't be used.",
   "cfcc393f2563c90a": "Não foi possível iniciar o download.",
   "9585523d5f445cd4": "Modelos locais",
   "b1c6b003cdee67fa": "Local models view",
@@ -23637,8 +23483,12 @@
   "ad6f8032eb7147ce": "Procurando modelos locais…",
   "b9b4b8d2ca8fec39": "Motores",
   "f430b1df3970b534": ["Modelos instalados (", ["count"], ")"],
+  "9976eb83ca0d9b97": "New models are saved in",
+  "d253b9898166cedc": "Change",
   "782ede05f80e1f4c": "Ainda não há modelo neste computador. Obtenha um abaixo.",
   "efd22160d2a11d99": "Carregado",
+  "44f3a9e5ddca2a49": "A speculative-decoding helper without its model. It is no chat model of its own.",
+  "2c82916d0507139a": "Helper file only",
   "db745ad8a038ba54": "Obter modelos",
   "aa86814d09a29212": "Pesquise modelos no Hugging Face, ex.: qwen coder, gemma, vision",
   "c151326231153be7": "Pesquisando no Hugging Face…",
@@ -23872,5 +23722,133 @@
     ["version"],
     " novamente pelo botão de atualização."
   ],
-  "b053968cbdd9a706": "Sem limite"
+  "b053968cbdd9a706": "Sem limite",
+  "9f42ea1a264a99bd": [
+    "Aberta ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["há ", ["count"], "h"],
+        "minutes": ["há ", ["count"], "min"],
+        "now": "agora mesmo",
+        "other": ["há ", ["count"], "d"]
+      }
+    ]
+  ],
+  "dd64ea6549b72a54": [
+    "Fechada ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["há ", ["count"], "h"],
+        "minutes": ["há ", ["count"], "min"],
+        "now": "agora mesmo",
+        "other": ["há ", ["count"], "d"]
+      }
+    ]
+  ],
+  "0ae5631a48a3f69f": [
+    "Atualizado ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["há ", ["count"], "h"],
+        "minutes": ["há ", ["count"], "min"],
+        "now": "agora mesmo",
+        "other": ["há ", ["count"], "d"]
+      }
+    ]
+  ],
+  "9da2c420fd6b4f71": [
+    "Solicitado ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["há ", ["count"], "h"],
+        "minutes": ["há ", ["count"], "min"],
+        "now": "agora mesmo",
+        "other": ["há ", ["count"], "d"]
+      }
+    ]
+  ],
+  "6788f89a9d8b676d": [
+    "perguntou ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["há ", ["count"], "h"],
+        "minutes": ["há ", ["count"], "min"],
+        "now": "agora mesmo",
+        "other": ["há ", ["count"], "d"]
+      }
+    ]
+  ],
+  "82db057fe2984d62": [
+    "respondido ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["há ", ["count"], "h"],
+        "minutes": ["há ", ["count"], "min"],
+        "now": "agora mesmo",
+        "other": ["há ", ["count"], "d"]
+      }
+    ]
+  ],
+  "87b26e723e2264c4": [
+    "por você, ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["há ", ["count"], "h"],
+        "minutes": ["há ", ["count"], "min"],
+        "now": "agora mesmo",
+        "other": ["há ", ["count"], "d"]
+      }
+    ]
+  ],
+  "f1acf6250b2122a1": [
+    "por ",
+    ["who"],
+    ", ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["há ", ["count"], "h"],
+        "minutes": ["há ", ["count"], "min"],
+        "now": "agora mesmo",
+        "other": ["há ", ["count"], "d"]
+      }
+    ]
+  ],
+  "0423fedc1a75d222": [
+    ["workflow"],
+    " · iniciado ",
+    [
+      "unit",
+      "select",
+      {
+        "hours": ["há ", ["count"], "h"],
+        "minutes": ["há ", ["count"], "min"],
+        "now": "agora mesmo",
+        "other": ["há ", ["count"], "d"]
+      }
+    ]
+  ],
+  "945d51eefb352167": "Um convidado enviou uma mensagem para esta thread. Revise-a antes de adiar a thread.",
+  "1e7db752035af50b": "Esta thread ainda está iniciando um turno. Tente novamente quando ela estiver em execução.",
+  "0a3aced20df43c2c": "Adicionar máquina ao T3 Connect?",
+  "a45e9ac0fee48bf8": "Revisar",
+  "c92bbabf1eecd3d7": "Solicitações de entrada no T3 Connect",
+  "af82430ae1f4707a": "Mostrar uma notificação quando uma máquina solicitar acesso. Dispensar a notificação ou rejeitar a solicitação silencia novas notificações por 24 horas.",
+  "01a419e11bbdf6df": "Adicionar máquina",
+  "db97f5806fa2df30": "Nome informado"
 }

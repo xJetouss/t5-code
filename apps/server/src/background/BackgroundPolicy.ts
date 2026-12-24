@@ -38,6 +38,8 @@ export class BackgroundPolicy extends Context.Service<
     readonly shouldRunOpportunisticWork: Effect.Effect<boolean>;
     /** Host power and lock state only, for server-owned work that no client lease asks for. */
     readonly shouldRunHostWork: Effect.Effect<boolean>;
+    /** Asks the desktop app for a fresh power sample; `snapshot` has it shortly after. */
+    readonly requestHostPowerSample: Effect.Effect<void>;
   }
 >()("t3/background/BackgroundPolicy") {}
 
@@ -299,6 +301,7 @@ export const make = Effect.fn("background.policy.make")(function* () {
     shouldRunScopeWork,
     shouldRunOpportunisticWork,
     shouldRunHostWork,
+    requestHostPowerSample: hostPowerMonitor.requestSample,
   });
 });
 

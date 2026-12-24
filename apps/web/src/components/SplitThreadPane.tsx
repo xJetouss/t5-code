@@ -370,7 +370,10 @@ export function Workspace(props: {
           if (!dragged || !at) return;
           event.preventDefault();
           store.setTabDrag(null);
-          if (at.zone === "center") store.moveTab(dragged.key, dragged.pane, at.pane, null, false);
+          // A sidebar row is dragged from no pane: it opens beside or in the pane.
+          if (dragged.pane < 0) store.splitWith(dragged.key, at.zone, at.pane);
+          else if (at.zone === "center")
+            store.moveTab(dragged.key, dragged.pane, at.pane, null, false);
           else if (at.restack) store.restackPane(at.restack.fromPane, at.pane, at.zone);
           else store.splitWith(dragged.key, at.zone, at.pane);
         }}

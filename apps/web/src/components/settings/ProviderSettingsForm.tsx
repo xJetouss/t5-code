@@ -118,6 +118,11 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["GCP project", msg("GCP project")],
   ["GCP location", msg("GCP location")],
   ["ACP source", msg("ACP source")],
+  ["Show paid models", msg("Show paid models")],
+  [
+    "Kilo Code lists only its free models. Turn this on to list the paid ones too.",
+    msg("Kilo Code lists only its free models. Turn this on to list the paid ones too."),
+  ],
   ["Registry agent ID", msg("Registry agent ID")],
   ["Executable override", msg("Executable override")],
   ["Authentication method", msg("Authentication method")],
@@ -325,6 +330,14 @@ export function deriveProviderSettingsFields(
         return [];
       }
       if (isLocalAcp && key !== "source" && key !== "commandPath") return [];
+      // Only Kilo Code mixes free and paid models in one catalog.
+      if (
+        definition.driverKind === "acpRegistry" &&
+        key === "showPaidModels" &&
+        readProviderConfigString(value, "agentId") !== "kilo"
+      ) {
+        return [];
+      }
 
       const annotatedTitle = readFieldAnnotationString(fieldSchema, "title");
       const annotatedDescription = readFieldAnnotationString(fieldSchema, "description");

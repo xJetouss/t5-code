@@ -503,6 +503,7 @@ const migrationEntries = [
   ],
   // T5 Code fork migrations, numbered after upstream's highest id.
   [173, "ScheduledTaskAgentId", () => import("./Migrations/173_ScheduledTaskAgentId.ts")],
+  [174, "RemoteResultIndex", () => import("./Migrations/174_RemoteResultIndex.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

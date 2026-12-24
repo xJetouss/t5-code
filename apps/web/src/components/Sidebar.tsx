@@ -38,7 +38,10 @@ import {
   inboxActiveOrder,
   isThreadWorking,
 } from "@t3tools/client-runtime/state/thread-inbox";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
+import { useNowMinute } from "../hooks/useNowMinute";
 import {
+  createMemoizedSettledThreadSorter,
   deriveThreadListShelves,
   partitionThreadList,
   PROJECT_FOLDER_PREVIEW_COUNT,
@@ -48,7 +51,10 @@ import {
   THREAD_LIST_SETTLED_PAGE_COUNT,
 } from "@t3tools/client-runtime/state/thread-list";
 import { activeSortKeys, sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
-import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  pinnedThreadsByGroup,
+  threadGroupPinTargets,
+} from "@t3tools/client-runtime/state/thread-groups";
 import {
   filterSearchableThreads,
   groupProjectIdsByEnvironment,
@@ -422,6 +428,7 @@ const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
 
 const inboxReturns = createInboxReturnTracker();
+const sortSettled = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
 
 type SidebarOptimisticDrop = {
   readonly key: string;
@@ -610,8 +617,25 @@ function useSidebarThreads(input: {
     clockKey: `${snoozeWakeClock}:${inboxReturnsVersion}`,
   });
 
-  const { pinnedThreads, activeThreads, workingThreads, snoozedThreads, settledThreads } =
-    partition;
+  const onlyActiveThreads = useClientSettings((s) => s.sidebarOnlyActiveThreads);
+  const nowMinute = useNowMinute();
+  const { pinnedThreads, workingThreads, snoozedThreads } = partition;
+  // T5 Code: quiet threads (idle, seen, nothing to answer) leave the list for the Settled section.
+  const quietThreads = onlyActiveThreads
+    ? partition.activeThreads.filter(
+        (thread) =>
+          threadShellKey(thread) !== routeRowThreadKey && isQuietThread(thread, nowMinute),
+      )
+    : [];
+  const quietKeys = new Set(quietThreads.map(threadShellKey));
+  const activeThreads =
+    quietKeys.size === 0
+      ? partition.activeThreads
+      : partition.activeThreads.filter((thread) => !quietKeys.has(threadShellKey(thread)));
+  const settledThreads =
+    quietKeys.size === 0
+      ? partition.settledThreads
+      : sortSettledThreads([...partition.settledThreads, ...quietThreads]);
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
@@ -745,6 +769,24 @@ function useSidebarThreads(input: {
   };
 }
 
+/** How long a seen, idle thread stays in the list before it counts as done. */
+const QUIET_THREAD_AFTER_MS = 3 * 60 * 60 * 1000;
+
+/** `nowMinute` ticks once a minute, so a thread turns quiet without other changes. */
+function isQuietThread(thread: EnvironmentThreadShell, nowMinute: string): boolean {
+  if (isThreadWorking(thread)) return false;
+  if (thread.hasPendingApprovals || thread.hasPendingUserInput) return false;
+  if (thread.pendingSubagentRequest != null || thread.hasActionableProposedPlan) return false;
+  if (thread.settledOverride === "active" || hasUnseenCompletion(thread)) return false;
+  const lastActivity = Math.max(
+    Date.parse(thread.updatedAt),
+    Date.parse(thread.latestUserMessageAt ?? ""),
+    Date.parse(thread.latestRun?.completedAt ?? ""),
+  );
+  const now = Date.parse(`${nowMinute}:00.000Z`);
+  return Number.isFinite(lastActivity) && now - lastActivity > QUIET_THREAD_AFTER_MS;
+}
+
 function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   const {
     threads,
@@ -767,6 +809,7 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     sortActiveBySend,
     isWorking: inboxObservation.isWorking,
     inboxReturnAt: inboxObservation.returnedAt,
+    sortSettled,
     overrideThread:
       optimisticDrop === null
         ? undefined
@@ -1531,15 +1574,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       settledThreads,
       loadedThreads: threads,
     });
-  // Unpin group also covers pinned members the outline hides (other projects, snoozed, settled),
-  // since any of them would bring the group back to Pinned.
-  const pinnedThreadsByGroup = threadGroups(
-    threads.filter((thread) => thread.archivedAt === null && thread.pinnedAt != null),
-  );
+  const pinnedByGroup = pinnedThreadsByGroup(threads);
   const groupPinTargets = (outline: Parameters<typeof SidebarThreadGroup>[0]["outline"]) =>
-    outline.section === "pinned"
-      ? (pinnedThreadsByGroup.get(outline.group.id) ?? EMPTY_THREADS)
-      : outline.members;
+    threadGroupPinTargets(
+      { section: outline.section, groupId: outline.group.id },
+      outline.members,
+      pinnedByGroup,
+    );
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.

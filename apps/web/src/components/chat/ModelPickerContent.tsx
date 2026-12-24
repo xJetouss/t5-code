@@ -1,9 +1,10 @@
+import { AUTO_MODE_INSTANCE_ID } from "@t3tools/shared/autoMode";
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import { sameModelSlug } from "@t3tools/shared/customModelSlug";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   type EnvironmentId,
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
@@ -179,6 +180,7 @@ function adjacentModelPickerProvider(input: {
   ]!;
 }
 
+const AUTO_INSTANCE = ProviderInstanceId.make(AUTO_MODE_INSTANCE_ID);
 const EMPTY_MODEL_JUMP_LABELS = new Map<string, string>();
 const MODEL_LIST_ESTIMATED_ITEM_SIZE = 32;
 // Rendered heights in `--spacing` units. Chrome is the search box and list padding, plus a 1px border.
@@ -350,14 +352,14 @@ function LocalModelsEmpty({ onRequestClose }: { onRequestClose: (() => void) | u
   const navigate = useNavigate();
   return (
     <p className="shrink-0 px-3 py-4 text-center text-xs leading-snug text-muted-foreground">
-      <T>No models installed.</T>{" "}
+      <T>There is no model on this computer yet.</T>{" "}
       <InlineButton
         onClick={() => {
           onRequestClose?.();
           void navigate({ to: "/settings/local-models" });
         }}
       >
-        <T>Get models in Settings</T>
+        <T>Download one or choose the folder yours are in</T>
       </InlineButton>
     </p>
   );
@@ -474,12 +476,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
       if (
-        props.lockedProvider !== null ||
+        (props.lockedProvider !== null && props.activeInstanceId !== AUTO_MODE_INSTANCE_ID) ||
         activeInstanceHasSelectableUnavailableModel ||
         activeInstanceNeedsSetup
       ) {
         return props.activeInstanceId;
       }
+      // Auto has no tab of its own.
+      if (props.activeInstanceId === AUTO_MODE_INSTANCE_ID) return "favorites";
       const hasPickableFavorite = favorites.some((favorite) => {
         const entry = instanceEntries.find((entry) => entry.instanceId === favorite.provider);
         return (
@@ -504,7 +508,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     gitCwd: props.workspaceCwd ?? null,
     instanceId: selectedInstanceId === "favorites" ? undefined : selectedInstanceId,
   });
-  const favoritesSet = new Set(favorites.map((fav) => providerModelKey(fav.provider, fav.model)));
+  // Auto is always a favorite: it is listed nowhere else.
+  const favoritesSet = new Set([
+    ...favorites.map((fav) => providerModelKey(fav.provider, fav.model)),
+    ...(modelOptionsByInstance.get(AUTO_INSTANCE) ?? []).map((option) =>
+      providerModelKey(AUTO_INSTANCE, option.slug),
+    ),
+  ]);
   const [expandedLegacyInstances, setExpandedLegacyInstances] = useState(
     () =>
       new Set<ProviderInstanceId>(
@@ -537,6 +547,17 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
 
   const handleSelectInstance = (instanceId: ProviderInstanceId | "favorites") => {
     setSelectedInstanceId(instanceId);
+    // T5 Code: opening a provider's tab starts its local server (FreeLLMAPI) if it is down.
+    const tabEntry =
+      instanceId === "favorites"
+        ? undefined
+        : instanceEntries.find((candidate) => candidate.instanceId === instanceId);
+    if (props.environmentId !== null && tabEntry?.driverKind === "opencode") {
+      void wakeLocalProvider({
+        environmentId: props.environmentId,
+        input: { instanceId: tabEntry.instanceId, wakeLocal: true },
+      });
+    }
     // Focusing the search on touch raises the on-screen keyboard on every provider tap.
     if (view.matchMedia("(pointer: coarse)").matches) return;
     view.requestAnimationFrame(() => {
@@ -728,7 +749,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return disabled;
   })();
   const sidebarInstanceEntries = (() => {
-    const enabledEntries = instanceEntries.filter(isProviderInstancePickerVisible);
+    const enabledEntries = instanceEntries.filter(
+      (entry) => isProviderInstancePickerVisible(entry) && entry.instanceId !== AUTO_INSTANCE,
+    );
     if (!isLocked) {
       return enabledEntries;
     }
@@ -744,7 +767,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     return [...available, ...disabled];
   })();
   const showSidebar = !isSearching && sidebarInstanceEntries.length > 0;
-  const instanceOrder = instanceEntries.map((entry) => entry.instanceId);
+  const instanceOrder = [
+    AUTO_INSTANCE,
+    ...instanceEntries
+      .map((entry) => entry.instanceId)
+      .filter((instanceId) => instanceId !== AUTO_INSTANCE),
+  ];
 
   const filteredModels = (() => {
     let result = flatModels;
@@ -918,7 +946,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       ),
     ),
   ])();
-  const filteredItemKeys = ((): string[] => {
+  // A refresh can briefly list a model twice; a repeated key makes the virtual list stack rows.
+  const filteredItemKeys = ((): string[] => [...new Set(listedItemKeys())])();
+  function listedItemKeys(): string[] {
     const keyOf = (model: ModelPickerItem) => modelPickerModelKey(model.instanceId, model.slug);
     if (subProviderSections) {
       return [
@@ -932,7 +962,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     const modelKeys = visibleModels.map(keyOf);
     // The toggle trails the list, so expanding it reveals older models above it.
     return legacySection ? [...modelKeys, legacySection.key] : modelKeys;
-  })();
+  }
   const filteredModelByKey = ((): ReadonlyMap<string, ModelPickerItem> =>
     new Map(
       visibleModels.map(
@@ -1212,7 +1242,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             {filteredItemKeys.length === 0 ? null : (
               <ModelPickerList
                 // Recycled rows from another provider tab outlived a category switch; remount per tab.
-                key={isSearching ? "search" : selectedInstanceId}
+                key={`${isSearching ? "search" : selectedInstanceId}:${filteredItemKeys.length}`}
                 listRef={modelListRef}
                 itemKeys={filteredItemKeys}
                 extraData={modelListExtraData}

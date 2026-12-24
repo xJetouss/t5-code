@@ -1,6 +1,8 @@
 import { McpStore } from "./mcpStore/McpStore.ts";
 import { SkillStore } from "./skills/SkillStore.ts";
 import { LocalModels } from "./localModels/LocalModels.ts";
+import { ComposerDrafts } from "./composerDrafts/ComposerDrafts.ts";
+import { PlainChatHistory } from "./composerDrafts/PlainChatHistory.ts";
 import { wakeRelayRoute } from "@t3tools/provider-opencode/server";
 import {
   AgentToolsListError,
@@ -313,6 +315,7 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
+import * as QuestionAlerts from "./background/QuestionAlerts.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -1258,6 +1261,7 @@ const SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS = [
   WS_METHODS.serverGetResourceTelemetryHistory,
   WS_METHODS.serverRetryResourceTelemetry,
   WS_METHODS.subscribeResourceTelemetry,
+  WS_METHODS.subscribeQuestionAlerts,
 ] as const;
 export const ServerLifecycleAndTelemetryWsRpcGroup = pickServerWsRpcGroup(
   SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
@@ -2259,7 +2263,7 @@ export const runGitStackedActionStream = (
 export const layerServerConfigWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
   readonly settingsClient: ServerSettings.SettingsClient;
-  /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
+  /** A direct connection can upload files above the usual limit. */
   readonly directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"] | undefined;
 }) =>
   ServerConfigWsRpcGroup.toLayer(
@@ -2864,6 +2868,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
+      const sql = yield* SqlClient.SqlClient;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
         Ref.get(rpcClientIds).pipe(
@@ -2922,6 +2927,10 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
             Effect.map(resourceTelemetry.subscribe, ({ latest, changes }) =>
               Stream.concat(Stream.make(latest), changes),
             ),
+          ),
+        [WS_METHODS.subscribeQuestionAlerts]: (_input) =>
+          QuestionAlerts.streamQuestionAlerts(backgroundPolicy).pipe(
+            Stream.provideService(SqlClient.SqlClient, sql),
           ),
       });
     }),
@@ -3359,7 +3368,7 @@ const layerWsRpc = (
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
   settingsClient: ServerSettings.SettingsClient,
-  /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
+  /** A direct connection can upload files above the usual limit. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
 ) =>
   Layer.mergeAll(
@@ -4418,6 +4427,7 @@ const layerWsRpc = (
             }),
           [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
           [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
+          [WS_METHODS.mcpStoreEngineProjects]: (input) => McpStore.engineProjects(input),
           [WS_METHODS.mcpStoreList]: (_input) => McpStore.list,
           [WS_METHODS.mcpStoreInstall]: (input) => McpStore.install(input),
           [WS_METHODS.mcpStoreUninstall]: (input) => McpStore.uninstall(input),
@@ -4430,6 +4440,10 @@ const layerWsRpc = (
           [WS_METHODS.localModelsSnapshot]: (_input) => LocalModels.snapshot,
           [WS_METHODS.localModelsDownload]: (input) => LocalModels.download(input),
           [WS_METHODS.localModelsSearch]: (input) => LocalModels.search(input),
+          [WS_METHODS.composerDraftsList]: (_input) => ComposerDrafts.list(config.stateDir),
+          [WS_METHODS.composerDraftsSet]: (input) => ComposerDrafts.set(config.stateDir, input),
+          [WS_METHODS.plainChatsList]: (_input) => PlainChatHistory.list(config.stateDir),
+          [WS_METHODS.plainChatsSet]: (input) => PlainChatHistory.set(config.stateDir, input),
           [WS_METHODS.plainChatStart]: (input) =>
             plainChatApiKey(input.target.providerInstanceId).pipe(
               Effect.flatMap((apiKey) => LocalModels.chatStart({ ...input, apiKey })),

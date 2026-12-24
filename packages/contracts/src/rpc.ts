@@ -107,7 +107,7 @@ import {
   AuthAccessStreamEvent,
   EnvironmentAuthorizationError,
 } from "./auth.ts";
-import { ClientActivityReportInput } from "./background.ts";
+import { ClientActivityReportInput, QuestionAlerts } from "./background.ts";
 import {
   FilesystemGetMetadataInput,
   FilesystemGetMetadataResult,
@@ -445,6 +445,8 @@ import {
   MarketPluginChangeResult,
   MarketPluginsResult,
   McpRegistrySearchResult,
+  McpEngineProjectsInput,
+  McpEngineProjectsResult,
   McpStoreChangeResult,
   McpStoreInstallInput,
   McpStoreListResult,
@@ -467,6 +469,14 @@ import {
   PlainChatStartInput,
   PlainChatStartResult,
 } from "./localModels.ts";
+import {
+  ComposerDraftsListResult,
+  ComposerDraftsSetResult,
+  PlainChatsListResult,
+  PlainChatsSetResult,
+  SyncedComposerDraft,
+  SyncedPlainChat,
+} from "./composerDrafts.ts";
 import {
   UsageLimitSourceError,
   ProviderConsumeResetCreditInput,
@@ -720,6 +730,7 @@ export const WS_METHODS = {
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
   serverGetHostResources: "server.getHostResources",
+  mcpStoreEngineProjects: "mcpStore.engineProjects",
   mcpStoreList: "mcpStore.list",
   mcpStoreInstall: "mcpStore.install",
   mcpStoreUninstall: "mcpStore.uninstall",
@@ -732,6 +743,10 @@ export const WS_METHODS = {
   localModelsSnapshot: "localModels.snapshot",
   localModelsDownload: "localModels.download",
   localModelsSearch: "localModels.search",
+  composerDraftsList: "composerDrafts.list",
+  composerDraftsSet: "composerDrafts.set",
+  plainChatsList: "plainChats.list",
+  plainChatsSet: "plainChats.set",
   plainChatStart: "plainChat.start",
   plainChatPoll: "plainChat.poll",
   plainChatStop: "plainChat.stop",
@@ -862,6 +877,7 @@ export const WS_METHODS = {
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
+  subscribeQuestionAlerts: "subscribeQuestionAlerts",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -1361,6 +1377,12 @@ const WsMcpStoreListRpc = Rpc.make(WS_METHODS.mcpStoreList, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsMcpStoreEngineProjectsRpc = Rpc.make(WS_METHODS.mcpStoreEngineProjects, {
+  payload: McpEngineProjectsInput,
+  success: McpEngineProjectsResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsMcpStoreInstallRpc = Rpc.make(WS_METHODS.mcpStoreInstall, {
   payload: McpStoreInstallInput,
   success: McpStoreChangeResult,
@@ -1418,6 +1440,30 @@ const WsLocalModelsDownloadRpc = Rpc.make(WS_METHODS.localModelsDownload, {
 const WsLocalModelsSearchRpc = Rpc.make(WS_METHODS.localModelsSearch, {
   payload: LocalModelSearchInput,
   success: LocalModelSearchResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsComposerDraftsListRpc = Rpc.make(WS_METHODS.composerDraftsList, {
+  payload: Schema.Struct({}),
+  success: ComposerDraftsListResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsComposerDraftsSetRpc = Rpc.make(WS_METHODS.composerDraftsSet, {
+  payload: SyncedComposerDraft,
+  success: ComposerDraftsSetResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsPlainChatsListRpc = Rpc.make(WS_METHODS.plainChatsList, {
+  payload: Schema.Struct({}),
+  success: PlainChatsListResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsPlainChatsSetRpc = Rpc.make(WS_METHODS.plainChatsSet, {
+  payload: SyncedPlainChat,
+  success: PlainChatsSetResult,
   error: EnvironmentAuthorizationError,
 });
 
@@ -2930,6 +2976,13 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
   stream: true,
 });
 
+const WsSubscribeQuestionAlertsRpc = Rpc.make(WS_METHODS.subscribeQuestionAlerts, {
+  payload: Schema.Struct({}),
+  success: QuestionAlerts,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -3016,6 +3069,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
   WsServerGetHostResourcesRpc,
+  WsMcpStoreEngineProjectsRpc,
   WsMcpStoreListRpc,
   WsMcpStoreInstallRpc,
   WsMcpStoreUninstallRpc,
@@ -3027,6 +3081,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsLocalModelsSnapshotRpc,
   WsLocalModelsDownloadRpc,
   WsLocalModelsSearchRpc,
+  WsComposerDraftsListRpc,
+  WsComposerDraftsSetRpc,
+  WsPlainChatsListRpc,
+  WsPlainChatsSetRpc,
   WsPlainChatStartRpc,
   WsPlainChatPollRpc,
   WsProviderApiKeysRevealRpc,
@@ -3212,6 +3270,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  WsSubscribeQuestionAlertsRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,

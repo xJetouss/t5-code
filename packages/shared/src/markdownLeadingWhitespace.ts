@@ -1,7 +1,7 @@
 import type { Root } from "mdast";
 import type { Transformer } from "unified";
 
-import { GITHUB_ALERT_MARKER } from "./markdownGithubAlerts.ts";
+import { GITHUB_ALERT_MARKER, githubAlertMarkerWrittenAt } from "./markdownGithubAlerts.ts";
 
 interface MarkdownPoint {
   readonly line: number;
@@ -310,11 +310,12 @@ function restoreParagraph(
 }
 
 // The alert plugin reads the marker from the first text, and drops the marker's line.
-function startsWithAlertMarker(paragraph: MarkdownNode): boolean {
+function startsWithAlertMarker(source: Source, paragraph: MarkdownNode): boolean {
   const first = paragraph.children?.[0];
   const match = first?.type === "text" ? GITHUB_ALERT_MARKER.exec(first.value ?? "") : null;
   return (
     match !== null &&
+    githubAlertMarkerWrittenAt(source.text, first?.position?.start.offset) &&
     (/[\r\n]$/.test(match[0]) ||
       paragraph.children?.length === 1 ||
       paragraph.children?.[1]?.type === "break")
@@ -328,7 +329,7 @@ function visit(
   firstInQuote: boolean,
 ): void {
   if (node.type === "paragraph") {
-    restoreParagraph(source, node, chain, firstInQuote && startsWithAlertMarker(node));
+    restoreParagraph(source, node, chain, firstInQuote && startsWithAlertMarker(source, node));
     return;
   }
   // Other containers, such as footnote definitions, keep CommonMark's reading.
@@ -372,7 +373,6 @@ const enabledProcessors = new WeakSet<object>();
  * and the agent received it; agent replies and files keep CommonMark's reading.
  */
 function remarkEnableLeadingWhitespace(this: object): undefined {
-  // oxlint-disable-next-line oxc/no-this-in-exported-function -- remark plugin API uses `this` as the processor
   enabledProcessors.add(this);
 }
 
@@ -382,7 +382,6 @@ export function keepsLeadingWhitespace(processor: object): boolean {
 
 /** Sits before plugins that split text without positions, and before list recovery. */
 function remarkKeepLeadingWhitespace(this: object): Transformer<Root> {
-  // oxlint-disable-next-line oxc/no-this-in-exported-function -- remark plugin API uses `this` as the processor
   const processor = this;
   return (tree, file) => {
     if (enabledProcessors.has(processor)) keepLeadingWhitespace(tree, String(file));

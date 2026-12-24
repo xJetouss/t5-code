@@ -39,12 +39,13 @@ cp "$native/target/x86_64-linux-android/release/libt5_android.so" "$work/lib/x86
 "$tools/aapt2" compile --dir "$here/android/res" -o "$work/res.zip"
 "$tools/aapt2" link -o "$work/base.apk" -I "$platform" \
   --manifest "$here/android/AndroidManifest.xml" "$work/res.zip" \
+  --java "$work/gen" \
   --min-sdk-version 26 --target-sdk-version 34 \
   --version-code "$code" --version-name "$version"
-# The one Java class (the keyboard's text field), compiled to classes.dex.
+# The Java classes (the activity with the keyboard's text field, the notification service).
 mkdir -p "$work/classes" "$work/dex"
 javac --release 11 -nowarn -cp "$platform" -d "$work/classes" \
-  "$here/android/java/io/github/xjetouss/t5code/rust/T5Activity.java"
+  $(find "$here/android/java" "$work/gen" -name '*.java')
 "$tools/d8${ext:+.bat}" --release --min-api 26 --lib "$platform" --output "$work/dex" \
   $(find "$work/classes" -name '*.class')
 cp "$work/dex/classes.dex" "$work/classes.dex"

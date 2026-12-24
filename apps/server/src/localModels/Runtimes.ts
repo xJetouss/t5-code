@@ -153,6 +153,66 @@ const PROGRAMS: Readonly<Record<string, RegExp>> = {
   magnitude: /^magnitude\.exe$/i,
 };
 
+/**
+ * Strata's own launcher writes a run-<model>.bat per installed model; the newest one is the
+ * model last set up. T5 runs the command inside it directly: hidden, without opening a browser.
+ */
+function strataRunScript(
+  installPaths: ReadonlyArray<string>,
+):
+  | { readonly program: string; readonly args: ReadonlyArray<string>; readonly cwd: string }
+  | undefined {
+  const scripts = installPaths.flatMap((dir) => {
+    try {
+      return NodeFS.readdirSync(dir)
+        .filter((name) => /^run-.*\.bat$/i.test(name))
+        .map((name) => NodePath.join(dir, name));
+    } catch {
+      return [];
+    }
+  });
+  const newest = scripts
+    .map((path) => ({ path, time: NodeFS.statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0 }))
+    .toSorted((a, b) => b.time - a.time)[0];
+  if (!newest) return undefined;
+  const lines = NodeFS.readFileSync(newest.path, "utf8").split(/\r?\n/);
+  const cwd = lines
+    .map((line) => /^\s*cd\s+\/d\s+"([^"]+)"/i.exec(line)?.[1])
+    .find((dir) => dir !== undefined);
+  const command = lines.find((line) => /^\s*"[^"]+\.exe"/i.test(line));
+  if (!command) return undefined;
+  const parts = [...command.matchAll(/"([^"]*)"/g)].map((match) => match[1] ?? "");
+  const [program, ...args] = parts;
+  if (!program || !NodeFS.existsSync(program)) return undefined;
+  return {
+    program,
+    args: args.filter((arg) => arg !== "--open"),
+    cwd: cwd ?? NodePath.dirname(program),
+  };
+}
+
+/** Model names Strata has set up, from the configs its launcher keeps next to the run scripts. */
+export function strataModelNames(installPaths: ReadonlyArray<string>): ReadonlyArray<string> {
+  return installPaths.flatMap((dir) => {
+    try {
+      return NodeFS.readdirSync(dir)
+        .filter((name) => /^strata-.*\.json$/i.test(name))
+        .flatMap((name) => {
+          try {
+            const config = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, name), "utf8")) as {
+              model_name?: unknown;
+            };
+            return typeof config.model_name === "string" ? [config.model_name] : [];
+          } catch {
+            return [];
+          }
+        });
+    } catch {
+      return [];
+    }
+  });
+}
+
 const launching = new Map<string, Promise<boolean>>();
 /** When each runtime last answered: within 30 s it is not asked again. */
 const answeredAt = new Map<string, number>();
@@ -175,21 +235,24 @@ export function launchRuntime(
     if (id === "ollama" || id === "lmstudio" || id === "bionic")
       return ensureLocalService(`${origin}/v1`);
     const pattern = PROGRAMS[id];
-    const program = pattern ? findProgram(installPaths, pattern) : undefined;
+    const script = id === "strata" ? strataRunScript(installPaths) : undefined;
+    const program = script?.program ?? (pattern ? findProgram(installPaths, pattern) : undefined);
     if (!program) return false;
     try {
-      const child = NodeChildProcess.spawn(program, [], {
+      const child = NodeChildProcess.spawn(program, script?.args ?? [], {
         detached: true,
         stdio: "ignore",
         windowsHide: true,
-        cwd: NodePath.dirname(program),
+        cwd: script?.cwd ?? NodePath.dirname(program),
       });
       child.on("error", () => undefined);
       child.unref();
     } catch {
       return false;
     }
-    for (let waited = 0; waited < 60_000; waited += 1000) {
+    // Strata streams its experts in for a minute or more before its server answers.
+    const patience = id === "strata" ? 240_000 : 60_000;
+    for (let waited = 0; waited < patience; waited += 1000) {
       if (await answers(origin)) return true;
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }

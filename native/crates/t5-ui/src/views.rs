@@ -105,7 +105,10 @@ impl Workspace {
                                 this.shell = shell;
                                 this.refresh_windows(cx);
                             }
-                            Update::Host(_) => {}
+                            Update::Host(_)
+                            | Update::Theme(_)
+                            | Update::Limits(_)
+                            | Update::Server(_) => {}
                             Update::Chat(chat) => {
                                 this.route_chat(&chat, cx);
                                 if this.selected.as_deref() == Some(chat.thread_id.as_str()) {
@@ -202,6 +205,7 @@ impl Workspace {
             Some(thread_id) => crate::server::send(Request::Send {
                 thread_id,
                 text,
+                attachments: serde_json::Value::Null,
                 model: picked,
             }),
             None => {
@@ -220,6 +224,7 @@ impl Workspace {
                 crate::server::send(Request::CreateThread {
                     project_id,
                     text,
+                    attachments: serde_json::Value::Null,
                     model,
                     runtime_mode: self.access.to_owned(),
                     interaction_mode: if self.main.plan { "plan" } else { "default" }.into(),

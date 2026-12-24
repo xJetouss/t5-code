@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A speech bubble with a question mark; Android uses only its shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#ffffffff"
+        android:fillType="evenOdd"
+        android:pathData="M4,2h16a2,2 0,0 1,2 2v12a2,2 0,0 1,-2 2h-6l-5,4v-4h-5a2,2 0,0 1,-2 -2v-12a2,2 0,0 1,2 -2zM11,13.5h2v2h-2zM8.5,8a3.5,3.5 0,1 1,4.5 3.35v1.15h-2v-2.6h1a1.5,1.5 0,1 0,-1.5 -1.9z" />
+</vector>

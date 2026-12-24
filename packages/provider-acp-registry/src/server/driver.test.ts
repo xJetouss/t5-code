@@ -32,6 +32,7 @@ import {
   acpRegistryProbeTtlMs,
   isAcpRegistryCacheValid,
   updateAcpRegistryEnrichmentCache,
+  withOfferedAcpModels,
 } from "./driver.ts";
 import { normalizeAcpRegistryLiveConfiguration } from "./probe.ts";
 
@@ -1264,4 +1265,27 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         expect(Option.isSome(yield* Fiber.join(upgraded))).toBe(true);
       }),
   );
+});
+
+describe("withOfferedAcpModels", () => {
+  const model = (id: string, name = id) => ({ id, name, description: null });
+  const listing = { models: [model("a/one:free"), model("b/two", "Two (free)"), model("c/three")] };
+  const settings = (patch: Partial<AcpRegistrySettings>): AcpRegistrySettings => ({
+    ...decodeSettings({ agentId: "kilo" }),
+    ...patch,
+  });
+
+  it("offers only Kilo's free models until paid ones are turned on", () => {
+    expect(withOfferedAcpModels(settings({}), listing).models.map(({ id }) => id)).toEqual([
+      "a/one:free",
+      "b/two",
+    ]);
+    expect(withOfferedAcpModels(settings({ showPaidModels: true }), listing)).toBe(listing);
+    expect(withOfferedAcpModels(settings({ agentId: "other" }), listing)).toBe(listing);
+  });
+
+  it("keeps the list when no model is marked free", () => {
+    const paid = { models: [model("c/three")] };
+    expect(withOfferedAcpModels(settings({}), paid)).toBe(paid);
+  });
 });

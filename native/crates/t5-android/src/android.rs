@@ -219,10 +219,16 @@ fn configuration(activity: *mut ffi::ANativeActivity) -> (f32, bool) {
     }
 }
 
-/// What the Java text field sent: its whole text, or the action key.
+/// What the activity sent: the text field's whole text and caret, its caret alone, the action
+/// key, or a picked file (path, name, type; None when it can't be read).
 enum Keyboard {
-    Text(String),
+    Text(String, i32),
+    Selection(i32),
+    File(Option<(String, String, String)>),
     Action,
+    /// A tapped notification's chat.
+    OpenThread(String),
+    NotificationsDenied,
 }
 
 static KEYBOARD: Mutex<Vec<Keyboard>> = Mutex::new(Vec::new());
@@ -243,10 +249,40 @@ pub extern "system" fn Java_io_github_xjetouss_t5code_rust_T5Activity_nativeText
     mut env: JNIEnv,
     _class: jni::objects::JClass,
     text: jni::objects::JString,
+    caret: jni::sys::jint,
 ) {
     if let Ok(text) = env.get_string(&text) {
-        keyboard_event(Keyboard::Text(text.into()));
+        keyboard_event(Keyboard::Text(text.into(), caret));
     }
+}
+
+/// `T5Activity.nativeSelection`: the caret moved, as by sliding on the space bar.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_xjetouss_t5code_rust_T5Activity_nativeSelection(
+    _env: JNIEnv,
+    _class: jni::objects::JClass,
+    caret: jni::sys::jint,
+) {
+    keyboard_event(Keyboard::Selection(caret));
+}
+
+/// `T5Activity.nativeFile`: a file from the picker.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_xjetouss_t5code_rust_T5Activity_nativeFile(
+    mut env: JNIEnv,
+    _class: jni::objects::JClass,
+    path: jni::objects::JString,
+    name: jni::objects::JString,
+    mime: jni::objects::JString,
+) {
+    let mut text = |value: &JString| -> Option<String> {
+        if value.is_null() {
+            return None;
+        }
+        env.get_string(value).ok().map(Into::into)
+    };
+    let file = (|| Some((text(&path)?, text(&name)?, text(&mime)?)))();
+    keyboard_event(Keyboard::File(file));
 }
 
 /// `T5Activity.nativeAction`: the keyboard's send key.
@@ -256,6 +292,27 @@ pub extern "system" fn Java_io_github_xjetouss_t5code_rust_T5Activity_nativeActi
     _class: jni::objects::JClass,
 ) {
     keyboard_event(Keyboard::Action);
+}
+
+/// `T5Activity.nativeOpenThread`: a notification was tapped.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_xjetouss_t5code_rust_T5Activity_nativeOpenThread(
+    mut env: JNIEnv,
+    _class: jni::objects::JClass,
+    thread: JString,
+) {
+    if let Ok(thread) = env.get_string(&thread) {
+        keyboard_event(Keyboard::OpenThread(thread.into()));
+    }
+}
+
+/// `T5Activity.nativeNotificationsDenied`: the user refused the permission.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_xjetouss_t5code_rust_T5Activity_nativeNotificationsDenied(
+    _env: JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    keyboard_event(Keyboard::NotificationsDenied);
 }
 
 /// Calls a method of the activity (`T5Activity`); false when it has none, as with the plain
@@ -274,6 +331,29 @@ fn call_activity(
         },
         None => env.call_method(&object, name, "()V", &[]),
     };
+    if result.is_err() {
+        let _ = env.exception_clear();
+        return false;
+    }
+    true
+}
+
+/// Hands the keyboard's field its text and caret; false as with [`call_activity`].
+fn set_field(
+    env: &mut JNIEnv<'static>,
+    activity: *mut ffi::ANativeActivity,
+    name: &str,
+    (text, caret): &(String, i32),
+) -> bool {
+    let object = unsafe { jni::objects::JObject::from_raw((*activity).clazz as jni::sys::jobject) };
+    let result = env.new_string(text).and_then(|text| {
+        env.call_method(
+            &object,
+            name,
+            "(Ljava/lang/String;I)V",
+            &[(&text).into(), JValue::Int(*caret)],
+        )
+    });
     if result.is_err() {
         let _ = env.exception_clear();
         return false;
@@ -359,13 +439,28 @@ fn run(glue: Arc<Glue>) {
     let (dp, dark) = configuration(activity);
     let mut app = App::new(data_dir, dp, dark);
     let mut pixmap: Option<Pixmap> = None;
-    // The text the keyboard's field holds, to send it changes made here.
-    let mut keyboard_text: Option<String> = None;
+    // The text and caret the keyboard's field holds, to send it changes made here.
+    let mut keyboard_text: Option<(String, i32)> = None;
     let mut scanner = Scanner::Off;
     let (decoded_sender, decoded) = std::sync::mpsc::channel::<Option<String>>();
+    // Without a window (in the background) nothing needs the fast beat.
+    let mut shown = false;
+    // The chat on the screen, as `T5Watch` knows it.
+    let mut open_thread = String::new();
+    let mut frame_start = std::time::Instant::now();
     loop {
-        let timeout = if app.animating() { 16 } else { 50 };
-        let _ = looper.poll_once_timeout(Duration::from_millis(timeout));
+        // A fling waits only for what is left of a 120 Hz frame; `lock` holds it to the screen's rate.
+        let timeout = if shown && app.flinging() {
+            Duration::from_millis(8).saturating_sub(frame_start.elapsed())
+        } else if shown && app.animating() {
+            Duration::from_millis(16)
+        } else if shown {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(500)
+        };
+        let _ = looper.poll_once_timeout(timeout);
+        frame_start = std::time::Instant::now();
         let mut shared = glue.shared.lock().unwrap();
         if shared.destroyed {
             break;
@@ -383,11 +478,27 @@ fn run(glue: Arc<Glue>) {
         }
         for event in std::mem::take(&mut *KEYBOARD.lock().unwrap()) {
             match event {
-                Keyboard::Text(text) => {
+                Keyboard::Text(text, caret) => {
                     app.set_focused_text(&text);
-                    keyboard_text = Some(text);
+                    app.set_focused_caret(caret);
+                    let caret = app.focused_text().map_or(caret, |(_, caret)| caret);
+                    keyboard_text = Some((text, caret));
                 }
+                Keyboard::Selection(caret) => {
+                    app.set_focused_caret(caret);
+                    // The caret as taken in: this event can come before its text does, and must
+                    // not make the app send the old text back.
+                    if let (Some(synced), Some((_, caret))) =
+                        (keyboard_text.as_mut(), app.focused_text())
+                    {
+                        synced.1 = caret;
+                    }
+                }
+                Keyboard::File(Some((path, name, mime))) => app.picked_file(&path, &name, &mime),
+                Keyboard::File(None) => app.pick_failed(),
                 Keyboard::Action => app.keyboard_action(),
+                Keyboard::OpenThread(id) => app.open_thread(id),
+                Keyboard::NotificationsDenied => app.notifications_denied(),
             }
         }
         for request in app.take_requests() {
@@ -396,7 +507,7 @@ fn run(glue: Arc<Glue>) {
                     let text = app.focused_text().unwrap_or_default();
                     let shown = env
                         .as_mut()
-                        .is_some_and(|env| call_activity(env, activity, "showInput", Some(&text)));
+                        .is_some_and(|env| set_field(env, activity, "showInput", &text));
                     if shown {
                         keyboard_text = Some(text);
                     } else {
@@ -437,6 +548,20 @@ fn run(glue: Arc<Glue>) {
                     scanner = Scanner::Asking(std::time::Instant::now());
                 }
                 Request::StopCamera => scanner = Scanner::Off,
+                Request::StartWatch | Request::StopWatch => {
+                    let name = if request == Request::StartWatch { "startWatch" } else { "stopWatch" };
+                    if let Some(env) = env.as_mut() {
+                        call_activity(env, activity, name, None);
+                    }
+                }
+                Request::PickFiles => {
+                    let opened = env
+                        .as_mut()
+                        .is_some_and(|env| call_activity(env, activity, "pickFiles", None));
+                    if !opened {
+                        app.pick_failed();
+                    }
+                }
                 Request::Paste => {
                     if let Some(text) = env.as_mut().and_then(|env| clipboard_text(env, activity)) {
                         app.paste(&text);
@@ -506,18 +631,39 @@ fn run(glue: Arc<Glue>) {
             if &current != synced
                 && env
                     .as_mut()
-                    .is_some_and(|env| call_activity(env, activity, "setInputText", Some(&current)))
+                    .is_some_and(|env| set_field(env, activity, "setInputText", &current))
             {
                 keyboard_text = Some(current);
             }
         }
         let redraw = std::mem::take(&mut shared.redraw);
-        if (app.tick() || redraw)
+        shown = shared.window.is_some();
+        app.set_shown(shown);
+        let thread = app.visible_thread().unwrap_or_default();
+        if thread != open_thread {
+            open_thread = thread.to_owned();
+            if let Some(env) = env.as_mut() {
+                call_activity(env, activity, "setOpenThread", Some(&open_thread));
+            }
+        }
+        if redraw {
+            app.mark_dirty();
+        }
+        if app.tick()
             && let Some(window) = &shared.window
         {
             draw(window, &mut app, &mut pixmap, shared.content);
         }
     }
+    app.set_shown(false);
+    // The process can outlive this looper.
+    let own = looper.as_foreign().ptr().as_ptr() as usize;
+    let _ = LOOPER.compare_exchange(
+        own,
+        0,
+        std::sync::atomic::Ordering::AcqRel,
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 fn draw(
@@ -589,13 +735,25 @@ unsafe fn handle_event(
     unsafe {
         match ffi::AInputEvent_getType(event) as u32 {
             ffi::AINPUT_EVENT_TYPE_MOTION => {
-                let action =
-                    ffi::AMotionEvent_getAction(event) as u32 & ffi::AMOTION_EVENT_ACTION_MASK;
-                let (x, y) = (
-                    ffi::AMotionEvent_getX(event, 0),
-                    ffi::AMotionEvent_getY(event, 0),
-                );
+                let whole = ffi::AMotionEvent_getAction(event) as u32;
+                let action = whole & ffi::AMOTION_EVENT_ACTION_MASK;
+                let at = |finger: usize| {
+                    (ffi::AMotionEvent_getX(event, finger), ffi::AMotionEvent_getY(event, finger))
+                };
+                let fingers = ffi::AMotionEvent_getPointerCount(event);
+                let (x, y) = at(0);
                 match action {
+                    ffi::AMOTION_EVENT_ACTION_POINTER_DOWN => {
+                        app.pinch_end(None);
+                        app.pinch(at(0), at(1));
+                    }
+                    ffi::AMOTION_EVENT_ACTION_MOVE if fingers > 1 && app.pinch(at(0), at(1)) => {}
+                    ffi::AMOTION_EVENT_ACTION_POINTER_UP => {
+                        // The event still counts the finger that leaves.
+                        let leaving = (whole & ffi::AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                            >> ffi::AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
+                        app.pinch_end((fingers == 2).then(|| at(usize::from(leaving == 0))));
+                    }
                     ffi::AMOTION_EVENT_ACTION_DOWN => app.touch_down(x, y),
                     ffi::AMOTION_EVENT_ACTION_MOVE => app.touch_move(x, y),
                     ffi::AMOTION_EVENT_ACTION_UP => app.touch_up(x, y),
@@ -619,6 +777,8 @@ unsafe fn handle_event(
                     return false;
                 }
                 match code {
+                    ffi::AKEYCODE_DPAD_LEFT => app.move_caret(false),
+                    ffi::AKEYCODE_DPAD_RIGHT => app.move_caret(true),
                     ffi::AKEYCODE_DEL => app.backspace(),
                     ffi::AKEYCODE_ENTER | ffi::AKEYCODE_NUMPAD_ENTER => app.enter(),
                     _ => {

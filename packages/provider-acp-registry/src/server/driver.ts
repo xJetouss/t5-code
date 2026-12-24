@@ -175,6 +175,28 @@ const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
   packageName: null,
 });
 
+const KILO_AGENT_ID = "kilo";
+const KILO_FREE_MODEL = /[:/-]free$/i;
+
+/** T5 Code: Kilo Code offers only its free models until its paid ones are turned on. */
+export function withOfferedAcpModels<
+  T extends { readonly models: ReadonlyArray<AcpRegistryProbeModel> },
+>(settings: AcpRegistrySettings, configuration: T): T {
+  if (
+    settings.source === "local" ||
+    settings.agentId !== KILO_AGENT_ID ||
+    settings.showPaidModels
+  ) {
+    return configuration;
+  }
+  const free = configuration.models.filter(
+    (model) => KILO_FREE_MODEL.test(model.id) || /\(free\)/i.test(model.name),
+  );
+  return free.length === 0 || free.length === configuration.models.length
+    ? configuration
+    : { ...configuration, models: free };
+}
+
 function modelsFromDiscovery(
   discovery:
     | Pick<
@@ -354,7 +376,10 @@ function baseSnapshot(
     },
     ...(input.message ? { message: input.message } : {}),
     models: withAudioInput(
-      modelsFromDiscovery(input.probe?.probe, input.settings.customModels),
+      modelsFromDiscovery(
+        input.probe && withOfferedAcpModels(input.settings, input.probe.probe),
+        input.settings.customModels,
+      ),
       input.probe?.supportsAudioInput === true,
     ),
     ...(input.probe === undefined
@@ -753,7 +778,11 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         yield* learnedModelOptions.learn(reported.modelId, reported.options, "live");
       }
       return withAcpRegistryLearnedModelOptions(
-        applyAcpRegistryLiveConfiguration(provider, configuration, effectiveConfig.customModels),
+        applyAcpRegistryLiveConfiguration(
+          provider,
+          withOfferedAcpModels(effectiveConfig, configuration),
+          effectiveConfig.customModels,
+        ),
         yield* learnedModelOptions.get,
       );
     });
@@ -1210,7 +1239,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                     yield* Ref.update(enrichmentCache, (cache) =>
                       updateAcpRegistryEnrichmentCache({
                         cache,
-                        configuration,
+                        configuration: withOfferedAcpModels(effectiveConfig, configuration),
                         customModels: effectiveConfig.customModels,
                         now,
                       }),

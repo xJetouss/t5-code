@@ -42,6 +42,8 @@ pub struct Model {
     pub size_gb: f64,
     pub loaded: bool,
     pub plan: Plan,
+    /// A speculative-decoding helper file, no chat model.
+    pub draft_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,6 +111,12 @@ pub struct Download {
 /// `localModels.snapshot`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// The gateway every local model is reached through (it starts the engine on demand).
+    pub engine_base_url: String,
+    /// The runtime behind the gateway: `t5engine` (llama.cpp) or another runtime's id.
+    pub engine_backend: String,
+    /// llama.cpp is installed: the gateway runs GGUF files on it whichever engine is chosen.
+    pub engine_installed: bool,
     pub hardware: Hardware,
     pub runtimes: Vec<Runtime>,
     pub models: Vec<Model>,
@@ -152,6 +160,12 @@ fn plan(value: &Value) -> Plan {
 pub fn parse_snapshot(value: &Value) -> Option<Snapshot> {
     let hardware = value.get("hardware")?;
     Some(Snapshot {
+        engine_base_url: text(&value["engine"]["baseUrl"]),
+        engine_backend: value["engine"]["backend"]
+            .as_str()
+            .unwrap_or("t5engine")
+            .to_owned(),
+        engine_installed: value["engine"]["installed"].as_bool().unwrap_or(false),
         hardware: Hardware {
             gpu_name: hardware["gpuName"].as_str().map(str::to_owned),
             vram_gb: hardware["vramGb"].as_f64(),
@@ -174,6 +188,7 @@ pub fn parse_snapshot(value: &Value) -> Option<Snapshot> {
             size_gb: number(&model["sizeGb"]),
             loaded: model["loaded"] == true,
             plan: plan(&model["plan"]),
+            draft_only: model["draftOnly"] == true,
         }),
         catalog: list(&value["catalog"], |entry| CatalogEntry {
             id: text(&entry["id"]),
@@ -279,9 +294,25 @@ pub struct ChatOption {
     pub target: Value,
 }
 
-const CUSTOM_PREFIX: &str = "t3custom/";
+/// A custom API's model as the API names it: OpenCode and Pi put their own prefix before it.
+pub fn upstream_model(slug: &str) -> &str {
+    slug.strip_prefix("t3custom/")
+        .or_else(|| slug.strip_prefix("t5custom/"))
+        .unwrap_or(slug)
+}
 
-fn base_url_key(url: &str) -> String {
+/// Whether Settings hides this model of an instance (`providerModelPreferences`).
+pub fn model_hidden(preferences: &Value, instance_id: &str, slug: &str) -> bool {
+    preferences[instance_id]["hiddenModels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|hidden| upstream_model(hidden) == upstream_model(slug))
+}
+
+/// A base URL in the form two of them can be compared in.
+pub fn base_url_key(url: &str) -> String {
     url.replacen("localhost", "127.0.0.1", 1)
         .trim_end_matches('/')
         .to_owned()
@@ -289,28 +320,64 @@ fn base_url_key(url: &str) -> String {
 
 /// The chat models: each running runtime's models, then every provider instance with a custom
 /// OpenAI-compatible base URL (`server.getSettings`' `providerInstances`) and its models from
-/// `server.getConfig`' `providers`, as `useModelOptions` on the web.
+/// `server.getConfig`' `providers`, as `useModelOptions` on the web. `preferences` is the settings'
+/// `providerModelPreferences`: models switched off there stay out.
 pub fn chat_options(
     snapshot: Option<&Snapshot>,
     provider_instances: &Value,
     providers: &Value,
+    preferences: &Value,
 ) -> Vec<ChatOption> {
     let mut options = Vec::new();
     let mut seen_bases = Vec::new();
+    // Every model on the computer sits under one "Local models" entry, as on the desktop: the
+    // chosen engine's through the gateway, then those of other runtimes that already run.
     if let Some(snapshot) = snapshot {
-        for runtime in snapshot.runtimes.iter().filter(|runtime| runtime.running) {
-            seen_bases.push(runtime.base_url.clone());
+        let mut add = |key: String, model: &Model, base_url: &str| {
+            options.push(ChatOption {
+                key,
+                label: model.name.clone(),
+                group: LOCAL_MODELS.into(),
+                target: json!({ "baseUrl": base_url, "model": model.id }),
+            });
+        };
+        if !snapshot.engine_base_url.is_empty() {
+            seen_bases.push(base_url_key(&snapshot.engine_base_url));
+            if let Some(runtime) = snapshot
+                .runtimes
+                .iter()
+                .find(|runtime| runtime.id == snapshot.engine_backend)
+            {
+                seen_bases.push(base_url_key(&runtime.base_url));
+            }
             for model in snapshot
                 .models
                 .iter()
-                .filter(|model| model.runtime == runtime.id)
+                .filter(|model| {
+                    (model.runtime == snapshot.engine_backend
+                        || (snapshot.engine_installed && model.runtime == "t5engine"))
+                        && !model.draft_only
+                })
             {
-                options.push(ChatOption {
-                    key: format!("local:{}:{}", runtime.id, model.id),
-                    label: model.name.clone(),
-                    group: runtime.name.clone(),
-                    target: json!({ "baseUrl": runtime.base_url, "model": model.id }),
-                });
+                add(format!("local:{}", model.id), model, &snapshot.engine_base_url);
+            }
+        }
+        for runtime in snapshot.runtimes.iter().filter(|runtime| runtime.running) {
+            let base = base_url_key(&runtime.base_url);
+            if seen_bases.contains(&base) {
+                continue;
+            }
+            seen_bases.push(base);
+            for model in snapshot
+                .models
+                .iter()
+                .filter(|model| model.runtime == runtime.id && !model.draft_only)
+            {
+                add(
+                    format!("local:{}/{}", runtime.id, model.id),
+                    model,
+                    &runtime.base_url,
+                );
             }
         }
     }
@@ -322,7 +389,21 @@ pub fn chat_options(
             Value::String(url) => base_url_key(url),
             other => base_url_key(&other.to_string()),
         };
-        if base_url.is_empty() || seen_bases.contains(&base_url) {
+        // Runtimes on this computer already sit under Local models; other local APIs
+        // (FreeLLMAPI) keep their own entry.
+        let on_this_computer = (base_url.starts_with("http://127.0.0.1")
+            || base_url.starts_with("http://[::1]"))
+            && snapshot.is_some_and(|snapshot| {
+                snapshot.runtimes.iter().any(|runtime| {
+                    let runtime_base = base_url_key(&runtime.base_url);
+                    base_url.starts_with(runtime_base.trim_end_matches("/v1"))
+                })
+            });
+        if base_url.is_empty()
+            || seen_bases.contains(&base_url)
+            || on_this_computer
+            || provider["enabled"] == false
+        {
             continue;
         }
         let group = provider["displayName"]
@@ -330,7 +411,10 @@ pub fn chat_options(
             .map_or_else(|| instance_id.clone(), str::to_owned);
         for model in provider["models"].as_array().into_iter().flatten() {
             let slug = text(&model["slug"]);
-            let id = slug.strip_prefix(CUSTOM_PREFIX).unwrap_or(&slug).to_owned();
+            if model["isCustom"] != true && model_hidden(preferences, &instance_id, &slug) {
+                continue;
+            }
+            let id = upstream_model(&slug).to_owned();
             let name = text(&model["name"]);
             options.push(ChatOption {
                 key: format!("provider:{instance_id}:{id}"),
@@ -341,6 +425,24 @@ pub fn chat_options(
         }
     }
     options
+}
+
+/// The group every local model is listed under.
+pub const LOCAL_MODELS: &str = "Local models";
+
+/// Keys saved before every local model sat under "Local models" (`local:<runtime>:<model>`).
+pub fn migrate_target_key(key: &str) -> String {
+    if let Some(model) = key.strip_prefix("local:gateway:") {
+        return format!("local:{model}");
+    }
+    if let Some(rest) = key.strip_prefix("local:")
+        && let Some((runtime, model)) = rest.split_once(':')
+        && !runtime.contains('/')
+        && !model.is_empty()
+    {
+        return format!("local:{runtime}/{model}");
+    }
+    key.to_owned()
 }
 
 /// One message of a plain chat; `role` is `user`, `assistant` or `system`.
@@ -363,6 +465,49 @@ pub struct PlainChat {
     pub updated_at: i64,
     /// Temporary chats are not saved and are deleted when you leave them.
     pub temporary: bool,
+}
+
+impl PlainChat {
+    /// The shape the web app and the server's `plainChats` store use.
+    pub fn from_json(chat: &Value) -> Self {
+        Self {
+            id: text_of(&chat["id"]),
+            title: text_of(&chat["title"]),
+            target_key: chat["targetKey"].as_str().map(str::to_owned),
+            messages: list(&chat["messages"], |message| ChatMessage {
+                role: text_of(&message["role"]),
+                content: text_of(&message["content"]),
+                model_label: message["modelLabel"].as_str().map(str::to_owned),
+                tokens_per_second: message["tokensPerSecond"].as_f64(),
+            }),
+            updated_at: chat["updatedAt"].as_f64().unwrap_or_default() as i64,
+            temporary: false,
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let messages: Vec<Value> = self
+            .messages
+            .iter()
+            .map(|message| {
+                let mut entry = json!({ "role": message.role, "content": message.content });
+                if let Some(label) = &message.model_label {
+                    entry["modelLabel"] = json!(label);
+                }
+                if let Some(speed) = message.tokens_per_second {
+                    entry["tokensPerSecond"] = json!(speed);
+                }
+                entry
+            })
+            .collect();
+        json!({
+            "id": self.id,
+            "title": self.title,
+            "targetKey": self.target_key,
+            "messages": messages,
+            "updatedAt": self.updated_at,
+        })
+    }
 }
 
 /// The chats kept on this device, newest first, at most 200 (the web keeps them per browser).
@@ -405,19 +550,7 @@ impl PlainChats {
             return Self::default();
         };
         Self {
-            chats: list(&value["chats"], |chat| PlainChat {
-                id: text_of(&chat["id"]),
-                title: text_of(&chat["title"]),
-                target_key: chat["targetKey"].as_str().map(str::to_owned),
-                messages: list(&chat["messages"], |message| ChatMessage {
-                    role: text_of(&message["role"]),
-                    content: text_of(&message["content"]),
-                    model_label: message["modelLabel"].as_str().map(str::to_owned),
-                    tokens_per_second: message["tokensPerSecond"].as_f64(),
-                }),
-                updated_at: chat["updatedAt"].as_i64().unwrap_or_default(),
-                temporary: false,
-            }),
+            chats: list(&value["chats"], PlainChat::from_json),
             active_id: value["activeId"].as_str().map(str::to_owned),
             temporary_by_default: value["temporaryByDefault"] == true,
         }
@@ -429,29 +562,7 @@ impl PlainChats {
             .chats
             .iter()
             .filter(|chat| !chat.temporary)
-            .map(|chat| {
-                let messages: Vec<Value> = chat
-                    .messages
-                    .iter()
-                    .map(|message| {
-                        let mut entry = json!({ "role": message.role, "content": message.content });
-                        if let Some(label) = &message.model_label {
-                            entry["modelLabel"] = json!(label);
-                        }
-                        if let Some(speed) = message.tokens_per_second {
-                            entry["tokensPerSecond"] = json!(speed);
-                        }
-                        entry
-                    })
-                    .collect();
-                json!({
-                    "id": chat.id,
-                    "title": chat.title,
-                    "targetKey": chat.target_key,
-                    "messages": messages,
-                    "updatedAt": chat.updated_at,
-                })
-            })
+            .map(PlainChat::to_json)
             .collect();
         let active_id = self
             .active()
@@ -497,6 +608,18 @@ impl PlainChats {
         self.chats
             .iter()
             .filter(|chat| !chat.temporary || self.active_id.as_ref() == Some(&chat.id))
+    }
+
+    /// A newer copy from another device: replaces or adds the chat without opening it.
+    pub fn apply_remote(&mut self, chat: PlainChat) {
+        self.chats.retain(|entry| entry.id != chat.id);
+        let at = self
+            .chats
+            .iter()
+            .position(|entry| entry.updated_at < chat.updated_at)
+            .unwrap_or(self.chats.len());
+        self.chats.insert(at, chat);
+        self.chats.truncate(MAX_CHATS);
     }
 
     pub fn remove(&mut self, id: &str) {
@@ -552,12 +675,19 @@ mod tests {
         });
         let providers = json!([
             {"instanceId": "ollama", "models": [{"slug": "t3custom/qwen3:8b", "name": ""}]},
-            {"instanceId": "groq", "displayName": "Groq", "models": [{"slug": "t3custom/llama", "name": ""}]},
+            {"instanceId": "groq", "displayName": "Groq", "models": [
+                {"slug": "t5custom/llama", "name": ""},
+                {"slug": "t5custom/off", "name": ""},
+            ]},
         ]);
-        let options = chat_options(Some(&snapshot), &instances, &providers);
+        let preferences = json!({ "groq": { "hiddenModels": ["t3custom/off"] } });
+        let options = chat_options(Some(&snapshot), &instances, &providers, &preferences);
         let keys: Vec<_> = options.iter().map(|option| option.key.as_str()).collect();
-        assert_eq!(keys, ["local:ollama:qwen3:8b", "provider:groq:llama"]);
+        assert_eq!(keys, ["local:ollama/qwen3:8b", "provider:groq:llama"]);
+        assert_eq!(options[0].group, LOCAL_MODELS);
+        assert_eq!(migrate_target_key("local:ollama:qwen3:8b"), "local:ollama/qwen3:8b");
         assert_eq!(options[1].label, "llama");
+        assert_eq!(options[1].target["model"], "llama");
         assert_eq!(options[1].target["providerInstanceId"], "groq");
     }
 

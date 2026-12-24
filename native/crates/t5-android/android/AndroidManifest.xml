@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- T5 Code for Android in Rust: T5Activity is Android's NativeActivity plus a hidden text field
-     for the on-screen keyboard; everything else is libt5_android.so. Its own package, so it
+     for the on-screen keyboard, T5Watch notifies about questions; everything else is libt5_android.so. Its own package, so it
      installs next to the React Native app. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.xjetouss.t5code.rust">
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Only to scan the pairing QR code. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- T5Watch: asks for questions while the app is closed. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Without it a sleeping phone gives T5Watch no network. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <application
         android:label="T5 Code"
@@ -28,5 +33,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver
+            android:name=".T5Receiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

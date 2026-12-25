@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalTimers:off nodeBuiltinImport:off
+// oxlint-disable effecttsgo/global-timers, effecttsgo/node-builtin-import -- Local model servers run as plain Node helpers outside the Effect runtime.
 // T5 Code: local model servers (FreeLLMAPI, Ollama, LM Studio / Bionic) run while T5 runs. They
 // start without a window when T5 starts (for each custom provider that uses one), when one of
 // their models is picked, or when a message goes to one. A server T5 started stops when T5 quits;
@@ -81,6 +81,7 @@ const LAUNCHERS: ReadonlyArray<Launcher> = [
       { file: NodePath.join(localAppData, "Programs", "Ollama", "ollama.exe"), args: ["serve"] },
       { file: NodePath.join(programFiles, "Ollama", "ollama.exe"), args: ["serve"] },
       { file: "/usr/local/bin/ollama", args: ["serve"] },
+      { file: "/usr/bin/ollama", args: ["serve"] },
       { file: "/opt/homebrew/bin/ollama", args: ["serve"] },
     ],
   },
@@ -101,6 +102,8 @@ const LAUNCHERS: ReadonlyArray<Launcher> = [
         file: NodePath.join(programFiles, "LM Studio", "LM Studio.exe"),
         args: ["--run-as-service"],
       },
+      // Linux and macOS: the CLI brings LM Studio's own background service up.
+      { file: NodePath.join(home, ".lmstudio", "bin", "lms"), args: ["server", "start"] },
     ],
     serverStart: () => lmsCommand(["server", "start"]),
   },

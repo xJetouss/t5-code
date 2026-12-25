@@ -2,7 +2,7 @@
 // dir of its own whose models file names that API; the key only ever lives in the environment.
 import type { ResolvedProviderInstanceEnvironment } from "@t3tools/contracts";
 import { settingsSecretLiteral } from "@t3tools/contracts";
-import { parseApiKeys } from "@t3tools/shared/apiKeys";
+import { isApiKeyFailoverStatus, parseApiKeys } from "@t3tools/shared/apiKeys";
 import { modelIsFree } from "@t3tools/shared/modelPricing";
 import {
   cachedCustomProviderCheck,
@@ -10,11 +10,13 @@ import {
   modelReasons,
   usableModels,
 } from "@t3tools/provider-opencode/server/customProvider";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
@@ -121,7 +123,7 @@ export function parseModelIds(
 export const customApiApiKeys = (config: PiSettings): string =>
   settingsSecretLiteral(config.customProviderApiKey).trim();
 
-/** The first key: what Pi and the model listing use directly. */
+/** The first key: what Pi uses directly. */
 export const customApiApiKey = (config: PiSettings): string =>
   parseApiKeys(customApiApiKeys(config))[0] ?? "";
 
@@ -239,20 +241,56 @@ const savedModelIds = (config: PiSettings): ReadonlyArray<string> =>
     (typeof model === "string" ? model : model.slug).replace(`${CUSTOM_API_PROVIDER}/`, ""),
   );
 
-const fetchModelIds = Effect.fn("PiCustomApi.fetchModelIds")(function* (
-  baseUrl: string,
+// Cohere counts model listings against a monthly quota (1000 on trial keys), which the regular
+// provider checks would use up within days.
+const METERED_LISTING_HEADER = "x-endpoint-monthly-call-limit";
+const METERED_LISTING_TTL_MS = 6 * 60 * 60 * 1000;
+const meteredListings = new Map<string, { readonly listing: unknown; readonly until: number }>();
+
+const requestListing = Effect.fn("PiCustomApi.requestListing")(function* (
+  url: string,
   apiKey: string,
-  freeOnly: boolean,
 ) {
   const httpClient = yield* HttpClient.HttpClient;
-  const request = HttpClientRequest.get(`${baseUrl.trim().replace(/\/+$/, "")}/models`).pipe(
+  const now = yield* Clock.currentTimeMillis;
+  const cacheKey = `${url}\n${apiKey}`;
+  const cached = meteredListings.get(cacheKey);
+  if (cached !== undefined && cached.until > now) return cached.listing;
+  const request = HttpClientRequest.get(url).pipe(
     HttpClientRequest.acceptJson,
     apiKey ? HttpClientRequest.bearerToken(apiKey) : (unchanged) => unchanged,
   );
-  const listing = yield* httpClient.execute(request).pipe(
-    Effect.flatMap(HttpClientResponse.filterStatusOk),
-    Effect.flatMap((response) => response.json),
-    Effect.timeout(MODEL_LIST_TIMEOUT),
+  const response = yield* httpClient
+    .execute(request)
+    .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+  const listing: unknown = yield* response.json;
+  if (response.headers[METERED_LISTING_HEADER] !== undefined) {
+    meteredListings.set(cacheKey, { listing, until: now + METERED_LISTING_TTL_MS });
+  }
+  return listing;
+}, Effect.timeout(MODEL_LIST_TIMEOUT));
+
+/** The HTTP status behind a failed listing, when the API answered at all. */
+const listingFailureStatus = (cause: unknown): number | undefined =>
+  HttpClientError.isHttpClientError(cause) ? cause.response?.status : undefined;
+
+const fetchModelIds = Effect.fn("PiCustomApi.fetchModelIds")(function* (
+  baseUrl: string,
+  apiKeys: ReadonlyArray<string>,
+  freeOnly: boolean,
+) {
+  const url = `${baseUrl.trim().replace(/\/+$/, "")}/models`;
+  const [firstKey = "", ...otherKeys] = apiKeys;
+  // A key that is out of quota or refused must not hide the models the other keys can list.
+  const listing = yield* otherKeys.reduce(
+    (attempt, key) =>
+      attempt.pipe(
+        Effect.catchIf(
+          (cause) => isApiKeyFailoverStatus(listingFailureStatus(cause) ?? 0),
+          () => requestListing(url, key),
+        ),
+      ),
+    requestListing(url, firstKey),
   );
   const google = /generativelanguage\.googleapis\.com/i.test(baseUrl);
   // Google's OpenAI-compatible listing names models `models/<id>`; chat calls take the bare id.
@@ -290,9 +328,20 @@ export function parseModelDetails(
   return details;
 }
 
+/** What to tell the user when the API did not hand out its model list. */
+export function describeListingFailure(baseUrl: string, status: number | undefined): string {
+  if (status === undefined) return `${baseUrl} could not be reached. Check the URL, then refresh.`;
+  const answer = `${baseUrl} answered with HTTP ${status}`;
+  if (status === 401 || status === 403) return `${answer}. Check the API key, then refresh.`;
+  if (status === 429) return `${answer}: the API key's request limit is used up.`;
+  if (status >= 500) return `${answer}: the service is down or was shut off by its operator.`;
+  return `${answer} instead of its models. Check the URL, then refresh.`;
+}
+
 /**
  * Lists the API's models and writes the models file. When the API cannot be reached the last
  * file stays; without one, the instance's custom models are written so Pi still starts.
+ * Returns why the listing failed, or undefined when the API answered it.
  */
 export const syncCustomApiModels = Effect.fn("PiCustomApi.syncModels")(function* (input: {
   readonly agentDir: string;
@@ -309,9 +358,10 @@ export const syncCustomApiModels = Effect.fn("PiCustomApi.syncModels")(function*
   const loopback = isLoopbackBaseUrl(input.config.customProviderBaseUrl);
   // Undefined when the API could not be read; an empty list when it lists nothing usable (no
   // free models with free-only), which must not bring back an older list.
+  let listingFailure: string | undefined;
   const listing = yield* fetchModelIds(
     input.config.customProviderBaseUrl,
-    apiKey,
+    parseApiKeys(customApiApiKeys(input.config)),
     input.config.freeModelsOnly,
   ).pipe(
     Effect.filterOrFail(
@@ -324,6 +374,14 @@ export const syncCustomApiModels = Effect.fn("PiCustomApi.syncModels")(function*
       cause instanceof Error && cause.message === EMPTY_LOCAL_LISTING
         ? Effect.succeed<CustomApiListing | undefined>({ ids: [], details: new Map() })
         : Effect.logWarning("Could not list the custom API's models", { cause }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                listingFailure = describeListingFailure(
+                  input.savedBaseUrl ?? input.config.customProviderBaseUrl,
+                  listingFailureStatus(cause),
+                );
+              }),
+            ),
             Effect.as<CustomApiListing | undefined>(undefined),
           ),
     ),
@@ -360,4 +418,5 @@ export const syncCustomApiModels = Effect.fn("PiCustomApi.syncModels")(function*
   });
   yield* fileSystem.makeDirectory(input.agentDir, { recursive: true });
   yield* fileSystem.writeFileString(filePath, file.content);
+  return listingFailure;
 });

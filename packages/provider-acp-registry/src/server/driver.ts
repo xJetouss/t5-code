@@ -1087,6 +1087,35 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         runtimeChanged,
       };
     });
+    const nextInstallAttemptAt = yield* Ref.make(0);
+    // Settings restored from a backup or moved to a new PC name an agent whose binary was never
+    // downloaded here, and only the add-provider dialog prepares one.
+    const installMissingAgent = Effect.fn("AcpRegistryDriver.installMissingAgent")(function* (
+      publish: (provider: ServerProvider) => Effect.Effect<void>,
+    ) {
+      const inspection = yield* catalog
+        .inspect(effectiveConfig, processEnvironment)
+        .pipe(Effect.option);
+      if (Option.isNone(inspection) || inspection.value.status !== "unprepared") return false;
+      const now = yield* Clock.currentTimeMillis;
+      if (now < (yield* Ref.get(nextInstallAttemptAt))) return false;
+      yield* Ref.set(nextInstallAttemptAt, now + REGISTRY_REFRESH_FAILURE_BACKOFF_MS);
+      const waiting = yield* checkProvider;
+      yield* publish({
+        ...waiting,
+        message: `Downloading ACP Registry agent '${effectiveConfig.agentId}'...`,
+      });
+      const installed = yield* catalog
+        .resolve(effectiveConfig, host.paths.cwd, processEnvironment)
+        .pipe(Effect.scoped, Effect.result);
+      if (Result.isSuccess(installed)) return true;
+      yield* Effect.logWarning("Could not download the ACP Registry agent", {
+        agentId: effectiveConfig.agentId,
+        cause: installed.failure,
+      });
+      yield* publish({ ...waiting, status: "error", message: installed.failure.message });
+      return false;
+    });
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<
       ProviderSnapshotSettings<AcpRegistrySettings>
@@ -1117,6 +1146,9 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
             : refresh.pipe(Effect.asSome);
           if (Option.isNone(refreshed)) return;
           targetSnapshot = yield* checkProvider;
+          if (!targetSnapshot.installed && (yield* installMissingAgent(publishSnapshot))) {
+            targetSnapshot = yield* checkProvider;
+          }
           if (!targetSnapshot.installed) {
             if (refreshed.value) {
               yield* liveSnapshotSemaphore.withPermit(publishSnapshot(targetSnapshot));

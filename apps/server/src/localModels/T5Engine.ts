@@ -23,6 +23,8 @@ const GB = 1024 ** 3;
 const home = NodeOS.homedir();
 // oxlint-disable-next-line t3code/no-global-process-runtime -- the engine runs outside the Effect runtime, like the gateway it serves.
 const IS_WINDOWS = NodeOS.platform() === "win32";
+// oxlint-disable-next-line t3code/no-global-process-runtime -- as above.
+const IS_LINUX = NodeOS.platform() === "linux";
 
 const ENGINE_PORT = Number(process.env.T5_ENGINE_PORT ?? 11435);
 const BACKEND_PORT = ENGINE_PORT + 1;
@@ -505,12 +507,18 @@ function draftModelFor(model: EngineModel, info: GgufInfo | null): EngineModel |
   return candidates.sort((a, b) => b.sizeBytes - a.sizeBytes)[0] ?? null;
 }
 
-function planLaunch(model: EngineModel, hardware: LocalHardware, help: string): LaunchPlan {
+/** Below this a card is integrated graphics (or too small to help). */
+const MIN_VRAM_GB = 2;
+
+export function planLaunch(model: EngineModel, hardware: LocalHardware, help: string): LaunchPlan {
   const info = readGguf(model.path);
   const sizeGb = model.sizeBytes / GB;
   const blocks = info?.blockCount ?? 32;
   const moe = (info?.expertCount ?? 0) > 1;
-  const vram = hardware.vramGb ?? 0;
+  // Integrated graphics report a sliver of reserved memory and borrow the rest from RAM, so
+  // offloading only copies the weights within the same RAM, and the CPU is faster.
+  const reportedVram = hardware.vramGb ?? 0;
+  const vram = reportedVram < MIN_VRAM_GB ? 0 : reportedVram;
   // The desktop and the CUDA runtime keep about a gigabyte of the card.
   const maxContext = Math.min(info?.contextLength ?? 8192, 32_768);
   let contextTokens = maxContext;
@@ -550,8 +558,16 @@ function planLaunch(model: EngineModel, hardware: LocalHardware, help: string): 
       notes.push("all experts in RAM");
     }
   }
-  const ramFree = NodeOS.freemem() / GB;
+  if (vram === 0 && has("--device")) args.push("--device", "none");
+  const ramFree = hardware.freeRamGb;
   if (sizeGb > budget + ramFree) notes.push("part streams from SSD");
+  // Pinned or repacked weights are copies the system cannot drop. When the part outside VRAM
+  // barely fits in RAM, map the file instead, or loading runs the computer out of memory.
+  if ((sizeGb - Math.min(sizeGb, budget)) * 1.2 > ramFree) {
+    if (has("--no-host")) args.push("--no-host");
+    if (has("--no-repack")) args.push("--no-repack");
+    if (has("--load-mode")) args.push("--load-mode", "mmap");
+  }
   args.push("-c", String(contextTokens));
   if (has("--flash-attn")) {
     args.push(...(/flash-attn[^\n]*(on\|off|auto)/.test(help) ? ["-fa", "on"] : ["-fa"]));
@@ -1086,6 +1102,24 @@ export async function downloadFile(
   NodeFS.renameSync(part, target);
 }
 
+/** llama.cpp's Linux builds (glibc; made on Ubuntu, they run on any current distribution). */
+export function linuxEnginePattern(
+  nvidia: boolean,
+  gpu: boolean,
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- the engine runs outside the Effect runtime.
+  arch: string = NodeOS.arch(),
+): RegExp {
+  if (arch === "arm64") {
+    return gpu
+      ? /^llama-.*-bin-ubuntu-vulkan-arm64\.tar\.gz$/i
+      : /^llama-.*-bin-ubuntu-arm64\.tar\.gz$/i;
+  }
+  if (nvidia) return /^llama-.*-bin-ubuntu-cuda-12[.\d]*-x64\.tar\.gz$/i;
+  return gpu
+    ? /^llama-.*-bin-ubuntu-vulkan-x64\.tar\.gz$/i
+    : /^llama-[^-]+-bin-ubuntu-x64\.tar\.gz$/i;
+}
+
 /**
  * Downloads llama.cpp's official release for this computer: the CUDA 12 build with its runtime on
  * NVIDIA cards, Vulkan for other GPUs, the CPU build otherwise.
@@ -1094,7 +1128,7 @@ export async function installEngine(
   hardware: LocalHardware,
   progress: DownloadProgress,
 ): Promise<void> {
-  if (!IS_WINDOWS) {
+  if (!IS_WINDOWS && !IS_LINUX) {
     throw new Error(
       "Install llama.cpp (llama-server) with your package manager; T5 finds it on the PATH.",
     );
@@ -1111,11 +1145,13 @@ export async function installEngine(
   }>;
   const nvidia = /nvidia|geforce|rtx|gtx|quadro/i.test(hardware.gpuName ?? "");
   // CUDA 12.4 runs on every current NVIDIA driver; Vulkan covers AMD and Intel GPUs.
-  const mainPattern = nvidia
-    ? /^llama-.*-bin-win-cuda-12[.\d]*-x64\.zip$/i
-    : hardware.gpuName
-      ? /^llama-.*-bin-win-vulkan-x64\.zip$/i
-      : /^llama-.*-bin-win-cpu-x64\.zip$/i;
+  const mainPattern = IS_LINUX
+    ? linuxEnginePattern(nvidia, hardware.gpuName !== null)
+    : nvidia
+      ? /^llama-.*-bin-win-cuda-12[.\d]*-x64\.zip$/i
+      : hardware.gpuName
+        ? /^llama-.*-bin-win-vulkan-x64\.zip$/i
+        : /^llama-.*-bin-win-cpu-x64\.zip$/i;
   type Asset = { readonly name: string; readonly browser_download_url: string };
   const list: ReadonlyArray<{ tag_name?: string; assets?: ReadonlyArray<Asset> }> = Array.isArray(
     releases,
@@ -1133,7 +1169,13 @@ export async function installEngine(
   const main = pick(mainPattern);
   if (!release || !main)
     throw new Error("No llama.cpp build for this computer was found in the recent releases.");
-  const runtime = nvidia ? pick(/^cudart-llama-bin-win-cuda-12[.\d]*-x64\.zip$/i) : undefined;
+  const runtime = nvidia
+    ? pick(
+        IS_LINUX
+          ? /^cudart-llama-.*-bin-ubuntu-cuda-12[.\d]*-x64\.tar\.gz$/i
+          : /^cudart-llama-bin-win-cuda-12[.\d]*-x64\.zip$/i,
+      )
+    : undefined;
   const target = NodePath.join(engineDir(), release.tag_name ?? "latest");
   for (const asset of runtime ? [main, runtime] : [main]) {
     const zip = NodePath.join(engineDir(), "downloads", asset.name);
@@ -1143,7 +1185,10 @@ export async function installEngine(
     // Windows' own bsdtar reads zip files; a Git or MSYS tar first on PATH does not.
     const systemTar = NodePath.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
     const tar = NodeFS.existsSync(systemTar) ? systemTar : "tar";
-    const result = NodeChildProcess.spawnSync(tar, ["-xf", zip, "-C", target], {
+    // The Linux archives hold one versioned folder each; without it the CUDA runtime lands beside
+    // the engine, where its loader looks.
+    const strip = IS_LINUX ? ["--strip-components=1"] : [];
+    const result = NodeChildProcess.spawnSync(tar, ["-xf", zip, "-C", target, ...strip], {
       windowsHide: true,
       encoding: "utf8",
     });

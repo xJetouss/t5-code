@@ -240,12 +240,16 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
-  it.effect("relaunches without the app link that launched it", () =>
+  it.effect.each([
+    ["the executable", Option.none<string>(), "/opt/T5 Code/t3code"],
+    ["the AppImage file", Option.some("/home/a/T5.AppImage"), "/home/a/T5.AppImage"],
+  ] as const)("relaunches %s without the app link that launched it", ([, appImagePath, execPath]) =>
     Effect.gen(function* () {
       const relaunched = yield* Deferred.make<Electron.RelaunchOptions>();
       const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
         platform: "linux",
         isDevelopment: false,
+        appImagePath,
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
       const layer = DesktopLifecycle.layer.pipe(
         Layer.provideMerge(
@@ -280,7 +284,7 @@ describe("DesktopLifecycle", () => {
         ]),
       );
 
-      assert.deepEqual(options, { execPath: "/opt/T5 Code/t3code", args: ["--no-sandbox"] });
+      assert.deepEqual(options, { execPath, args: ["--no-sandbox"] });
     }),
   );
 

@@ -34,6 +34,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { readAmdGpus } from "../localModels/AmdGpu.ts";
 import * as Config from "../config.ts";
 import { macAgentUsage } from "./Model.ts";
 import * as NativeTelemetryClient from "./NativeTelemetryClient.ts";
@@ -736,9 +737,10 @@ const make = Effect.fn("makeHostResources")(function* () {
   const readFile = (path: string) => fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
   // Once nvidia-smi is missing or fails, GPUs are not asked for again.
   let gpusReadable = platform !== "darwin";
+  let nvidiaReadable = true;
   const readGpus = Effect.gen(function* () {
     if (!gpusReadable) return undefined;
-    const output = yield* spawner
+    const nvidiaSmi = spawner
       .string(
         ChildProcess.make(
           "nvidia-smi",
@@ -754,7 +756,12 @@ const make = Effect.fn("makeHostResources")(function* () {
         // A missing program, a hang or a spawner that refuses all read as "no GPU".
         Effect.catchCause(() => Effect.succeed("")),
       );
-    const gpus = parseNvidiaSmi(output);
+    const output = nvidiaReadable ? yield* nvidiaSmi : "";
+    const nvidia = parseNvidiaSmi(output);
+    if (nvidia.length === 0) nvidiaReadable = false;
+    // T5 Code: AMD cards publish the same numbers in sysfs.
+    const gpus =
+      platform === "linux" ? [...nvidia, ...(yield* Effect.sync(() => readAmdGpus()))] : nvidia;
     if (gpus.length === 0) gpusReadable = false;
     return gpus.length > 0 ? gpus : undefined;
   });

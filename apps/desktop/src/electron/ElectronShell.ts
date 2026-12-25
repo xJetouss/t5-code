@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Opens the system task manager and settings panes from the Electron main process.
 import { MAC_PERMISSION_SETTINGS_URLS } from "../permissions/MacPermission.ts";
 import {
   isLocalEditorFileUrl,
@@ -21,7 +21,10 @@ const TASK_MANAGER_COMMAND: Partial<Record<NodeJS.Platform, readonly [string, re
   {
     win32: ["taskmgr.exe", []],
     darwin: ["open", ["-a", "Activity Monitor"]],
-    linux: ["gnome-system-monitor", []],
+    linux: [
+      "sh",
+      ["-c", "gnome-system-monitor || omarchy-launch-tui btop || xdg-terminal-exec btop"],
+    ],
   };
 
 function openTaskManager(): boolean {
@@ -29,10 +32,12 @@ function openTaskManager(): boolean {
   const command = TASK_MANAGER_COMMAND[process.platform];
   if (!command) return false;
   try {
-    NodeChildProcess.spawn(command[0], [...command[1]], {
+    const child = NodeChildProcess.spawn(command[0], [...command[1]], {
       detached: true,
       stdio: "ignore",
-    }).unref();
+    });
+    child.on("error", () => undefined);
+    child.unref();
     return true;
   } catch {
     return false;

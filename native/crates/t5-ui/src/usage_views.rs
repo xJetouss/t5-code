@@ -1,4 +1,4 @@
-//! The Usage page's limits, as the web `UsageLimits`: per provider each window's share left, the
+//! The Usage page's limits, as the web `UsageLimits`: per provider each window's share used, the
 //! pace mark, the pace icon and when it resets. Limits are read again every minute while a thread
 //! or this page is open (`limitsOnly`, `fresh`), so Claude's 5-hour and weekly windows stay current.
 
@@ -86,11 +86,11 @@ impl UsageState {
     }
 }
 
-/// One window's bar: the share left in the provider's color, a gap and tick at the pace mark.
+/// One window's bar: the share used in the provider's color, a gap and tick at the pace mark.
 fn window_bar(color: u32, window: &UsageWindow, now: i64) -> impl IntoElement {
-    let remaining = usage::remaining_percent(window) as f32 / 100.;
-    let tick =
-        usage::pace_remaining_percent(window, now).map(|left| (left as f32 / 100.).clamp(0.0, 1.0));
+    let used = 1. - usage::remaining_percent(window) as f32 / 100.;
+    let tick = usage::pace_remaining_percent(window, now)
+        .map(|left| (1. - left as f32 / 100.).clamp(0.0, 1.0));
     div()
         .relative()
         .h(px(24.))
@@ -106,14 +106,14 @@ fn window_bar(color: u32, window: &UsageWindow, now: i64) -> impl IntoElement {
                 .rounded_full()
                 .bg(c(P.muted)),
         )
-        .when(remaining > 0. && !window.uncapped, |el| {
+        .when(used > 0. && !window.uncapped, |el| {
             el.child(
                 div()
                     .absolute()
                     .left_0()
                     .top(px(6.))
                     .bottom(px(6.))
-                    .w(relative(remaining))
+                    .w(relative(used))
                     .rounded_full()
                     .bg(c(color)),
             )
@@ -144,7 +144,7 @@ fn pace_icon(pace: Pace) -> impl IntoElement {
     icon(path, 14., P.muted_foreground)
 }
 
-/// `LimitWindows`: label and "x% left", the bar, pace and reset time.
+/// `LimitWindows`: label and "x% used", the bar, pace and reset time.
 fn limit_windows(provider: &ProviderLimits, now: i64) -> impl IntoElement {
     let mut rows = div().flex().flex_col().gap(px(4.));
     for window in provider.windows.iter().filter(|window| !window.uncapped) {
@@ -173,7 +173,7 @@ fn limit_windows(provider: &ProviderLimits, now: i64) -> impl IntoElement {
                             div()
                                 .flex_shrink_0()
                                 .font_weight(FontWeight::MEDIUM)
-                                .child(format!("{}% left", usage::remaining_percent(window))),
+                                .child(format!("{}% used", 100. - usage::remaining_percent(window))),
                         ),
                 )
                 .child(window_bar(provider.color, window, now))

@@ -206,24 +206,31 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
           ...(relayBaseUrl ? { modelsBaseUrl: relayBaseUrl } : {}),
         }).pipe(
           Effect.catch((cause) =>
-            Effect.logWarning("Could not write the custom API models file", { cause }),
+            Effect.logWarning("Could not write the custom API models file", { cause }).pipe(
+              Effect.as(undefined),
+            ),
           ),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, pathService),
           Effect.provideService(HttpClient.HttpClient, httpClient),
         )
-      : Effect.void;
-    const checkProvider = fileSystem
-      .makeDirectory(probeCwd, { recursive: true })
-      .pipe(
-        Effect.ignore,
-        Effect.andThen(syncCustomApi),
-        Effect.andThen(
-          checkPiProviderStatus(effectiveConfig, processEnv, probeCwd, host.compatibility),
-        ),
-        Effect.map(stampIdentity),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      );
+      : Effect.undefined;
+    const checkProvider = fileSystem.makeDirectory(probeCwd, { recursive: true }).pipe(
+      Effect.ignore,
+      Effect.andThen(syncCustomApi),
+      Effect.zipWith(
+        checkPiProviderStatus(effectiveConfig, processEnv, probeCwd, host.compatibility),
+        // Without models, an API that failed to answer is the reason, not its price list.
+        (listingFailure, provider) =>
+          listingFailure !== undefined &&
+          provider.auth.status === "unauthenticated" &&
+          provider.models.length === 0
+            ? { ...provider, message: listingFailure }
+            : provider,
+      ),
+      Effect.map(stampIdentity),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
 
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<PiSettings>>({

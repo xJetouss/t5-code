@@ -249,7 +249,11 @@ const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
       const appLinkPrefix = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}:`;
       const args = yield* HostProcess.Arguments;
       yield* electronApp.relaunch({
-        execPath: channelSwitch?.execPath ?? (yield* HostProcess.ExecutablePath),
+        // The executable of an AppImage sits in a mount that goes away with this process.
+        execPath:
+          channelSwitch?.execPath ??
+          Option.getOrUndefined(environment.appImagePath) ??
+          (yield* HostProcess.ExecutablePath),
         args: channelSwitch
           ? []
           : args.slice(1).filter((arg) => !arg.toLowerCase().startsWith(appLinkPrefix)),

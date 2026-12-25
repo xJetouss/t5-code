@@ -626,3 +626,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
 contextBridge.exposeInMainWorld("t5SystemMonitor", {
   open: (): Promise<boolean> => ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_MONITOR_CHANNEL),
 });
+contextBridge.exposeInMainWorld("t5PhoneFirewall", {
+  open: (): Promise<"open" | "blocked"> =>
+    ipcRenderer.invoke(IpcChannels.OPEN_FIREWALL_FOR_PHONE_CHANNEL),
+});

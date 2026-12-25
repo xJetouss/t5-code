@@ -705,6 +705,51 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
     }),
   );
 
+  it.effect("downloads an agent that restored settings name but this PC never had", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-" });
+      const agentPath = path.join(directory, "agent.mjs");
+      const modelsPath = path.join(directory, "models.json");
+      yield* fileSystem.writeFileString(agentPath, fakeAgentSource);
+      yield* fileSystem.writeFileString(modelsPath, JSON.stringify(["model-a", "model-b"]));
+      let downloaded = false;
+      const agent = { agentId: "test-agent", version: "1.0.0", distribution: "binary" } as const;
+      const instance = yield* AcpRegistryDriver.create({
+        instanceId: identity.instanceId,
+        displayName: identity.displayName,
+        enabled: true,
+        environment: [],
+        config: decodeSettings({ agentId: "test-agent" }),
+      }).pipe(
+        Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+          ...catalogWithInspection({ status: "unprepared", ...agent }),
+          inspect: () =>
+            Effect.sync(() => ({
+              status: downloaded ? ("ready" as const) : ("unprepared" as const),
+              ...agent,
+            })),
+          resolve: () =>
+            Effect.sync(() => {
+              downloaded = true;
+              return {
+                distribution: "binary" as const,
+                spawn: { command: process.execPath, args: [agentPath, modelsPath] },
+              };
+            }),
+        }),
+      );
+      const ready = yield* instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.installed && snapshot.models.length === 2),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      yield* instance.snapshot.refresh;
+      expect(Option.isSome(yield* Fiber.join(ready))).toBe(true);
+    }),
+  );
+
   it.effect("drops cached and session-reported models when its caches are invalidated", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

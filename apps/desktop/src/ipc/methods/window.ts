@@ -596,6 +596,9 @@ const SYSTEM_MONITOR_COMMANDS: Partial<Record<NodeJS.Platform, ReadonlyArray<rea
       ["ksysguard"],
       ["xfce4-taskmanager"],
       ["mate-system-monitor"],
+      ["omarchy-launch-tui", "btop"],
+      ["xdg-terminal-exec", "btop"],
+      ["xdg-terminal-exec", "htop"],
     ],
   };
 

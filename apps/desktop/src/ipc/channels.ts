@@ -10,6 +10,7 @@ export const READ_MEDIA_CHANNEL = "desktop:read-media";
 export const TAKE_WSL_IMAGE_PASTE_CHANNEL = "desktop:take-wsl-image-paste";
 export const WRITE_CLIPBOARD_PNG_CHANNEL = "desktop:write-clipboard-png";
 export const OPEN_SYSTEM_SETTINGS_CHANNEL = "desktop:open-system-settings";
+export const OPEN_FIREWALL_FOR_PHONE_CHANNEL = "desktop:open-firewall-for-phone";
 export const OPEN_SYSTEM_MONITOR_CHANNEL = "desktop:open-system-monitor";
 export const PROBE_REMOTE_EDITORS_CHANNEL = "desktop:probe-remote-editors";
 export const MENU_ACTION_CHANNEL = "desktop:menu-action";

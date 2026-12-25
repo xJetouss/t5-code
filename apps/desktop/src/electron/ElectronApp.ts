@@ -7,6 +7,8 @@ import * as Scope from "effect/Scope";
 
 import * as Electron from "electron";
 
+import { relaunchAppImageAfterExit } from "./relaunchAppImage.ts";
+
 export interface ElectronAppMetadata {
   readonly appVersion: string;
   readonly appPath: string;
@@ -180,8 +182,12 @@ export const make = ElectronApp.of({
     });
   }),
   relaunch: Effect.fn("ElectronApp.relaunch")(function (options) {
-    return Effect.sync(() => {
-      Electron.app.relaunch(options);
+    return Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
+      const appImage = (yield* HostProcess.Environment).APPIMAGE?.trim();
+      if (platform === "linux" && appImage && options.execPath === appImage) {
+        relaunchAppImageAfterExit(appImage, options.args ?? [], process.pid);
+      } else Electron.app.relaunch(options);
     });
   }),
   setPath: Effect.fn("ElectronApp.setPath")(function (name, path) {

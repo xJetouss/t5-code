@@ -3073,8 +3073,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
     buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
+    // T5 Code: fpm needs libcrypt.so.1, which Arch lacks; an install on this machine needs no .deb.
+    const skipDeb = yield* Config.Boolean("T5_DESKTOP_SKIP_DEB").pipe(Config.withDefault(false));
     buildConfig.linux = {
-      target: target === "AppImage" ? [target, "deb"] : [target],
+      target: target === "AppImage" && !skipDeb ? [target, "deb"] : [target],
       executableName: "t3code",
       icon: "icons",
       category: "Development",

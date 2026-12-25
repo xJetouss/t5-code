@@ -43,9 +43,11 @@ import {
   localFolderFor,
   pickFile,
   repoFiles,
+  searchHub,
   searchRepos,
   type HfRepo,
 } from "./HuggingFace.ts";
+import { readAmdGpus } from "./AmdGpu.ts";
 import {
   ENGINE_BASE_URL,
   engineDraftFiles,
@@ -94,7 +96,11 @@ function readGpu(): Gpu {
       vramGb: Number.isFinite(vram) && vram > 0 ? round1(vram / 1024) : null,
     };
   } catch {
-    gpuCache = { name: null, vramGb: null };
+    const amd = readAmdGpus()[0];
+    gpuCache = {
+      name: amd?.name ?? null,
+      vramGb: amd ? round1(amd.memoryTotalBytes / GB) : null,
+    };
   }
   return gpuCache;
 }
@@ -1166,7 +1172,7 @@ async function search(query: string): Promise<ReadonlyArray<LocalCatalogModel>> 
   if (!text) return [];
   const hardware = readHardware();
   const best = text === ":best";
-  const repos = best ? await trendingRepos() : await searchRepos(text, 10);
+  const repos = best ? await trendingRepos() : await searchHub(text);
   const enginePaths = engineModels().map((file) => file.path.toLowerCase());
   const rows = await Promise.all(
     repos.map(async (repo) => {

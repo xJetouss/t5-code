@@ -100,8 +100,8 @@ async function otherConnectors(): Promise<Array<{ name: string; source: string }
     ? NodePath.join(appData, "Claude", "claude_desktop_config.json")
     : NodePath.join(
         home(),
-        "Library",
-        "Application Support",
+        // oxlint-disable-next-line t3code/no-global-process-runtime -- Plain promise helper outside Effect.
+        ...(NodeOS.platform() === "linux" ? [".config"] : ["Library", "Application Support"]),
         "Claude",
         "claude_desktop_config.json",
       );

@@ -34,14 +34,19 @@ async function getJson(url: string): Promise<unknown> {
 export async function searchRepos(
   query: string,
   limit = 12,
-  options: { readonly author?: string; readonly sort?: "downloads" | "trendingScore" } = {},
+  options: {
+    readonly author?: string;
+    readonly sort?: "downloads" | "trendingScore";
+    /** Tags a repository needs; GGUF repositories only by default. */
+    readonly filters?: ReadonlyArray<string>;
+  } = {},
 ): Promise<ReadonlyArray<HfRepo>> {
   const params = new URLSearchParams({
-    filter: "gguf",
     sort: options.sort ?? "downloads",
     direction: "-1",
     limit: String(limit),
   });
+  for (const filter of options.filters ?? ["gguf"]) params.append("filter", filter);
   if (query) params.set("search", query);
   if (options.author) params.set("author", options.author);
   const rows = (await getJson(`${HF}/api/models?${params}`)) as ReadonlyArray<{
@@ -52,6 +57,42 @@ export async function searchRepos(
   return rows.flatMap((row) =>
     row.id ? [{ id: row.id, downloads: row.downloads ?? 0, likes: row.likes ?? 0 }] : [],
   );
+}
+
+const HUB_RESULTS = 24;
+const HUB_ORIGINALS = 8;
+
+/**
+ * Searches all of Hugging Face: GGUF repositories by name first. When those are few, also every
+ * other model that matches, each replaced by the most downloaded GGUF build made from it.
+ */
+export async function searchHub(query: string): Promise<ReadonlyArray<HfRepo>> {
+  // A pasted link names the repository: https://huggingface.co/owner/name/tree/main.
+  const link =
+    /^(?:https?:\/\/)?(?:www\.)?(?:huggingface\.co|hf\.co)\/([^/?#\s]+(?:\/[^/?#\s]+)?)/i;
+  const text = link.exec(query)?.[1] ?? query;
+  const direct = await searchRepos(text, HUB_RESULTS);
+  if (direct.length >= HUB_RESULTS) return direct;
+  const known = new Set(direct.map((repo) => repo.id));
+  const originals = (await searchRepos(text, HUB_RESULTS, { filters: [] }).catch(() => [])).filter(
+    (repo) => !known.has(repo.id),
+  );
+  const builds = await Promise.all(
+    originals
+      .slice(0, HUB_ORIGINALS)
+      .map((repo) =>
+        searchRepos("", 1, { filters: ["gguf", `base_model:quantized:${repo.id}`] }).catch(
+          () => [],
+        ),
+      ),
+  );
+  const found = [...direct];
+  for (const repo of builds.flat()) {
+    if (known.has(repo.id)) continue;
+    known.add(repo.id);
+    found.push(repo);
+  }
+  return found.slice(0, HUB_RESULTS);
 }
 
 // Best quality first.
@@ -74,6 +115,11 @@ function quantOf(name: string): string | null {
   return QUANTS.find((quant) => upper.includes(quant)) ?? null;
 }
 
+/** Name of a quantization T5 has no ranking for, e.g. Q5_K_S or F16. */
+function unrankedQuantOf(name: string): string {
+  return /(?:I?Q\d(?:_[A-Z\d]+)*|BF16|F16|F32)(?![A-Z\d])/.exec(name.toUpperCase())?.[0] ?? "GGUF";
+}
+
 export async function repoFiles(repo: string): Promise<ReadonlyArray<HfFile>> {
   const rows = (await getJson(
     `${HF}/api/models/${repo}/tree/main?recursive=true`,
@@ -83,21 +129,27 @@ export async function repoFiles(repo: string): Promise<ReadonlyArray<HfFile>> {
     size?: number;
     lfs?: { size?: number };
   }>;
-  const groups = new Map<string, { parts: string[]; size: number; quant: string }>();
+  const groups = new Map<
+    string,
+    { parts: string[]; size: number; quant: string; ranked: boolean }
+  >();
   for (const row of rows) {
     const path = row.path ?? "";
-    if (row.type !== "file" || !/\.gguf$/i.test(path) || /mmproj/i.test(path)) continue;
+    if (row.type !== "file" || !/\.gguf$/i.test(path) || /mmproj|imatrix/i.test(path)) continue;
     // A drafter for speculative decoding is no model of its own.
     if (isDraftModelFile(path)) continue;
-    const quant = quantOf(path);
-    if (!quant) continue;
+    const ranked = quantOf(path);
+    const quant = ranked ?? unrankedQuantOf(path);
     const key = path.replace(/-\d{5}-of-\d{5}\.gguf$/i, "");
-    const group = groups.get(key) ?? { parts: [], size: 0, quant };
+    const group = groups.get(key) ?? { parts: [], size: 0, quant, ranked: ranked !== null };
     group.parts.push(path);
     group.size += row.lfs?.size ?? row.size ?? 0;
     groups.set(key, group);
   }
-  return [...groups.values()].map((group) => {
+  // Files without a ranked quantization only count when the repository has nothing else.
+  const all = [...groups.values()];
+  const ranked = all.filter((group) => group.ranked);
+  return (ranked.length > 0 ? ranked : all).map((group) => {
     const parts = group.parts.sort();
     return { file: parts[0]!, parts, sizeBytes: group.size, quant: group.quant };
   });

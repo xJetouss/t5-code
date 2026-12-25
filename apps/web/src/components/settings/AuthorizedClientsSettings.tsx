@@ -3,7 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { AUTH_SCOPE_OPTIONS as PAIRING_SCOPE_OPTIONS } from "@t3tools/shared/authScopeOptions";
 import { CheckIcon, PlugIcon, PlusIcon, QrCodeIcon } from "lucide-react";
-import { type ReactNode, memo, useId, useRef, useState } from "react";
+import { type ReactNode, memo, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import { mSource as resolveMessage } from "gt-react";
 import {
@@ -27,6 +27,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 
+import { clearConnectPhoneAfterRestart, openPhoneFirewall } from "../../connectPhone";
 import { useBroadcastModeEnabled } from "../../hooks/useBroadcastMode";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -182,6 +183,11 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
   }
   const [qrEndpointId, setQrEndpointId] = useState<string | null>(null);
   const qrPanelId = useId();
+  const qrPanelRef = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM to the QR code of the link just created
+  useEffect(() => {
+    if (defaultShareOpen) qrPanelRef.current?.scrollIntoView({ block: "nearest" });
+  }, [defaultShareOpen]);
 
   const currentOriginPairingUrl = credential ? resolveCurrentOriginPairingUrl(credential) : null;
   const hostedPairingUrl =
@@ -423,6 +429,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
       {isQrPanelOpen && qrPairingUrl !== null ? (
         <div
           id={qrPanelId}
+          ref={qrPanelRef}
           className="mt-3 flex flex-col gap-4 border-t border-border/50 pt-3 sm:flex-row sm:items-start sm:justify-between"
         >
           <div className="min-w-0 flex-1 space-y-3">
@@ -509,8 +516,8 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
               <div className="grid gap-2 text-center">
                 <p className="text-2xs text-muted-foreground/70">
                   <T>
-                    This address only works on this PC. Turn on network access so your phone can
-                    reach it over Wi-Fi; the QR code then shows here.
+                    Your phone cannot reach this PC yet. Turn on network access: T5 Code restarts,
+                    then click Connect phone again to see the QR code.
                   </T>
                 </p>
                 {window.desktopBridge?.setServerExposureMode ? (
@@ -640,6 +647,12 @@ type AuthorizedClientsHeaderActionProps = {
   isRevokingOtherClients: boolean;
   onRevokeOtherClients: () => void;
   delegatableScopes: ReadonlyArray<AuthEnvironmentScope>;
+  /** Set while phones cannot reach this machine: turns network access on and restarts. */
+  onEnableNetworkForPhone?: (() => void) | undefined;
+  /** The restart above is done: make the phone link without another click. */
+  connectPhoneNow?: boolean;
+  /** These clients connect to the PC this app runs on, whose firewall it can open. */
+  isThisComputer?: boolean;
 };
 
 export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHeaderAction({
@@ -649,6 +662,9 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
   isRevokingOtherClients,
   onRevokeOtherClients,
   delegatableScopes,
+  onEnableNetworkForPhone,
+  connectPhoneNow = false,
+  isThisComputer = false,
 }: AuthorizedClientsHeaderActionProps) {
   const gt = useGT();
   const m = useMessages();
@@ -693,6 +709,18 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     )
       return;
     setIsCreatingPairingLink(true);
+    // Asked before the link exists, so the password dialog does not eat into its lifetime.
+    if (isThisComputer && (await openPhoneFirewall()) === "blocked") {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`The firewall blocks your phone`,
+          description: gt`Click Connect phone again and enter your password to let phones on your network reach this PC.`,
+        }),
+      );
+      setIsCreatingPairingLink(false);
+      return;
+    }
     const result = await createPairingCredential({
       environmentId,
       input: { label: gt`Phone`, scopes },
@@ -713,6 +741,18 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     }
     setIsCreatingPairingLink(false);
   };
+
+  const connectPhoneAfterRestart = useEffectEvent(() => {
+    clearConnectPhoneAfterRestart();
+    if (pairingDenial === undefined) void handleConnectPhone();
+  });
+  const connectsPhoneNow = connectPhoneNow && delegatableScopes.length > 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- creates the phone link once on the server after the restart that turned network access on
+  useEffect(() => {
+    if (!connectsPhoneNow) return;
+    const timer = setTimeout(() => connectPhoneAfterRestart(), 0);
+    return () => clearTimeout(timer);
+  }, [connectsPhoneNow]);
 
   const handleCreatePairingLink = async () => {
     if (
@@ -779,7 +819,9 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
           size="xs"
           variant="default"
           disabled={isCreatingPairingLink}
-          onClick={() => void handleConnectPhone()}
+          onClick={() =>
+            onEnableNetworkForPhone ? onEnableNetworkForPhone() : void handleConnectPhone()
+          }
         >
           <QrCodeIcon className="size-3" />
           <T>Connect phone</T>

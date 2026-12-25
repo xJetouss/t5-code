@@ -19,7 +19,7 @@ members = [
   "crates/t5-ui",
 ]
 # Built on its own by the desktop build (`--manifest-path`, its own Cargo.lock).
-exclude = ["resource-monitor"]
+exclude = ["hyprland-snap-shot", "kde-snap-shot", "resource-monitor"]
 
 [workspace.package]
 edition = "2024"

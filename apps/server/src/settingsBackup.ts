@@ -2,7 +2,13 @@
 // device's preferences, sealed with a passphrase (scrypt key, AES-256-GCM).
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- scrypt and AES-GCM for the backup file.
 import * as NodeCrypto from "node:crypto";
-import { isSecretReference, type SecretReference } from "@t3tools/contracts";
+import {
+  isSecretReference,
+  type SecretReference,
+  ServerSettings,
+  ServerSettingsPatch,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
 const SETTINGS_BACKUP_FORMAT = "t5code-backup";
 
@@ -32,6 +38,9 @@ interface SealedFile {
   readonly data: string;
 }
 
+/** Settings as JSON holds them; decoded ones carry values such as Duration that JSON loses. */
+export const encodeBackupSettings = Schema.encodeEffect(ServerSettings);
+
 /** Every secret reference in the settings tree, each object once. */
 export function collectSecretReferences(value: unknown): ReadonlyArray<SecretReference> {
   const found: SecretReference[] = [];
@@ -47,7 +56,7 @@ export function collectSecretReferences(value: unknown): ReadonlyArray<SecretRef
   return found;
 }
 
-/** A copy with each reference replaced by its value; an unreadable one is left out. */
+/** A copy of encoded settings with each reference replaced by its value; an unreadable one is left out. */
 export function withResolvedSecrets(
   value: unknown,
   references: ReadonlyArray<SecretReference>,
@@ -61,6 +70,11 @@ export function withResolvedSecrets(
     if (Array.isArray(node)) return node.map(visit);
     if (node !== null && typeof node === "object") {
       const out: Record<string, unknown> = {};
+      // Environment variables encode a reference as `secret` beside an empty `value`.
+      if ("secret" in node && "value" in node && isSecretReference(node.secret)) {
+        const { secret, ...variable } = node;
+        return { ...variable, value: byReference.get(secret) ?? "" };
+      }
       for (const [key, child] of Object.entries(node)) {
         const next = visit(child);
         if (next !== undefined) out[key] = next;
@@ -70,6 +84,52 @@ export function withResolvedSecrets(
     return node;
   };
   return visit(value);
+}
+
+// Keys whose stored `null` means "never set", which a settings patch expresses by omission.
+const UNSET_WHEN_NULL = new Set(["favorites", "providerModelPreferences"]);
+
+/** Milliseconds of a Duration that older exports wrote as an object, in either JSON shape. */
+function legacyDurationMillis(node: object): number | undefined {
+  const inner = "value" in node && Object.keys(node).length === 1 ? node.value : node;
+  if (inner === null || typeof inner !== "object") return undefined;
+  if (inner === node && !("_id" in node && node._id === "Duration")) return undefined;
+  return "_tag" in inner &&
+    inner._tag === "Millis" &&
+    "millis" in inner &&
+    typeof inner.millis === "number"
+    ? inner.millis
+    : undefined;
+}
+
+/** Backup settings in the form a settings patch decodes, including files from older exports. */
+export function settingsPatchInput(settings: unknown): unknown {
+  const visit = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(visit);
+    if (node === null || typeof node !== "object") return node;
+    return (
+      legacyDurationMillis(node) ??
+      Object.fromEntries(Object.entries(node).map(([key, child]) => [key, visit(child)]))
+    );
+  };
+  if (settings === null || typeof settings !== "object") return settings;
+  return visit(
+    Object.fromEntries(
+      Object.entries(settings).filter(
+        ([key, value]) => value !== null || !UNSET_WHEN_NULL.has(key),
+      ),
+    ),
+  );
+}
+
+const decodePatchOption = Schema.decodeUnknownOption(ServerSettingsPatch);
+
+/** Names of the settings that do not decode, never their values, which may be secrets. */
+export function undecodableFields(patchInput: unknown): ReadonlyArray<string> {
+  if (patchInput === null || typeof patchInput !== "object") return [];
+  return Object.entries(patchInput)
+    .filter(([key, value]) => decodePatchOption({ [key]: value })._tag === "None")
+    .map(([key]) => key);
 }
 
 const deriveKey = (passphrase: string, salt: Buffer) =>

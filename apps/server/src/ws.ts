@@ -4457,7 +4457,11 @@ const layerWsRpc = (
           [WS_METHODS.settingsBackupExport]: Effect.fn("ws.settingsBackupExport")(function* (
             input: typeof SettingsBackupExportInput.Type,
           ) {
-            const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+            // Encoded, because the file is JSON and the import decodes it again.
+            const settings = yield* serverSettings.getSettings.pipe(
+              Effect.flatMap(SettingsBackup.encodeBackupSettings),
+              Effect.orDie,
+            );
             const references = SettingsBackup.collectSecretReferences(settings);
             const values = references.length > 0 ? yield* secretResolver.read(references) : [];
             const exportedAt = DateTime.formatIso(yield* DateTime.now);
@@ -4481,13 +4485,13 @@ const layerWsRpc = (
               SettingsBackup.openSettingsBackup(input.content, input.passphrase),
             );
             if (!opened.ok) return { ok: false, error: opened.error, clientState: {} };
-            const patch = yield* decodeServerSettingsPatch(opened.payload.settings).pipe(
-              Effect.option,
-            );
+            const patchInput = SettingsBackup.settingsPatchInput(opened.payload.settings);
+            const patch = yield* decodeServerSettingsPatch(patchInput).pipe(Effect.option);
             if (patch._tag === "None") {
+              const fields = SettingsBackup.undecodableFields(patchInput).join(", ");
               return {
                 ok: false,
-                error: "The settings in this backup do not fit this T5 Code version.",
+                error: `The settings in this backup do not fit this T5 Code version${fields ? ` (${fields})` : ""}.`,
                 clientState: {},
               };
             }

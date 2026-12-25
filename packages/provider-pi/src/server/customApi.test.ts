@@ -175,6 +175,58 @@ describe("Pi custom API", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("lists with the next key when the first is out of quota, and spares the quota", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const agentDir = yield* fileSystem.makeTempDirectoryScoped();
+      const config = decodePiSettings({
+        customProviderBaseUrl: "https://metered.invalid/v1",
+        customProviderApiKey: "spent\nfresh",
+      });
+      const used: string[] = [];
+      const client = HttpClient.make((request) => {
+        const key = request.headers.authorization ?? "";
+        used.push(key);
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            key === "Bearer fresh"
+              ? new Response(JSON.stringify({ data: [{ id: "command-a" }] }), {
+                  headers: { "x-endpoint-monthly-call-limit": "1000" },
+                })
+              : new Response("{}", { status: 429 }),
+          ),
+        );
+      });
+      const sync = syncCustomApiModels({ agentDir, config }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+      );
+      assert.isUndefined(yield* sync);
+      yield* sync;
+      const written = JSON.parse(
+        yield* fileSystem.readFileString(path.join(agentDir, "models.json")),
+      );
+      assert.deepEqual(written.providers[CUSTOM_API_PROVIDER].models, [{ id: "command-a" }]);
+      assert.deepEqual(used, ["Bearer spent", "Bearer fresh", "Bearer spent"]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("says when the service itself is down", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const agentDir = yield* fileSystem.makeTempDirectoryScoped();
+      const config = decodePiSettings({ customProviderBaseUrl: "https://suspended.invalid/v1" });
+      const client = HttpClient.make((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, new Response("", { status: 503 }))),
+      );
+      const failure = yield* syncCustomApiModels({ agentDir, config }).pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+      );
+      assert.include(failure ?? "", "HTTP 503");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it("replaces the instance's own agent dir and keeps the key out when there is none", () => {
     const environment = withCustomApiEnvironment(
       [

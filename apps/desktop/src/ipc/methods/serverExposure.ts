@@ -3,10 +3,14 @@ import {
   DesktopServerExposureModeSchema,
   DesktopServerExposureStateSchema,
 } from "@t3tools/contracts";
+import * as Electron from "electron";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopLifecycle from "../../app/DesktopLifecycle.ts";
+import * as DesktopNetworkInterfaces from "../../backend/DesktopNetworkInterfaces.ts";
+import { openFirewallForPhone as openFirewall } from "../../backend/phoneFirewall.ts";
 import * as DesktopServerExposure from "../../backend/DesktopServerExposure.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
@@ -30,14 +34,36 @@ export const setServerExposureMode = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.SET_SERVER_EXPOSURE_MODE_CHANNEL,
   payload: DesktopServerExposureModeSchema,
   result: DesktopServerExposureStateSchema,
-  handler: Effect.fn("desktop.ipc.serverExposure.setMode")(function* (mode) {
+  handler: Effect.fn("desktop.ipc.serverExposure.setMode")(function* (mode, event) {
     const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
     const change = yield* serverExposure.setMode(mode);
     if (change.requiresRelaunch) {
+      // Chromium writes local storage lazily; what the page noted for after the restart must land.
+      if (event) Electron.webContents.fromId(event.sender.id)?.session.flushStorageData();
       yield* lifecycle.relaunch(`serverExposureMode=${mode}`);
     }
     return change.state;
+  }),
+});
+
+/** T5 Code: lets phones on this network through the Linux firewall before a pairing QR shows. */
+export const openFirewallForPhone = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.OPEN_FIREWALL_FOR_PHONE_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Literals(["open", "blocked"]),
+  handler: Effect.fn("desktop.ipc.serverExposure.openFirewallForPhone")(function* () {
+    const { platform } = yield* DesktopEnvironment.DesktopEnvironment;
+    const { endpointUrl } = yield* (yield* DesktopServerExposure.DesktopServerExposure).getState;
+    if (platform !== "linux" || endpointUrl === null) return "open" as const;
+    const url = new URL(endpointUrl);
+    const interfaces = yield* (yield* DesktopNetworkInterfaces.DesktopNetworkInterfaces).read;
+    const cidr = Object.values(interfaces)
+      .flatMap((entries) => entries ?? [])
+      .find((entry) => entry.address === url.hostname)?.cidr;
+    if (!cidr) return "open" as const;
+    const port = Number(url.port || 80);
+    return yield* Effect.promise(() => openFirewall({ cidr, port }));
   }),
 });
 

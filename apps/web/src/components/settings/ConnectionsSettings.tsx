@@ -33,7 +33,13 @@ import {
 import * as Cause from "effect/Cause";
 
 import { isPinnedSectionBoundary } from "../../hooks/useEnvironmentPin";
+import {
+  clearConnectPhoneAfterRestart,
+  isConnectPhoneAfterRestartRequested,
+  requestConnectPhoneAfterRestart,
+} from "../../connectPhone";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
+import { runningThreadCountAtom } from "../sidebar/UpdateEverythingDialog";
 import {
   applyWslEnableSelection,
   connectDeviceName,
@@ -140,6 +146,7 @@ import {
   toDesktopPairingLinkRecord,
   toDesktopClientSessionRecord,
   selectPairingEndpoint,
+  isQrShareableEndpoint,
   isServerNetworkAccessible,
   isTailscaleHttpsEndpoint,
   endpointDefaultPreferenceKey,
@@ -556,6 +563,7 @@ function ConnectionsSettingsContent({
         error instanceof Error
           ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to update network exposure.`;
+      clearConnectPhoneAfterRestart();
       setPendingDesktopServerExposureMode(null);
       setDesktopServerExposureMutationError(message);
       toastManager.add(
@@ -569,6 +577,14 @@ function ConnectionsSettingsContent({
     }
   };
 
+  const runningThreadCount = useAtomValue(runningThreadCountAtom(primaryEnvironmentId ?? ""));
+  // One click on "Connect phone" restarts right away; running threads get the warning first.
+  const handleEnableNetworkForPhone = () => {
+    if (isUpdatingDesktopServerExposure) return;
+    requestConnectPhoneAfterRestart();
+    if (runningThreadCount > 0) setPendingDesktopServerExposureMode("network-accessible");
+    else void handleDesktopServerExposureChange(true);
+  };
   const handleConfirmDesktopServerExposureChange = () => {
     if (pendingDesktopServerExposureMode === null) return;
     const checked = pendingDesktopServerExposureMode === "network-accessible";
@@ -875,6 +891,11 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
   const visibleDesktopAdvertisedEndpoints = tailscaleHttpsEndpoint
     ? [...visibleDesktopNetworkAdvertisedEndpoints, tailscaleHttpsEndpoint]
     : visibleDesktopNetworkAdvertisedEndpoints;
+  const phoneNeedsNetworkAccess =
+    canManageLocalBackend &&
+    desktopBridge !== undefined &&
+    desktopServerExposureState?.mode === "local-only" &&
+    !visibleDesktopAdvertisedEndpoints.some(isQrShareableEndpoint);
   const defaultDesktopNetworkAdvertisedEndpoint = selectPairingEndpoint(
     visibleDesktopNetworkAdvertisedEndpoints,
     defaultAdvertisedEndpointKey,
@@ -1523,6 +1544,15 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                     environmentId={accessEnvironmentId}
                     delegatableScopes={currentSessionScopes ?? []}
                     onPairingLinkCreated={handlePairingLinkCreated}
+                    onEnableNetworkForPhone={
+                      phoneNeedsNetworkAccess ? handleEnableNetworkForPhone : undefined
+                    }
+                    isThisComputer={canManageLocalBackend}
+                    connectPhoneNow={
+                      isPrimaryAccess &&
+                      isLocalBackendNetworkAccessible &&
+                      isConnectPhoneAfterRestartRequested()
+                    }
                     clientSessions={
                       canReadAccess &&
                       authAccessChanges.error === null &&
@@ -1573,8 +1603,10 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           <AlertDialog
             open={pendingDesktopServerExposureMode !== null && canManageLocalBackend}
             onOpenChange={(open) => {
-              if (!open && !isUpdatingDesktopServerExposure)
+              if (!open && !isUpdatingDesktopServerExposure) {
+                clearConnectPhoneAfterRestart();
                 setPendingDesktopServerExposureMode(null);
+              }
             }}
           >
             <AlertDialogPopup>

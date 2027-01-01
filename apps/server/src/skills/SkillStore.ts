@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- the `skills` CLI installs under the real home folder.
 // T5 Code: installs agent skills from the Abilities catalog with the open `skills` CLI
 // (vercel-labs/skills), globally, for every agent it knows. Installed skills are found by their
 // folder in the agents' skills folders. Every failure comes back as text, never as a thrown error.
@@ -13,7 +13,7 @@ import {
   type SkillsChangeInput,
   type SkillsChangeResult,
   type SkillsListResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/skillCatalog";
 import * as Effect from "effect/Effect";
 
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Plain promise helper outside Effect.

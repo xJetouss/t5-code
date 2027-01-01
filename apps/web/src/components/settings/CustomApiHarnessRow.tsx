@@ -1,6 +1,9 @@
 import { useRef } from "react";
 import { useGT } from "gt-react";
-import type { ProviderInstanceConfig, ProviderInstanceId } from "@t3tools/contracts";
+import type {
+  ProviderInstanceConfig,
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
 
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";

@@ -554,6 +554,16 @@ fn run(glue: Arc<Glue>) {
                         call_activity(env, activity, name, None);
                     }
                 }
+                Request::Copy(text) => {
+                    if let Some(env) = env.as_mut() {
+                        call_activity(env, activity, "copyText", Some(&text));
+                    }
+                }
+                Request::OpenLink(url) => {
+                    if let Some(env) = env.as_mut() {
+                        call_activity(env, activity, "openLink", Some(&url));
+                    }
+                }
                 Request::PickFiles => {
                     let opened = env
                         .as_mut()

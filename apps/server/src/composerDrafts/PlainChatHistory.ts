@@ -6,7 +6,7 @@ import type {
   PlainChatsListResult,
   PlainChatsSetResult,
   SyncedPlainChat,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerDrafts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 

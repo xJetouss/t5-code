@@ -11,7 +11,7 @@ use t5_theme::Palette;
 use tiny_skia::{PathBuilder, Pixmap, Rect, Transform};
 
 use super::{
-    Action, App, Insets, Screen, circle, color, fill_rect, icons, now_seconds, round_rect,
+    Action, App, Focus, Insets, Screen, circle, color, fill_rect, icons, now_seconds, round_rect,
     scrollbar_tone, stroke_round_rect,
 };
 use crate::i18n::t;
@@ -144,13 +144,22 @@ impl App {
 
     pub(super) fn open_tab(&mut self, screen: Screen) {
         self.failure = None;
+        if self.focus == Focus::AddressField {
+            self.focus = Focus::None;
+            self.requests.push(super::Request::HideKeyboard);
+        }
         match screen {
             Screen::Chats => self.open_chats(),
             Screen::Usage => {
                 self.screen = Screen::Usage;
                 self.refresh_usage(false);
             }
-            other => self.screen = other,
+            other => {
+                self.screen = other;
+                if other == Screen::Settings {
+                    self.check_addresses();
+                }
+            }
         }
         self.dirty = true;
     }
@@ -207,12 +216,14 @@ impl App {
                 external: None,
             },
         ];
+        self.demo_addresses();
         self.tabs.limits_loaded = true;
         self.tabs.server = ServerInfo {
             label: "Workstation".into(),
             version: "0.1.1329".into(),
             platform: "windows".into(),
             environment_id: "demo".into(),
+            addresses: vec!["https://workstation.tail1a2b.ts.net".into()],
         };
         if themed {
             let roles = |pairs: &[(&str, &str)]| {
@@ -434,18 +445,10 @@ impl App {
         .filter(|(_, value)| !value.is_empty())
         .collect();
 
-        let total = 40.0 * dp
-            + 36.0 * dp + row_height + 16.0 * dp
-            + AppearanceChoice::ALL.len() as f32 * row_height
-            + 56.0 * dp
-            + 36.0 * dp
-            + 2.0 * row_height
-            + computer.len() as f32 * 44.0 * dp
-            + 120.0 * dp;
-        self.settings_scroll.max = (total - (view_bottom - view_top)).max(0.0);
         self.settings_scroll.clamp();
         let mut y = view_top + 8.0 * dp - self.settings_scroll.offset;
 
+        y = self.draw_addresses(pixmap, margin, y);
         y = self.section_heading(pixmap, t("Appearance"), margin, y);
         let card = Rect::from_xywh(margin, y, width - 2.0 * margin, AppearanceChoice::ALL.len() as f32 * row_height).unwrap();
         round_rect(pixmap, card, t5_theme::RADIUS_PX * dp, p.card);
@@ -550,11 +553,19 @@ impl App {
         let version_width = self.fonts.width(version, small, Weight::Regular);
         self.fonts.draw(pixmap, version, (width - version_width) / 2.0, y + 12.0 * dp, small, Weight::Regular, p.muted_foreground);
 
+        // The height is known once all is drawn; a shorter page may need another frame.
+        let end = y + 28.0 * dp + self.settings_scroll.offset;
+        self.settings_scroll.max = (end - view_bottom).max(0.0);
+        if self.settings_scroll.offset > self.settings_scroll.max {
+            self.settings_scroll.clamp();
+            self.dirty = true;
+        }
+
         self.top_bar(pixmap, insets, t("Settings"), "", false);
         fill_rect(pixmap, 0.0, view_bottom, width, height - view_bottom, p.background);
     }
 
-    fn section_heading(&mut self, pixmap: &mut Pixmap, title: &str, x: f32, y: f32) -> f32 {
+    pub(super) fn section_heading(&mut self, pixmap: &mut Pixmap, title: &str, x: f32, y: f32) -> f32 {
         let size = 13.0 * self.dp;
         self.fonts.draw(pixmap, title, x + 4.0 * self.dp, y + 24.0 * self.dp, size, Weight::Medium, self.palette.muted_foreground);
         y + 36.0 * self.dp

@@ -1,6 +1,6 @@
 // T5 Code: the animated mark and changing words shown while an agent thinks or works, like the
 // Claude app. Settings → General picks the animation (or a random one per run) and the words.
-import { THINKING_ANIMATIONS, type ThinkingAnimation } from "@t3tools/contracts";
+import { THINKING_ANIMATIONS, type ThinkingAnimation } from "@t3tools/contracts/settings";
 import { msg, useMessages } from "gt-react";
 import { useEffect, useState, type ReactNode } from "react";
 

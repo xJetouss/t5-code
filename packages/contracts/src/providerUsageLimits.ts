@@ -19,6 +19,8 @@ export const ServerProviderUsageWindow = Schema.Struct({
   providerIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   resetsAt: Schema.optional(IsoDateTime),
+  /** The account keeps working past this limit, at extra cost. */
+  overageAllowed: Schema.optional(Schema.Boolean),
   windowDurationMins: Schema.optional(NonNegativeInt),
   /** T5 Code: what was used, in words ("18 of 50 used"). */
   amountText: Schema.optional(TrimmedNonEmptyString),

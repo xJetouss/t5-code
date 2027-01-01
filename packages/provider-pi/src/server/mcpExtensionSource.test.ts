@@ -101,20 +101,20 @@ describe("Pi orchestration prompt section", () => {
       assert.isTrue(result!.systemPrompt.startsWith(`${event.systemPrompt}\n\n`));
       assert.include(result!.systemPrompt, "orchestrator_capabilities");
       assert.include(result!.systemPrompt, PULL_REQUEST_LINKING_INSTRUCTIONS);
-      assert.include(result!.systemPrompt, "## T3 Code browser");
+      assert.include(result!.systemPrompt, "## T5 Code browser");
       const withoutBrowser = await loadMcpBridge();
       assert.notInclude(
         (await withoutBrowser.handlers.get("before_agent_start")!(event, {
           ui: { notify: assert.fail },
         }))!.systemPrompt,
-        "## T3 Code browser",
+        "## T5 Code browser",
       );
       const sections = {};
       await hook(
         { systemPrompt: "base", systemPromptOptions: { sections } },
         { ui: { notify: assert.fail } },
       );
-      assert.include(JSON.stringify(sections), "## T3 Code browser");
+      assert.include(JSON.stringify(sections), "## T5 Code browser");
     }
   });
 
@@ -286,6 +286,30 @@ describe("Pi MCP tool exposure", () => {
       .execute("call-1", { depth: 2 });
     assert.equal(result.content[0]?.text, "browser snapshot");
     assert.equal(bridge.requests.at(-1)?.method, "tools/call");
+  });
+
+  it("leaves every T3 tool to tool_search for a model on this computer", async () => {
+    const bridge = await loadMcpBridge({
+      modern: true,
+      toolSearchAvailable: true,
+      activatesOnRegistration: true,
+      browserToolsAvailable: true,
+      smallPrompt: true,
+    });
+    const context = { ...discoveryContext, model: { api: "openai-completions" } };
+    await bridge.handlers.get("session_start")!({ systemPrompt: "" }, context);
+    const prompt = await bridge.handlers.get("before_agent_start")!(
+      { systemPrompt: "Pi" },
+      context,
+    );
+    assert.isBelow((prompt?.systemPrompt ?? "").length, 400);
+    assert.include(prompt?.systemPrompt ?? "", "tool_search");
+    assert.deepEqual(bridge.declaredTools(), []);
+    assert.isTrue(
+      bridge.tools
+        .filter((tool) => tool.name.startsWith("mcp__t3-code__"))
+        .every((tool) => tool.exposure === "deferred"),
+    );
   });
 
   it("restores gateway declarations after model switches and older tree loadouts without excluded tools", async () => {

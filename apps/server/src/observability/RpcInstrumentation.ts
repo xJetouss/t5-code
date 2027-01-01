@@ -1,10 +1,12 @@
-import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS, type WsRpcGroup } from "@t3tools/contracts";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
+import * as RpcSchema from "effect/rpc/RpcSchema";
 
 import { rpcRequestDuration, rpcRequestsTotal, withMetrics } from "./Metrics.ts";
 
@@ -119,6 +121,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.localModelsSnapshot]: "server",
   [WS_METHODS.localModelsDownload]: "server",
   [WS_METHODS.localModelsSearch]: "server",
+  [WS_METHODS.localModelsEngine]: "server",
   [WS_METHODS.composerDraftsList]: "server",
   [WS_METHODS.composerDraftsSet]: "server",
   [WS_METHODS.plainChatsList]: "server",
@@ -134,9 +137,12 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverGetResourceTelemetryHistory]: "server",
   [WS_METHODS.serverRetryResourceTelemetry]: "server",
   [WS_METHODS.serverCheckOtlpEndpoint]: "server",
+  [WS_METHODS.serverSetTelemetryTier]: "server",
+  [WS_METHODS.serverReportClientError]: "server",
   [WS_METHODS.serverListTextGeneratorModels]: "server",
   [WS_METHODS.serverPrepareTriage]: "server",
   [WS_METHODS.serverGetUsageSummary]: "server",
+  [WS_METHODS.serverGetWrappedHistory]: "server",
   [WS_METHODS.serverRefreshUsageRates]: "server",
   [WS_METHODS.serverSignalProcess]: "server",
   [WS_METHODS.serverReportClientActivity]: "server",
@@ -232,6 +238,13 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectCloneCancel]: "source-control",
   [WS_METHODS.projectCloneRetry]: "source-control",
   [WS_METHODS.subscribeProjectClones]: "source-control",
+  [WS_METHODS.projectTransferState]: "source-control",
+  [WS_METHODS.projectTransferPack]: "source-control",
+  [WS_METHODS.projectTransferRead]: "source-control",
+  [WS_METHODS.projectTransferWrite]: "source-control",
+  [WS_METHODS.projectTransferApply]: "source-control",
+  [WS_METHODS.projectTransferRemember]: "source-control",
+  [WS_METHODS.projectTransferDiscard]: "source-control",
   [WS_METHODS.projectsListEntries]: "workspace",
   [WS_METHODS.projectsListIgnoredFiles]: "workspace",
   [WS_METHODS.projectsReadFile]: "workspace",
@@ -319,6 +332,16 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeAuthAccess]: "auth",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
+/** Every RPC method name. A method tag outside this set is not a name from the code. */
+export const RPC_METHOD_NAMES: ReadonlySet<string> = new Set(Object.keys(RPC_AGGREGATES));
+
+/** RPCs that stream. Their duration is how long the stream stayed open, not how slow it was. */
+export const STREAMING_RPC_METHODS: ReadonlySet<string> = new Set(
+  [...WsRpcGroup.requests.values()]
+    .filter((rpc) => RpcSchema.isStreamSchema(rpc.successSchema))
+    .map((rpc) => rpc._tag),
+);
+
 const RPC_SPAN_PREFIX = "ws.rpc";
 const DEFAULT_RPC_SPAN_ATTRIBUTES = {
   "rpc.transport": "websocket",
@@ -350,8 +373,10 @@ export const makeRpcInstrumentationLayer = (client: {
       : {}),
     ...(client.surface === undefined ? {} : { "t3.client.surface": client.surface }),
   };
-  return Layer.succeed(RpcInstrumentation)((effect, { rpc }) => {
+  return Layer.succeed(RpcInstrumentation)((effect, { rpc, payload }) => {
     const method = rpc._tag;
+    // Open for minutes by design, so it would only skew the timings.
+    if ((payload as { ahead?: boolean } | undefined)?.ahead) return effect;
     const measured = effect.pipe(
       withMetrics({ counter: rpcRequestsTotal, timer: rpcRequestDuration, attributes: { method } }),
     );

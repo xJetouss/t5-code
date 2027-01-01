@@ -2,7 +2,9 @@
 // folders (Claude Code, the Claude app's synced skills, Claude plugins, Codex, OpenCode, Gemini,
 // ~/.agents). A provider that does not know a skill still lists it in the composer, and when a
 // message mentions it, T5 tells the agent where its SKILL.md is so it can read and follow it.
-import type { EnvironmentId, InstalledSkill, ServerProviderSkill } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProviderSkill } from "@t3tools/contracts/server";
+import type { InstalledSkill } from "@t3tools/contracts/skillCatalog";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { useMessages } from "gt-react";
 

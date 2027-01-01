@@ -256,6 +256,7 @@ impl App {
     pub(super) fn composer_edited(&mut self) {
         self.drafts.last_edit = Instant::now();
         self.follow_caret = true;
+        self.address_edited();
     }
 
     /// Polls the server and pushes typed text; called every frame tick.

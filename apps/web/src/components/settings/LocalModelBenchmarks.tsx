@@ -1,7 +1,7 @@
 // T5 Code: the Benchmarks tab of Local models. Open-weight models in one table, sortable by any
 // benchmark or by the T5 score, with whether each would run on this computer; the three best
 // closed models sit above it for scale.
-import type { LocalHardware } from "@t3tools/contracts";
+import type { LocalHardware } from "@t3tools/contracts/localModels";
 import { useGT } from "gt-react";
 import { ArrowDownIcon, CloudIcon, ExternalLinkIcon, TrophyIcon } from "lucide-react";
 import { useState } from "react";

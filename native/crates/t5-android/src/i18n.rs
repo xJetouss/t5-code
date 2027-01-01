@@ -70,6 +70,25 @@ fn german(english: &str) -> Option<&'static str> {
         "Questions" => "Fragen",
         "The agent asks you something." => "Der Agent fragt dich etwas.",
         "Computer" => "Computer",
+        "Addresses of the computer" => "Adressen des Computers",
+        "If one can't be reached, the app takes the next. The top one comes first." => {
+            "Geht eine nicht, nimmt die App die nächste. Die oberste kommt zuerst."
+        }
+        "Found on the computer" => "Am Computer gefunden",
+        "Connected" => "Verbunden",
+        "Checking …" => "Prüfe …",
+        "Reachable" => "Erreichbar",
+        "Not reachable now" => "Gerade nicht erreichbar",
+        "Another computer" => "Anderer Computer",
+        "IP or name" => "IP oder Name",
+        "Add" => "Hinzufügen",
+        "That is not an address. Examples: 192.168.1.20, 100.64.1.2:3773" => {
+            "Das ist keine Adresse. Beispiele: 192.168.1.20, 100.64.1.2:3773"
+        }
+        "The computer can't be reached at any of its addresses." => {
+            "Der Computer ist unter keiner seiner Adressen erreichbar."
+        }
+        "Another computer answers at this address." => "Unter dieser Adresse antwortet ein anderer Computer.",
         "Name" => "Name",
         "Address" => "Adresse",
         "Version" => "Version",
@@ -237,6 +256,11 @@ fn german(english: &str) -> Option<&'static str> {
         "This question can no longer be answered." => "Diese Frage lässt sich nicht mehr beantworten.",
         "Sending …" => "Sendet …",
         "None of these" => "Nichts davon",
+        "Note" => "Hinweis",
+        "Tip" => "Tipp",
+        "Important" => "Wichtig",
+        "Warning" => "Warnung",
+        "Caution" => "Vorsicht",
         "Answer" => "Antworten",
         "Answered" => "Beantwortet",
         "Next" => "Weiter",

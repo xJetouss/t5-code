@@ -1,0 +1,1401 @@
+diff --git i/common/speculative-dflash-impl.h w/common/speculative-dflash-impl.h
+index 940b33e..8db71cc 100644
+--- i/common/speculative-dflash-impl.h
++++ w/common/speculative-dflash-impl.h
+@@ -38,9 +38,9 @@ static bool common_speculative_are_dflash_compatible(
+     const llama_token eos_tgt = llama_vocab_eos(vocab_tgt);
+     const llama_token eos_dft = llama_vocab_eos(vocab_dft);
+ 
+-    if (add_bos_tgt != add_bos_dft || add_eos_tgt != add_eos_dft ||
+-        (add_bos_tgt && bos_tgt != bos_dft) ||
+-        (add_eos_tgt && eos_tgt != eos_dft)) {
++    // The draft only ever sees tokens of the target, so whether its own tokenizer would add BOS/EOS is irrelevant.
++    if ((add_bos_tgt && add_bos_dft && bos_tgt != bos_dft) ||
++        (add_eos_tgt && add_eos_dft && eos_tgt != eos_dft)) {
+         LOG_DBG("%s: DFlash draft special tokens must match the target model (add_bos=%d/%d add_eos=%d/%d bos=%d/%d eos=%d/%d)\n",
+                 __func__,
+                 (int) add_bos_tgt,
+@@ -391,7 +391,7 @@ struct common_speculative_state_dflash : public common_speculative_state {
+             common_batch_add(batch, mask_token_id, draft_pos_base + i, { 0 }, output_mask_rows);
+         }
+ 
+-        llama_set_dflash_want_logits(ctx_dft, params.p_min > 0.0f);
++        llama_set_dflash_want_logits(ctx_dft, params.p_min > 0.0f && !is_dflash2);
+ 
+         const int decode_status = llama_decode(ctx_dft, batch);
+         if (cache_plan.rebuild_cache && cache_needs_update) {
+@@ -433,6 +433,18 @@ struct common_speculative_state_dflash : public common_speculative_state {
+                 selector_rng_initialized = true;
+             }
+ 
++            // With p_min the draft ends where the whole of it is no longer likely enough to be accepted: every further
++            // token costs the target the same, but only pays if all those before it are right.
++            float p_all = 1.0f;
++            const auto worth_it = [&] (const float * path, int32_t chosen) {
++                if (params.p_min <= 0.0f) return true;
++                const float t = temperature > 0.0f ? temperature : 1.0f;
++                float sum = 0.0f;
++                for (int32_t k = 0; k < selector_top_k; ++k) sum += std::exp((path[k] - path[chosen])/t);
++                p_all /= sum;
++                return p_all >= params.p_min;
++            };
++
+             int32_t predecessor = 0;
+             for (int32_t pos = 1; pos < n_positions_used; ++pos) {
+                 const float * row = scores.data() + (size_t) pos * selector_top_k * selector_top_k;
+@@ -460,11 +472,13 @@ struct common_speculative_state_dflash : public common_speculative_state {
+                     }
+                     std::discrete_distribution<int32_t> sample(dist.probs.begin(), dist.probs.end());
+                     predecessor = sample(selector_rng);
++                    if (!worth_it(path, predecessor)) break;
+                     result.push_back(dist.ids[(size_t) predecessor]);
+                     proposal_dists.push_back(std::move(dist));
+                 } else {
+                     predecessor = (int32_t) std::distance(path,
+                             std::max_element(path, path + selector_top_k));
++                    if (!worth_it(path, predecessor)) break;
+                     result.push_back((llama_token) ids[(size_t) pos * selector_top_k + predecessor]);
+                 }
+             }
+diff --git i/ggml/include/ggml.h w/ggml/include/ggml.h
+index d1f9e1b..0324918 100644
+--- i/ggml/include/ggml.h
++++ w/ggml/include/ggml.h
+@@ -511,6 +511,16 @@ extern "C" {
+         GGML_TYPE_IQ5_KS_R4  = 352,
+         GGML_TYPE_MXFP4_R8   = 353,
+         GGML_TYPE_Q2_0_R8    = 354, // 8-row repacked Q2_0
++        GGML_TYPE_IQ4_NL_COL = 355, // column-major IQ4_NL for sparse inputs
++        // low-bit types as plain codes, 8 rows interleaved
++        GGML_TYPE_IQ1_CODES_R8 = 356,
++        GGML_TYPE_IQ2_CODES_R8 = 357,
++        GGML_TYPE_IQ3_CODES_R8 = 358,
++        GGML_TYPE_Q2_K_CODES_R8 = 359,
++        GGML_TYPE_Q3_K_CODES_R8 = 360,
++        GGML_TYPE_IQ3_S_CODES_R8 = 361,
++        GGML_TYPE_IQ2_XXS_CODES_R8 = 362,
++        GGML_TYPE_IQ1_S_CODES_R8 = 363,
+         GGML_TYPE_Q8_K128_R16 = 395,
+         GGML_TYPE_Q8_0_R16   = 396,
+         GGML_TYPE_Q8_K_R16   = 397,
+diff --git i/ggml/src/CMakeLists.txt w/ggml/src/CMakeLists.txt
+index 9bd1784..75fb49e 100644
+--- i/ggml/src/CMakeLists.txt
++++ w/ggml/src/CMakeLists.txt
+@@ -180,6 +180,9 @@ if (GGML_IQK_MUL_MAT)
+     message(STATUS "Using optimized iqk matrix multiplications")
+     add_compile_definitions(GGML_USE_IQK_MULMAT)
+     set(GGML_SOURCES_IQK_MM iqk/iqk_mul_mat.cpp
++                            iqk/iqk_sparse_down.cpp
++                            iqk/iqk_codes_r8.cpp
++                            iqk/iqk_screen_output.cpp
+                             iqk/iqk_kda.cpp
+                             iqk/iqk_flash_attn.cpp
+                             iqk/fa/iqk_fa_576_512.cpp
+diff --git i/ggml/src/ggml.c w/ggml/src/ggml.c
+index 6f1e8df..29f5458 100644
+--- i/ggml/src/ggml.c
++++ w/ggml/src/ggml.c
+@@ -2182,6 +2182,95 @@ static const ggml_type_traits_t type_traits[GGML_TYPE_COUNT] = {
+         .nrows                    = 1,
+         .row_meta_size            = 0,
+     },
++    [GGML_TYPE_IQ4_NL_COL] = {
++        .type_name                = "iq4_nl_col",
++        .blck_size                = QK4_NL,
++        .type_size                = sizeof(block_iq4_nl),
++        .is_quantized             = true,
++#if GGML_USE_IQK_MULMAT
++#if defined __AVX2__
++        .vec_dot_type             = GGML_TYPE_Q8_2_X4,
++#else
++        .vec_dot_type             = GGML_TYPE_Q8_0_X4,
++#endif
++#else
++        .vec_dot_type             = GGML_TYPE_Q8_0,
++#endif
++        .nrows                    = 1,
++        .row_meta_size            = 0,
++    },
++    [GGML_TYPE_IQ1_CODES_R8] = {
++        .type_name                = "iq1_codes_r8",
++        .blck_size                = QK_K,
++        .type_size                = GGML_IQ2_CODES_SIZE,
++        .is_quantized             = true,
++        .vec_dot_type             = GGML_TYPE_Q8_K,
++        .nrows                    = 1,
++        .row_meta_size            = 0,
++    },
++    [GGML_TYPE_IQ2_CODES_R8] = {
++        .type_name                = "iq2_codes_r8",
++        .blck_size                = QK_K,
++        .type_size                = GGML_IQ2_CODES_SIZE,
++        .is_quantized             = true,
++        .vec_dot_type             = GGML_TYPE_Q8_K,
++        .nrows                    = 1,
++        .row_meta_size            = 0,
++    },
++    [GGML_TYPE_IQ2_XXS_CODES_R8] = {
++        .type_name                = "iq2_xxs_codes_r8",
++        .blck_size                = QK_K,
++        .type_size                = GGML_IQ2_XXS_CODES_SIZE,
++        .is_quantized             = true,
++        .vec_dot_type             = GGML_TYPE_Q8_K,
++        .nrows                    = 1,
++        .row_meta_size            = 0,
++    },
++    [GGML_TYPE_IQ1_S_CODES_R8] = {
++        .type_name                = "iq1_s_codes_r8",
++        .blck_size                = QK_K,
++        .type_size                = GGML_IQ2_XXS_CODES_SIZE,
++        .is_quantized             = true,
++        .vec_dot_type             = GGML_TYPE_Q8_K,
++        .nrows                    = 1,
++        .row_meta_size            = 0,
++    },
++    [GGML_TYPE_IQ3_CODES_R8] = {
++        .type_name                = "iq3_codes_r8",
++        .blck_size                = QK_K,
++        .type_size                = GGML_IQ3_CODES_SIZE,
++        .is_quantized             = true,
++        .vec_dot_type             = GGML_TYPE_Q8_K,
++        .nrows                    = 1,
++        .row_meta_size            = 0,
++    },
++    [GGML_TYPE_IQ3_S_CODES_R8] = {
++        .type_name                = "iq3_s_codes_r8",
++        .blck_size                = QK_K,
++        .type_size                = GGML_IQ3_CODES_SIZE,
++        .is_quantized             = true,
++        .vec_dot_type             = GGML_TYPE_Q8_K,
++        .nrows                    = 1,
++        .row_meta_size            = 0,
++    },
++    [GGML_TYPE_Q2_K_CODES_R8] = {
++        .type_name                = "q2_k_codes_r8",
++        .blck_size                = QK_K,
++        .type_size                = GGML_Q2_K_CODES_SIZE,
++        .is_quantized             = true,
++        .vec_dot_type             = GGML_TYPE_Q8_K,
++        .nrows                    = 1,
++        .row_meta_size            = 0,
++    },
++    [GGML_TYPE_Q3_K_CODES_R8] = {
++        .type_name                = "q3_k_codes_r8",
++        .blck_size                = QK_K,
++        .type_size                = GGML_Q3_K_CODES_SIZE,
++        .is_quantized             = true,
++        .vec_dot_type             = GGML_TYPE_Q8_K,
++        .nrows                    = 1,
++        .row_meta_size            = 0,
++    },
+     [GGML_TYPE_IQ4_XS_R8] = {
+         .type_name                = "iq4_xs_r8",
+         .blck_size                = QK_K,
+@@ -19641,6 +19730,31 @@ static bool ggml_nt_aec_fold(const struct ggml_cgraph * cgraph, int node_n, cons
+ 
+ #endif
+ 
++#if GGML_USE_IQK_MULMAT
++// Rows per chunk when the threads take the rows of a multiplication by a few inputs one chunk at a time, 0: split
++// evenly. With equal shares everybody waits for the thread whose core has something else to do.
++static int64_t ggml_mul_mat_chunk_rows(const struct ggml_tensor * src0, int64_t ny, int nth) {
++    if (nth < 2 || ny > 16 || src0->ne[2]*src0->ne[3] != 1 || ggml_is_numa()) return 0;
++    int64_t rows;
++    switch (src0->type) {
++        case GGML_TYPE_IQ1_CODES_R8:
++        case GGML_TYPE_IQ2_CODES_R8:
++        case GGML_TYPE_IQ2_XXS_CODES_R8:
++        case GGML_TYPE_IQ1_S_CODES_R8:
++        case GGML_TYPE_IQ3_CODES_R8:
++        case GGML_TYPE_IQ3_S_CODES_R8:
++        case GGML_TYPE_Q2_K_CODES_R8:
++        case GGML_TYPE_Q3_K_CODES_R8: rows = 128; break;
++        case GGML_TYPE_IQ4_NL_R4:
++        case GGML_TYPE_Q4_K_R4:
++        case GGML_TYPE_Q2_0_R8:
++        case GGML_TYPE_Q8_0_R8: rows = 64; break;
++        default: return 0;
++    }
++    return src0->ne[1] >= 2*nth*rows ? rows : 0;
++}
++#endif
++
+ static int ggml_compute_forward_mul_mat(
+         const struct ggml_compute_params * params,
+               struct ggml_tensor * dst,
+@@ -19699,6 +19813,7 @@ static int ggml_compute_forward_mul_mat(
+ 
+     if (src1->type != vec_dot_type) {
+         char * wdata = params->wdata;
++        if (ith == 0) atomic_store(&params->shared->current_chunk, 0);
+ 
+ #if IK_PRINT_TIMING
+         int64_t t1 = ggml_time_us();
+@@ -19757,6 +19872,34 @@ static int ggml_compute_forward_mul_mat(
+ 
+     const void * wdata    = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+ 
++#if GGML_USE_IQK_MULMAT
++    if (type == GGML_TYPE_IQ4_NL_COL) {
++        GGML_ASSERT(ne02 == 1 && ne03 == 1 && src1->type != vec_dot_type);
++        for (int it = ith; it < iqk_sparse_down_tiles(ne01); it += nth) {
++            iqk_mul_mat_sparse_down(it, ne00, src0->data, wdata, ggml_row_size(vec_dot_type, ne10), ne11*ne12*ne13,
++                    NULL, 0, (float *)dst->data, nb1, nb2);
++        }
++        return node_n;
++    }
++    if (type == GGML_TYPE_Q8_0 && src1->type != vec_dot_type && vec_dot_type == GGML_TYPE_Q8_2_X4 && ne12*ne13 == 1 &&
++        iqk_screen_output(src0, wdata, ggml_row_size(vec_dot_type, ne10), ne11, (float *)dst->data, nb1, ith, nth)) {
++        return node_n;
++    }
++    const int64_t chunk_rows = src1->type == GGML_TYPE_F32 && dst->type == GGML_TYPE_F32 && vec_dot_type == type_traits[type].vec_dot_type &&
++        ne12*ne13 == 1 && !(node_n < cgraph->n_nodes - 1 && cgraph->nodes[node_n+1]->op == GGML_OP_ADD_EXACT_COLS) ?
++        ggml_mul_mat_chunk_rows(src0, ne11, nth) : 0;
++    if (chunk_rows) {
++        const size_t row_size = ggml_row_size(vec_dot_type, ne10);
++        for (int64_t row; (row = chunk_rows*atomic_fetch_add(&params->shared->current_chunk, 1)) < ne01; ) {
++            if (!iqk_mul_mat(MIN(chunk_rows, ne01 - row), ne11, ne00, type, (const char *)src0->data + row*nb01, nb01,
++                        vec_dot_type, wdata, row_size, (float *)dst->data + row, nb1/sizeof(float), 0, 1)) {
++                GGML_ABORT("no kernel for %s", ggml_type_name(type));
++            }
++        }
++        return node_n;
++    }
++#endif
++
+     if (src1->type != vec_dot_type && dst->type == GGML_TYPE_F32) {
+         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+         struct iqk_exact_cols ec;
+@@ -20089,6 +20232,23 @@ static void ggml_compute_forward_mul_mat_id(
+     ggml_barrier(params->shared);
+ 
+ #if GGML_USE_IQK_MULMAT
++    if (type == GGML_TYPE_IQ4_NL_COL) {
++        GGML_ASSERT(ne13 == 1 && src1->type != vec_dot_type);
++        const int tiles = iqk_sparse_down_tiles(ne01);
++        int first = 0, cur_a = 0;
++        for (int chunk = ith; ; chunk = atomic_fetch_add(&params->shared->current_chunk, 1)) {
++            for (; cur_a < n_as; ++cur_a) {
++                if (matrix_row_counts[cur_a] == 0) continue;
++                if (chunk < first + tiles) break;
++                first += tiles;
++            }
++            if (cur_a == n_as) break;
++            iqk_mul_mat_sparse_down(chunk - first, ne00, (const char *)src0->data + cur_a*nb02, params->wdata,
++                    ggml_row_size(vec_dot_type, ne10), matrix_row_counts[cur_a], matrix_rows + cur_a*ne12, ne11,
++                    (float *)dst->data, nb1, nb2);
++        }
++        return;
++    }
+ #if defined GGML_EXPERT_CHUNKING
+     if (ne13 == 1 && dst->type == GGML_TYPE_F32) {
+         const void * wdata_mm    = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+@@ -20651,6 +20811,7 @@ static void ggml_compute_forward_mul_mat_up_gate(
+                    ne10);
+     }
+ 
++    if (ith == 0) atomic_store(&params->shared->current_chunk, 0);
+     ggml_barrier(params->shared);
+ 
+     float limit = *(const float *)(dst->op_params + 1);
+@@ -20659,6 +20820,19 @@ static void ggml_compute_forward_mul_mat_up_gate(
+ 
+     const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+ 
++    const int64_t chunk_rows = ne12 == 1 && ggml_are_same_stride(src0_1, src0_2) ? ggml_mul_mat_chunk_rows(src0, ne11, nth) : 0;
++    if (chunk_rows) {
++        for (int64_t row; (row = chunk_rows*atomic_fetch_add(&params->shared->current_chunk, 1)) < ne01; ) {
++            if (!iqk_moe_fused_up_gate(MIN(chunk_rows, ne01 - row), ne11, ne00, ne11, dst->op_params[0],
++                        type, (const char *)src0_1->data + row*nb01, (const char *)src0_2->data + row*nb01, nb01,
++                        vec_dot_type, (const char *)wdata, row_size, NULL, NULL, (float *)dst->data + row, nb1, nb2,
++                        NULL, limit, situ_beta, situ_beta_linear, 0, 1, NULL, NULL)) {
++                GGML_ABORT("no fused up/gate kernel for %s", ggml_type_name(type));
++            }
++        }
++        return;
++    }
++
+     const int numa_result = ggml_numa_dense_up_gate(dst, vec_dot_type, wdata, ith, nth);
+     if (!(numa_result >= 0 ? numa_result : iqk_moe_fused_up_gate(ne01, ne11, ne00, ne11, dst->op_params[0],
+                          type, src0_1->data, src0_2->data, nb01,
+diff --git i/ggml/src/iqk/iqk_codes_r8.cpp w/ggml/src/iqk/iqk_codes_r8.cpp
+new file mode 100644
+index 0000000..fdb8914
+--- /dev/null
++++ w/ggml/src/iqk/iqk_codes_r8.cpp
+@@ -0,0 +1,440 @@
++// Low-bit weights as plain codes, eight rows interleaved.
++//
++// The kernels of the codebook types (IQ1_*, IQ2_*, IQ3_*) spend most of their time looking up the codebook, which only
++// pays when a matrix meets a single input. Here the weights are stored as the codes the codebook yields, 2 to 4 bits
++// each, so decoding takes one shuffle and serves all eight rows and all inputs. The values, the scales and the
++// quantized activations stay the same: the integer sums are those of the original types.
++//
++// Layout of one super-block (256 inputs, 8 rows): fp16 scale per row (then fp16 minimum per row for Q2_K), a scale for
++// every 16 or 32 inputs and row (4 or 8 bits), codes. A vector holds 4 consecutive inputs of each of the 8 rows.
++
++#include "ggml.h"
++#include "ggml-impl.h"
++#include "ggml-quants.h"
++#include "iqk_common.h"
++#include "iqk_quantize.h"
++#include "iqk_codes_r8.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <thread>
++#include <vector>
++
++#if defined(__AVX2__) && defined(__FMA__) && defined(__F16C__) && defined(__linux__)
++#include <immintrin.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++namespace {
++
++struct Traits {
++    ggml_type type;
++    int bits;          // per code
++    int group;         // inputs per scale: 16 or 32
++    bool wide_scales;  // 8 bits instead of 4
++    bool mins;
++    int offset;        // the kernel works with value + offset >= 0
++    float factor;      // of the super-block scale
++    int8_t values[16]; // by code
++};
++constexpr Traits kIQ2  = { GGML_TYPE_IQ2_CODES_R8,   3, 16, false, false, 43, 0.125f, {-43,-25,-8,8,25,43,0,0} };
++constexpr Traits kIQ2X = { GGML_TYPE_IQ2_XXS_CODES_R8, 3, 32, false, false, 43, 0.125f, {-43,-25,-8,8,25,43,0,0} };
++constexpr Traits kIQ1  = { GGML_TYPE_IQ1_CODES_R8,   3, 16, false, false,  9, 0.125f, {-9,-7,-1,1,7,9,0,0} };
++constexpr Traits kIQ1S = { GGML_TYPE_IQ1_S_CODES_R8, 3, 32, false, false,  9, 0.125f, {-9,-7,-1,1,7,9,0,0} };
++constexpr Traits kIQ3  = { GGML_TYPE_IQ3_CODES_R8,   4, 32, false, false, 62, 0.25f,
++    {-62,-52,-44,-36,-28,-20,-12,-4,4,12,20,28,36,44,52,62} };
++constexpr Traits kIQ3S = { GGML_TYPE_IQ3_S_CODES_R8, 4, 32, false, false, 15, 1.f,
++    {-15,-13,-11,-9,-7,-5,-3,-1,1,3,5,7,9,11,13,15} };
++constexpr Traits kQ3   = { GGML_TYPE_Q3_K_CODES_R8,  3, 16, true, false, 4, 1.f, {-4,-3,-2,-1,0,1,2,3} };
++constexpr Traits kQ2   = { GGML_TYPE_Q2_K_CODES_R8,  2, 16, true, true,  0, 1.f, {0,1,2,3} };
++
++constexpr int kRows = 8;
++constexpr size_t scales_at(const Traits & t) { return t.mins ? 32 : 16; }
++constexpr size_t codes_at(const Traits & t)  { return scales_at(t) + 256/t.group*(t.wide_scales ? 8 : 4); }
++constexpr size_t block_size(const Traits & t) { return codes_at(t) + 256*t.bits; }
++static_assert(block_size(kIQ2)  == 8*GGML_IQ2_CODES_SIZE     && block_size(kIQ1)  == 8*GGML_IQ2_CODES_SIZE);
++static_assert(block_size(kIQ2X) == 8*GGML_IQ2_XXS_CODES_SIZE && block_size(kIQ1S) == 8*GGML_IQ2_XXS_CODES_SIZE);
++static_assert(block_size(kIQ3)  == 8*GGML_IQ3_CODES_SIZE     && block_size(kIQ3S) == 8*GGML_IQ3_CODES_SIZE);
++static_assert(block_size(kQ3)   == 8*GGML_Q3_K_CODES_SIZE    && block_size(kQ2)   == 8*GGML_Q2_K_CODES_SIZE);
++
++// ---------------------------------------------------------------------------------------------------- conversion
++
++struct Block { float d, dm; uint8_t scale[16]; uint8_t code[256]; };
++
++// Codes from the dequantized values: exact, as every value is a known multiple of its scale. False if one is not.
++bool find_codes(const Traits & t, const float * x, Block & b) {
++    int8_t code[129];
++    std::memset(code, -1, sizeof(code));
++    for (int c = 0; c < (1 << t.bits); ++c) if (code[t.values[c] + 64] < 0) code[t.values[c] + 64] = c;
++    for (int s = 0; s < 16; ++s) {
++        const float scale = b.d*t.factor*(t.wide_scales ? (int8_t)b.scale[s] : 2*b.scale[s] + 1);
++        const float inv = scale ? 1/scale : 0;
++        if (!scale) { std::memset(b.code + 16*s, 0, 16); continue; }
++        float err = 0;
++        int bad = 0;
++        for (int j = 16*s; j < 16*s + 16; ++j) {
++            const float v = std::max(-64.f, std::min(64.f, x[j]*inv)), r = std::nearbyintf(v);
++            const int c = code[(int)r + 64];
++            err = std::max(err, std::fabs(v - r));
++            bad |= c;
++            b.code[j] = c;
++        }
++        if (bad < 0 || err > 1e-2f) return false;
++    }
++    return true;
++}
++
++const Traits * parse(ggml_type type, const char * row, int ib, const float * x, Block & b) {
++    b.dm = 0;
++    switch (type) {
++        case GGML_TYPE_IQ2_XXS: {
++            auto & q = ((const block_iq2_xxs *)row)[ib];
++            b.d = GGML_FP16_TO_FP32(q.d);
++            for (int s = 0; s < 16; ++s) b.scale[s] = q.qs[4*(s/2) + 3] >> 12;
++            return find_codes(kIQ2X, x, b) ? &kIQ2X : nullptr;
++        }
++        case GGML_TYPE_IQ2_XS: {
++            auto & q = ((const block_iq2_xs *)row)[ib];
++            b.d = GGML_FP16_TO_FP32(q.d);
++            for (int s = 0; s < 16; ++s) b.scale[s] = (q.scales[s/2] >> 4*(s%2)) & 0xf;
++            return find_codes(kIQ2, x, b) ? &kIQ2 : nullptr;
++        }
++        case GGML_TYPE_IQ2_S: {
++            auto & q = ((const block_iq2_s *)row)[ib];
++            b.d = GGML_FP16_TO_FP32(q.d);
++            for (int s = 0; s < 16; ++s) b.scale[s] = (q.scales[s/2] >> 4*(s%2)) & 0xf;
++            return find_codes(kIQ2, x, b) ? &kIQ2 : nullptr;
++        }
++        case GGML_TYPE_IQ1_S: {
++            auto & q = ((const block_iq1_s *)row)[ib];
++            b.d = GGML_FP16_TO_FP32(q.d);
++            for (int s = 0; s < 16; ++s) b.scale[s] = (q.qh[s/2] >> 12) & 7;
++            return find_codes(kIQ1S, x, b) ? &kIQ1S : nullptr;
++        }
++        case GGML_TYPE_IQ1_M: {
++            auto & q = ((const block_iq1_m *)row)[ib];
++            uint16_t sc[4];
++            std::memcpy(sc, q.scales, sizeof(sc));
++            b.d = GGML_FP16_TO_FP32((ggml_fp16_t)((sc[0] >> 12) | ((sc[1] >> 8) & 0x00f0) | ((sc[2] >> 4) & 0x0f00) | (sc[3] & 0xf000)));
++            for (int s = 0; s < 16; ++s) b.scale[s] = (sc[s/4] >> 3*(s%4)) & 7;
++            return find_codes(kIQ1, x, b) ? &kIQ1 : nullptr;
++        }
++        case GGML_TYPE_IQ3_XXS: {
++            auto & q = ((const block_iq3_xxs *)row)[ib];
++            b.d = GGML_FP16_TO_FP32(q.d);        // d*(0.5 + k)*0.5 = d*(2k + 1)/4
++            for (int s = 0; s < 16; ++s) b.scale[s] = q.qs[64 + 4*(s/2) + 3] >> 4;
++            return find_codes(kIQ3, x, b) ? &kIQ3 : nullptr;
++        }
++        case GGML_TYPE_IQ3_S: {
++            auto & q = ((const block_iq3_s *)row)[ib];
++            b.d = GGML_FP16_TO_FP32(q.d);
++            for (int s = 0; s < 16; ++s) b.scale[s] = (q.scales[s/4] >> 4*((s/2)%2)) & 0xf;
++            return find_codes(kIQ3S, x, b) ? &kIQ3S : nullptr;
++        }
++        case GGML_TYPE_Q3_K: {
++            auto & q = ((const block_q3_K *)row)[ib];
++            b.d = GGML_FP16_TO_FP32(q.d);
++            for (int s = 0; s < 16; ++s) {
++                const int lo = s < 8 ? q.scales[s] & 0xf : q.scales[s-8] >> 4;
++                const int hi = (q.scales[8 + s%4] >> 2*(s/4)) & 3;
++                b.scale[s] = (uint8_t)(int8_t)((lo | (hi << 4)) - 32);
++            }
++            return find_codes(kQ3, x, b) ? &kQ3 : nullptr;
++        }
++        case GGML_TYPE_Q2_K: {
++            auto & q = ((const block_q2_K *)row)[ib];
++            b.d = GGML_FP16_TO_FP32(q.d);
++            b.dm = GGML_FP16_TO_FP32(q.dmin);
++            std::memcpy(b.scale, q.scales, 16);
++            for (int j = 0; j < 256; ++j) b.code[j] = (q.qs[32*(j/128) + j%32] >> 2*((j%128)/32)) & 3;
++            return &kQ2;
++        }
++        default: return nullptr;
++    }
++}
++
++const Traits * target(ggml_type type) {
++    switch (type) {
++        case GGML_TYPE_IQ2_XS: case GGML_TYPE_IQ2_S: return &kIQ2;
++        case GGML_TYPE_IQ2_XXS: return &kIQ2X;
++        case GGML_TYPE_IQ1_M:   return &kIQ1;
++        case GGML_TYPE_IQ1_S:   return &kIQ1S;
++        case GGML_TYPE_IQ3_XXS: return &kIQ3;
++        case GGML_TYPE_IQ3_S:   return &kIQ3S;
++        case GGML_TYPE_Q3_K: return &kQ3;
++        case GGML_TYPE_Q2_K: return &kQ2;
++        default: return nullptr;
++    }
++}
++
++void pack(const Traits & t, const Block * b, uint8_t * out) {
++    std::memset(out, 0, block_size(t));
++    for (int r = 0; r < kRows; ++r) {
++        ((ggml_half *)out)[r] = GGML_FP32_TO_FP16(b[r].d);
++        if (t.mins) ((ggml_half *)out)[8 + r] = GGML_FP32_TO_FP16(b[r].dm);
++        uint8_t * scales = out + scales_at(t), * codes = out + codes_at(t);
++        for (int g = 0; g < 256/t.group; ++g) {
++            const int scale = b[r].scale[g*t.group/16];
++            if (t.wide_scales) scales[8*g + r] = scale;
++            else ((uint32_t *)(scales + 32*(g/8)))[r] |= (uint32_t)scale << 4*(g%8);
++        }
++        for (int j = 0; j < 256; ++j) {
++            const int c = b[r].code[j], v = j/4, byte = 4*r + j%4; // vector and byte in it
++            if (t.bits == 4) codes[32*(v/2) + byte] |= c << 4*(v%2);
++            else if (t.bits == 2) codes[32*(v/4) + byte] |= c << 2*(v%4);
++            else {
++                // 8 vectors in 3: two codes per byte, the bits left over hold the codes of the last two
++                uint8_t * p = codes + 96*(v/8) + byte;
++                const int k = v%8;
++                if (k < 6) p[32*(k/2)] |= c << 4*(k%2);
++                else for (int bit = 0; bit < 3; ++bit) p[32*bit] |= ((c >> bit) & 1) << (3 + 4*(k%2));
++            }
++        }
++    }
++}
++
++// ------------------------------------------------------------------------------------------------------- kernels
++
++// Quantized activations of NY columns, regrouped. For every 32 inputs: the first 16 bytes of all columns, the second
++// ones, then for each column what the offset adds to the 16-bit sums of the first half and of the second.
++// careful: units of 32 inputs whose sums might not fit into 16 bits
++template <const Traits & T, int NY>
++void pack_inputs(int nb, const block_q8_K * const * y, std::vector<uint8_t> & data, std::vector<uint8_t> & careful) {
++    constexpr int kStep = 40*NY;
++    if (data.size() < (size_t)nb*8*kStep) data.resize((size_t)nb*8*kStep);
++    careful.assign(8*nb, 0);
++    const __m128i ones8 = _mm_set1_epi8(1), offset = _mm_set1_epi16(T.offset);
++    // every vector of the weights holds the pairs 2k and 2k + 1 of the inputs: one sum for the even, one for the odd pairs
++    auto by_pair = [] (__m128i v) { v = _mm_add_epi16(v, _mm_unpackhi_epi64(v, v)); return _mm_add_epi16(v, _mm_srli_si128(v, 4)); };
++    auto larger = [] (__m128i v) { const int32_t w = _mm_cvtsi128_si32(v); return std::max(w & 0xffff, (w >> 16) & 0xffff); };
++    uint8_t * p = data.data();
++    for (int u = 0; u < 8*nb; ++u, p += kStep) {
++        int worst = 0;
++        for (int iy = 0; iy < NY; ++iy) {
++            const block_q8_K & q = y[iy][u/8];
++            const __m128i a = _mm_loadu_si128((const __m128i *)(q.qs + 32*(u%8))), b = _mm_loadu_si128((const __m128i *)(q.qs + 32*(u%8) + 16));
++            _mm_storeu_si128((__m128i *)(p + 16*iy), a);
++            _mm_storeu_si128((__m128i *)(p + 16*(NY + iy)), b);
++            int32_t sum[2];
++            if (T.mins) {
++                sum[0] = (uint16_t)q.bsums[2*(u%8)]; sum[1] = (uint16_t)q.bsums[2*(u%8) + 1];
++            } else {
++                sum[0] = _mm_cvtsi128_si32(_mm_mullo_epi16(by_pair(_mm_maddubs_epi16(ones8, a)), offset));
++                sum[1] = _mm_cvtsi128_si32(_mm_mullo_epi16(by_pair(_mm_maddubs_epi16(ones8, b)), offset));
++                if (T.offset > 32) {
++                    worst = std::max(worst, larger(by_pair(_mm_maddubs_epi16(_mm_abs_epi8(a), ones8))));
++                    worst = std::max(worst, larger(by_pair(_mm_maddubs_epi16(_mm_abs_epi8(b), ones8))));
++                }
++            }
++            for (int k = 0; k < 2; ++k) std::memcpy(p + 32*NY + 4*(k*NY + iy), sum + k, 4);
++        }
++        careful[u] = worst > 32767/std::max(T.offset, 1);
++    }
++}
++
++// The weights + offset of 32 inputs in two steps of four vectors each
++template <const Traits & T> struct Decoder {
++    __m256i values, rest;
++    Decoder() {
++        alignas(16) static constexpr auto table = [] {
++            struct { uint8_t v[16]; } t{};
++            for (int c = 0; c < 16; ++c) t.v[c] = T.values[c % (1 << T.bits)] + T.offset;
++            return t;
++        }();
++        values = _mm256_broadcastsi128_si256(_mm_load_si128((const __m128i *)table.v));
++    }
++    static __m256i load(const uint8_t * p, int k) { return _mm256_loadu_si256((const __m256i *)p + k); }
++    // both nibbles; those of 3-bit codes have their upper bits cleared
++    inline __attribute__((always_inline)) void two(__m256i v, __m256i * u) const {
++        if constexpr (T.bits == 4) {
++            const __m256i m = _mm256_set1_epi8(0xf);
++            u[0] = _mm256_shuffle_epi8(values, _mm256_and_si256(v, m));
++            u[1] = _mm256_shuffle_epi8(values, _mm256_and_si256(_mm256_srli_epi16(v, 4), m));
++        } else {
++            u[0] = _mm256_shuffle_epi8(values, v);
++            u[1] = _mm256_shuffle_epi8(values, _mm256_srli_epi16(v, 4));
++        }
++    }
++    template <int half> inline __attribute__((always_inline)) void get(const uint8_t * codes, int unit, __m256i * u) {
++        const uint8_t * p = codes + 32*T.bits*unit;
++        if constexpr (T.bits == 2) {
++            const __m256i v = load(p, half), m = _mm256_set1_epi8(3);
++            u[0] = _mm256_and_si256(v, m);
++            u[1] = _mm256_and_si256(_mm256_srli_epi16(v, 2), m);
++            u[2] = _mm256_and_si256(_mm256_srli_epi16(v, 4), m);
++            u[3] = _mm256_and_si256(_mm256_srli_epi16(v, 6), m);
++        } else if constexpr (T.bits == 4) {
++            two(load(p, 2*half), u);
++            two(load(p, 2*half + 1), u + 2);
++        } else {
++            const __m256i m = _mm256_set1_epi8(0x77);
++            if constexpr (half == 0) {
++                const __m256i a = load(p, 0), b = load(p, 1);
++                two(_mm256_and_si256(a, m), u);
++                two(_mm256_and_si256(b, m), u + 2);
++                rest = _mm256_or_si256(_mm256_srli_epi16(_mm256_andnot_si256(m, a), 3), _mm256_srli_epi16(_mm256_andnot_si256(m, b), 2));
++            } else {
++                const __m256i c = load(p, 2);
++                two(_mm256_and_si256(c, m), u);
++                two(_mm256_or_si256(rest, _mm256_srli_epi16(_mm256_andnot_si256(m, c), 1)), u + 2);
++            }
++        }
++    }
++};
++
++template <const Traits & T, int NY>
++void mul_mat_codes_r8(int n, const void * vx, size_t bx, const DataInfo & info, int nrc_x) {
++    GGML_ASSERT(nrc_x%kRows == 0 && n%256 == 0);
++    const int nb = n/256;
++    thread_local std::vector<uint8_t> packed, careful;
++    const block_q8_K * y[NY];
++    for (int iy = 0; iy < NY; ++iy) y[iy] = (const block_q8_K *)info.src1_row(iy);
++    pack_inputs<T, NY>(nb, y, packed, careful);
++
++    const __m256i m15 = _mm256_set1_epi32(15), m1 = _mm256_set1_epi16(1), twice = _mm256_set1_epi32(0x00020002);
++    Decoder<T> decoder;
++    for (int ix = 0; ix < nrc_x; ix += kRows) {
++        const uint8_t * x = (const uint8_t *)vx + ix*bx;
++        const uint8_t * p = packed.data();
++        __m256 sum[NY];
++        for (auto & v : sum) v = _mm256_setzero_ps();
++        for (int ib = 0; ib < nb; ++ib, x += block_size(T)) {
++            const uint8_t * scales = x + scales_at(T), * codes = x + codes_at(T);
++            __m256i acc[NY], acc_min[T.mins ? NY : 1], nibbles = _mm256_setzero_si256(), scale, mins = nibbles;
++            for (auto & v : acc) v = _mm256_setzero_si256();
++            for (auto & v : acc_min) v = _mm256_setzero_si256();
++            auto next_scale = [&] (int g) __attribute__((always_inline)) {
++                if constexpr (!T.wide_scales) {
++                    nibbles = g%8 ? _mm256_srli_epi32(nibbles, 4) : _mm256_loadu_si256((const __m256i *)scales + g/8);
++                    scale = _mm256_or_si256(_mm256_mullo_epi32(_mm256_and_si256(nibbles, m15), twice), m1); // 2k + 1
++                } else if constexpr (T.mins) {
++                    const __m256i k = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *)(scales + 8*g)));
++                    mins = _mm256_srli_epi32(k, 4);
++                    scale = _mm256_and_si256(k, m15);
++                    scale = _mm256_or_si256(scale, _mm256_slli_epi32(scale, 16));
++                } else {
++                    scale = _mm256_cvtepi8_epi32(_mm_loadl_epi64((const __m128i *)(scales + 8*g)));
++                    scale = _mm256_blend_epi16(scale, _mm256_slli_epi32(scale, 16), 0xaa);
++                }
++            };
++            for (int unit = 0; unit < 8; ++unit, p += 40*NY) {
++                __m256i u[4];
++                auto splat = [p] (int at) __attribute__((always_inline)) { return _mm256_castps_si256(_mm256_broadcast_ss((const float *)(p + at))); };
++                auto dot = [&u, &splat] (int at) __attribute__((always_inline)) {
++                    return _mm256_add_epi16(
++                            _mm256_add_epi16(_mm256_maddubs_epi16(u[0], splat(at)),     _mm256_maddubs_epi16(u[1], splat(at + 4))),
++                            _mm256_add_epi16(_mm256_maddubs_epi16(u[2], splat(at + 8)), _mm256_maddubs_epi16(u[3], splat(at + 12))));
++                };
++                auto add = [&] (int iy, __m256i v) __attribute__((always_inline)) { acc[iy] = _mm256_add_epi32(acc[iy], _mm256_madd_epi16(v, scale)); };
++                if (T.group == 32) next_scale(unit);
++                auto half = [&] (int h) __attribute__((always_inline)) {
++                    if (T.group == 16) next_scale(2*unit + h);
++                    if (T.offset > 32 && __builtin_expect(careful[8*ib + unit], 0)) {
++                        for (int iy = 0; iy < NY; ++iy) {
++                            __m256i v = _mm256_set1_epi32(-T.offset*y[iy][ib].bsums[2*unit + h]);
++                            for (int k = 0; k < 4; ++k) v = _mm256_add_epi32(v, _mm256_madd_epi16(m1, _mm256_maddubs_epi16(u[k], splat(16*(h*NY + iy) + 4*k))));
++                            acc[iy] = _mm256_add_epi32(acc[iy], _mm256_mullo_epi32(v, _mm256_srli_epi32(scale, 16)));
++                        }
++                        return;
++                    }
++#pragma GCC unroll 8
++                    for (int iy = 0; iy < NY; ++iy) {
++                        const __m256i extra = splat(32*NY + 4*(h*NY + iy));
++                        if constexpr (T.mins) {
++                            add(iy, dot(16*(h*NY + iy)));
++                            acc_min[iy] = _mm256_add_epi32(acc_min[iy], _mm256_madd_epi16(mins, extra));
++                        } else {
++                            add(iy, _mm256_sub_epi16(dot(16*(h*NY + iy)), extra));
++                        }
++                    }
++                };
++                decoder.template get<0>(codes, unit, u);
++                half(0);
++                decoder.template get<1>(codes, unit, u);
++                half(1);
++            }
++            const __m256 d  = _mm256_mul_ps(_mm256_set1_ps(T.factor), _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)x)));
++            const __m256 dm = T.mins ? _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)x + 1)) : d;
++            for (int iy = 0; iy < NY; ++iy) {
++                __m256 v = _mm256_mul_ps(d, _mm256_cvtepi32_ps(acc[iy]));
++                if constexpr (T.mins) v = _mm256_fnmadd_ps(dm, _mm256_cvtepi32_ps(acc_min[iy]), v);
++                sum[iy] = _mm256_fmadd_ps(_mm256_set1_ps(y[iy][ib].d), v, sum[iy]);
++            }
++        }
++        for (int iy = 0; iy < NY; ++iy) info.store(ix, iy, sum[iy]);
++    }
++}
++
++template <const Traits & T> void set(std::array<mul_mat_t, IQK_MAX_NY> & f) {
++    f = { mul_mat_codes_r8<T,1>, mul_mat_codes_r8<T,2>, mul_mat_codes_r8<T,3>, mul_mat_codes_r8<T,4>,
++          mul_mat_codes_r8<T,5>, mul_mat_codes_r8<T,6>, mul_mat_codes_r8<T,7>, mul_mat_codes_r8<T,8> };
++}
++
++} // namespace
++
++bool iqk_set_kernels_codes_r8(int typeA, int typeB, std::array<mul_mat_t, IQK_MAX_NY> & kernels) {
++    if (typeB != GGML_TYPE_Q8_K) return false;
++    switch (typeA) {
++        case GGML_TYPE_IQ2_CODES_R8:  set<kIQ2>(kernels); return true;
++        case GGML_TYPE_IQ1_CODES_R8:  set<kIQ1>(kernels); return true;
++        case GGML_TYPE_IQ2_XXS_CODES_R8: set<kIQ2X>(kernels); return true;
++        case GGML_TYPE_IQ1_S_CODES_R8: set<kIQ1S>(kernels); return true;
++        case GGML_TYPE_IQ3_CODES_R8:  set<kIQ3>(kernels); return true;
++        case GGML_TYPE_IQ3_S_CODES_R8: set<kIQ3S>(kernels); return true;
++        case GGML_TYPE_Q3_K_CODES_R8: set<kQ3>(kernels);  return true;
++        case GGML_TYPE_Q2_K_CODES_R8: set<kQ2>(kernels);  return true;
++        default: return false;
++    }
++}
++
++extern "C" bool iqk_repack_codes_r8(struct ggml_tensor * t, bool release) {
++    const Traits * T = target(t->type);
++    if (!T || t->ne[0]%256 || t->ne[1]%kRows || ggml_n_dims(t) > 3 || !ggml_is_contiguous(t)) return false;
++    const int64_t nb = t->ne[0]/256, nrow = t->ne[1]*t->ne[2]; // the experts lie one after the other
++    const size_t old_row = ggml_row_size(t->type, t->ne[0]), old_size = ggml_nbytes(t);
++    const size_t size = nb*nrow/kRows*block_size(*T);
++    char * mem = (char *)mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (mem == MAP_FAILED) return false;
++    // No huge pages: to find them, the kernel swaps out other programs even when plenty of RAM is free.
++    const auto to_float = ggml_internal_get_type_traits(t->type).to_float;
++    std::atomic<int64_t> counter(0);
++    std::atomic<bool> good(true);
++    auto work = [&] () {
++        std::vector<float> x(t->ne[0]*kRows);
++        Block b[kRows];
++        for (int64_t row; good && (row = counter.fetch_add(kRows)) < nrow; ) {
++            const char * src = (const char *)t->data + row*old_row;
++            if (!T->mins) for (int r = 0; r < kRows; ++r) to_float(src + r*old_row, x.data() + r*t->ne[0], t->ne[0]);
++            for (int64_t ib = 0; ib < nb; ++ib) {
++                for (int r = 0; r < kRows; ++r) {
++                    if (!parse(t->type, src + r*old_row, ib, x.data() + r*t->ne[0] + 256*ib, b[r])) { good = false; return; }
++                }
++                pack(*T, b, (uint8_t *)mem + (row/kRows*nb + ib)*block_size(*T));
++            }
++        }
++    };
++    std::vector<std::thread> workers(std::max(1u, std::thread::hardware_concurrency()) - 1);
++    for (auto & w : workers) w = std::thread(work);
++    work();
++    for (auto & w : workers) w.join();
++    if (!good) { munmap(mem, size); return false; }
++    if (release) { // the pages of the original
++        const uintptr_t page = sysconf(_SC_PAGESIZE);
++        const uintptr_t first = ((uintptr_t)t->data + page - 1)/page*page, last = ((uintptr_t)t->data + old_size)/page*page;
++        if (last > first) madvise((void *)first, last - first, MADV_DONTNEED);
++    }
++    t->type = T->type;
++    t->data = mem;
++    t->nb[0] = ggml_type_size(t->type);
++    t->nb[1] = ggml_row_size(t->type, t->ne[0]);
++    t->nb[2] = t->nb[1]*t->ne[1];
++    t->nb[3] = t->nb[1]*nrow;
++    return true;
++}
++#else
++bool iqk_set_kernels_codes_r8(int, int, std::array<mul_mat_t, IQK_MAX_NY> &) { return false; }
++extern "C" bool iqk_repack_codes_r8(struct ggml_tensor *, bool) { return false; }
++#endif
+diff --git i/ggml/src/iqk/iqk_codes_r8.h w/ggml/src/iqk/iqk_codes_r8.h
+new file mode 100644
+index 0000000..097e110
+--- /dev/null
++++ w/ggml/src/iqk/iqk_codes_r8.h
+@@ -0,0 +1,5 @@
++#pragma once
++
++#include "iqk_common.h"
++
++bool iqk_set_kernels_codes_r8(int typeA, int typeB, std::array<mul_mat_t, IQK_MAX_NY> & kernels);
+diff --git i/ggml/src/iqk/iqk_mul_mat.cpp w/ggml/src/iqk/iqk_mul_mat.cpp
+index 29184d1..8c4f2f3 100644
+--- i/ggml/src/iqk/iqk_mul_mat.cpp
++++ w/ggml/src/iqk/iqk_mul_mat.cpp
+@@ -24,6 +24,7 @@
+ #include "ggml-impl.h"
+ #include "ggml-quants.h"
+ #include "iqk_mul_mat.h"
++#include "iqk_codes_r8.h"
+ #include "iqk_quantize.h"
+ #include "iqk_flash_impl.h"
+ #include "iqk_gemm_floats.h"
+@@ -63,11 +64,12 @@ namespace {
+ struct MulMat {
+     std::array<mul_mat_t, IQK_MAX_NY> funcs = {};
+     mul_mat_t func16 = nullptr;
++    int x_step = 64; // rows per tile
+     inline void mul_mat_NxM(int n, const void * vx, size_t bx, DataInfo& info, int nrc_x, int nrc_y) {
+ #ifdef __aarch64__
+-        constexpr int k_x_step = 64; //8192; // Tiling does not seem to help on my M2 Max (but difference to tiling is small)
++        constexpr int k_max_step = 64, k_x_step = 64; //8192; // Tiling does not seem to help on my M2 Max (but difference to tiling is small)
+ #else
+-        constexpr int k_x_step = 64; // This works best on my Ryzen-7950X (but differences to other tile size are small)
++        const int k_x_step = x_step; // 64 works best on my Ryzen-7950X (but differences to other tile size are small)
+ #endif
+         if (func16 && nrc_y >= 16) {
+             int n_step = (nrc_y - info.cur_y)/16;
+@@ -150,12 +152,13 @@ struct MulMat {
+             float situ_beta, float situ_beta_linear,
+             const iqk_exact_cols * aec_up = nullptr, const iqk_exact_cols * aec_gate = nullptr, int row_base = 0) {
+ #ifdef __aarch64__
+-        constexpr int k_x_step = 64; //8192; // Tiling does not seem to help on my M2 Max (but difference to tiling is small)
++        constexpr int k_max_step = 64, k_x_step = 64; //8192; // Tiling does not seem to help on my M2 Max (but difference to tiling is small)
+ #else
+-        constexpr int k_x_step = 64; // This works best on my Ryzen-7950X (but differences to other tile size are small)
++        constexpr int k_max_step = 256;
++        const int k_x_step = x_step; // 64 works best on my Ryzen-7950X (but differences to other tile size are small)
+ #endif
+         auto op = ggml_unary_op(unary_op);
+-        float tmp[k_x_step*16];
++        float tmp[k_max_step*16];
+         auto with_aec = [row_base] (const DataInfo & info, const iqk_exact_cols * aec, int ix) {
+             DataInfo r = info; if (aec) { r.aec = aec; r.row0 = row_base + ix; } return r;
+         };
+@@ -442,6 +445,14 @@ struct MulMat {
+             case GGML_TYPE_Q8_KV:
+             case GGML_TYPE_Q8_KV_R8:
+             case GGML_TYPE_Q8_K_R8:
++            case GGML_TYPE_IQ1_CODES_R8:
++            case GGML_TYPE_IQ2_CODES_R8:
++            case GGML_TYPE_IQ2_XXS_CODES_R8:
++            case GGML_TYPE_IQ1_S_CODES_R8:
++            case GGML_TYPE_IQ3_CODES_R8:
++            case GGML_TYPE_IQ3_S_CODES_R8:
++            case GGML_TYPE_Q2_K_CODES_R8:
++            case GGML_TYPE_Q3_K_CODES_R8:
+             case GGML_TYPE_Q2_0_R8: return 8;
+             case GGML_TYPE_Q4_0_R8:
+             case GGML_TYPE_Q8_0_R8:
+@@ -494,6 +505,14 @@ struct MulMat {
+             case GGML_TYPE_Q1_0_G128_R8:
+             case GGML_TYPE_PQ2_0_R8:
+             case GGML_TYPE_PTQ1_0_R8:
++            case GGML_TYPE_IQ1_CODES_R8:
++            case GGML_TYPE_IQ2_CODES_R8:
++            case GGML_TYPE_IQ2_XXS_CODES_R8:
++            case GGML_TYPE_IQ1_S_CODES_R8:
++            case GGML_TYPE_IQ3_CODES_R8:
++            case GGML_TYPE_IQ3_S_CODES_R8:
++            case GGML_TYPE_Q2_K_CODES_R8:
++            case GGML_TYPE_Q3_K_CODES_R8:
+             case GGML_TYPE_Q2_0_R8: return 8;
+             case GGML_TYPE_Q8_K_R16:
+             case GGML_TYPE_IQ4_KS_R16:
+@@ -1169,6 +1188,16 @@ bool MulMat::prepare(int typeA, int typeB, int ne00, MulMat& mm, int Ny) {
+         case GGML_TYPE_Q8_KV_R8:
+         case GGML_TYPE_Q8_K_R16:
+             return iqk_set_kernels_kquants(ne00, typeA, typeB, mm.funcs, mm.func16);
++        case GGML_TYPE_IQ1_CODES_R8:
++        case GGML_TYPE_IQ2_CODES_R8:
++        case GGML_TYPE_IQ2_XXS_CODES_R8:
++        case GGML_TYPE_IQ1_S_CODES_R8:
++        case GGML_TYPE_IQ3_CODES_R8:
++        case GGML_TYPE_IQ3_S_CODES_R8:
++        case GGML_TYPE_Q2_K_CODES_R8:
++        case GGML_TYPE_Q3_K_CODES_R8:
++            mm.x_step = 256;
++            return iqk_set_kernels_codes_r8(typeA, typeB, mm.funcs);
+         case GGML_TYPE_IQ2_XXS:
+         case GGML_TYPE_IQ2_XS:
+         case GGML_TYPE_IQ2_S:
+@@ -2254,6 +2283,7 @@ void iqk_fused_delta_net_impl(int n_heads, int gqa_ratio, int repeat_type, int n
+ 
+             float attn_score = kq_sum * scale;
+ 
++            bool snapshot_done = false;
+             float * out_t = out_data + out_head_offset + t * out_token_stride;
+ 
+ #ifdef __AVX512F__
+@@ -2294,6 +2324,28 @@ void iqk_fused_delta_net_impl(int n_heads, int gqa_ratio, int repeat_type, int n
+ #else
+             std::memset(v_prime, 0, head_dim*sizeof(float));
+             std::memset(out_val, 0, head_dim*sizeof(float));
++#if defined __AVX2__ && defined __FMA__
++            // Four columns per pass, added in the original order: same rounding, a quarter of the accumulator traffic.
++            for (int col = 0; col < head_dim; col += 4) {
++                __m256 vk[4], vq[4];
++                for (int c = 0; c < 4; ++c) {
++                    vk[c] = _mm256_set1_ps(k_t[col + c]);
++                    vq[c] = _mm256_set1_ps(q_t[col + c]);
++                }
++                const float * sc = state + col * head_dim;
++                for (int row = 0; row < head_dim; row += 8) {
++                    auto vp = _mm256_loadu_ps(v_prime + row);
++                    auto vo = _mm256_loadu_ps(out_val + row);
++                    for (int c = 0; c < 4; ++c) {
++                        auto vs = _mm256_loadu_ps(sc + c * head_dim + row);
++                        vp = _mm256_fmadd_ps(vs, vk[c], vp);
++                        vo = _mm256_fmadd_ps(vs, vq[c], vo);
++                    }
++                    _mm256_storeu_ps(v_prime + row, vp);
++                    _mm256_storeu_ps(out_val + row, vo);
++                }
++            }
++#else
+             for (int col = 0; col < head_dim; ++col) {
+                 const float k_col = k_t[col];
+                 const float q_col = q_t[col];
+@@ -2303,6 +2355,7 @@ void iqk_fused_delta_net_impl(int n_heads, int gqa_ratio, int repeat_type, int n
+                     out_val[row] += s * q_col;
+                 }
+             }
++#endif
+             for (int row = 0; row < head_dim; ++row) {
+                 const float v_new = v_t[row] * beta_val - v_prime[row] * beta_val * decay;
+                 v_new_buf[row] = v_new;
+@@ -2310,6 +2363,10 @@ void iqk_fused_delta_net_impl(int n_heads, int gqa_ratio, int repeat_type, int n
+             }
+ 
+ #ifdef __AVX2__
++            // Write the snapshot past the cache while the new state is in the registers.
++            float * step_out = saved_steps && t + 1 < n_tokens ? saved_steps + state_head_offset + t * state_step_stride : nullptr;
++            if ((uintptr_t) step_out % 32) step_out = nullptr;
++            snapshot_done = step_out != nullptr;
+             auto vd = _mm256_set1_ps(decay);
+             auto vmin = _mm256_set1_ps(-1e6f);
+             auto vmax = _mm256_set1_ps( 1e6f);
+@@ -2319,11 +2376,9 @@ void iqk_fused_delta_net_impl(int n_heads, int gqa_ratio, int repeat_type, int n
+                     auto vs = _mm256_loadu_ps(state + col * head_dim + row);
+                     auto vn = _mm256_loadu_ps(v_new_buf + row);
+                     vs = _mm256_fmadd_ps(vn, vk, _mm256_mul_ps(vs, vd));
+-                    auto mask_l = _mm256_cmp_ps(vs, vmin, _CMP_LT_OQ);
+-                    auto mask_u = _mm256_cmp_ps(vs, vmax, _CMP_GT_OQ);
+-                    vs = _mm256_or_ps(_mm256_and_ps(mask_l, vmin), _mm256_andnot_ps(mask_l, vs));
+-                    vs = _mm256_or_ps(_mm256_and_ps(mask_u, vmax), _mm256_andnot_ps(mask_u, vs));
++                    vs = _mm256_min_ps(vmax, _mm256_max_ps(vmin, vs)); // keeps NaN, like the comparisons did
+                     _mm256_storeu_ps(state + col * head_dim + row, vs);
++                    if (step_out) _mm256_stream_ps(step_out + col * head_dim + row, vs);
+                 }
+             }
+ #else
+@@ -2338,12 +2393,15 @@ void iqk_fused_delta_net_impl(int n_heads, int gqa_ratio, int repeat_type, int n
+ #endif
+ #endif
+ 
+-            if (saved_steps && t + 1 < n_tokens) {
++            if (saved_steps && t + 1 < n_tokens && !snapshot_done) {
+                 float * this_state = saved_steps + state_head_offset + t * state_step_stride;
+                 copy_state(this_state, state);
+             }
+         }
+     }
++#ifdef __AVX2__
++    if (saved_steps) _mm_sfence();
++#endif
+ }
+ 
+ #if defined(__AVX512F__) && defined(GGML_NUMA_SHARD)
+diff --git i/ggml/src/iqk/iqk_quantize.h w/ggml/src/iqk/iqk_quantize.h
+index c72c9ba..de8d8a2 100644
+--- i/ggml/src/iqk/iqk_quantize.h
++++ w/ggml/src/iqk/iqk_quantize.h
+@@ -400,6 +400,24 @@ void repack_f32_bf16_r16 (const void * GGML_RESTRICT src, void * GGML_RESTRICT d
+ void repack_bf16_bf16_r16(const void * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row);
+ 
+ void iqk_repack_tensor(struct ggml_tensor * tensor);
++// Column-major IQ4_NL for inputs that are mostly zero (iqk_sparse_down.cpp)
++bool iqk_repack_sparse_down(struct ggml_tensor * tensor);
++int  iqk_sparse_down_tiles(int64_t nrows);
++void iqk_mul_mat_sparse_down(int tile, int64_t ne00, const void * A, const void * B, size_t stride_b, int ny,
++        const void * mapping, int ne11, float * dst, size_t nb1, size_t nb2);
++// Low-bit types as plain codes (iqk_codes_r8.cpp), bytes per 256 weights: scales, then 2 to 4 bits per weight
++#define GGML_IQ2_CODES_SIZE  (2 +  8 +  96)
++#define GGML_IQ2_XXS_CODES_SIZE (2 + 4 + 96)
++#define GGML_IQ3_CODES_SIZE  (2 +  4 + 128)
++#define GGML_Q2_K_CODES_SIZE (4 + 16 +  64)
++#define GGML_Q3_K_CODES_SIZE (2 + 16 +  96)
++// Moves the weights to new memory; release: gives the pages of the original back
++bool iqk_repack_codes_r8(struct ggml_tensor * tensor, bool release);
++// Q8_0 output layers in two steps (iqk_screen_output.cpp)
++bool iqk_screen_output_init(struct ggml_tensor * tensor);
++bool iqk_screen_output(const struct ggml_tensor * w, const void * B, size_t stride_b, int64_t ny,
++        float * dst, size_t nb1, int ith, int nth);
++
+ bool iqk_modify_tensor(struct ggml_tensor * tensor);
+ 
+ int iqk_repacked_type(const struct ggml_tensor * tensor); // int instead of ggml_type so we don't need to include ggml.h
+diff --git i/ggml/src/iqk/iqk_screen_output.cpp w/ggml/src/iqk/iqk_screen_output.cpp
+new file mode 100644
+index 0000000..3331e51
+--- /dev/null
++++ w/ggml/src/iqk/iqk_screen_output.cpp
+@@ -0,0 +1,98 @@
++// Q8_0 output layers in two steps.
++//
++// The output layer is read completely for every token, yet only the best few logits decide which token comes next.
++// Step one computes all logits from the upper halves of the weights (Q4_0, half the RAM traffic). Step two computes the
++// logits of the 1024 best candidates again with the full weights: the 64 best of each sixteenth of the vocabulary, so
++// the 64 best of the whole vocabulary are always among them.
++
++#include "ggml.h"
++#include "ggml-impl.h"
++#include "ggml-quants.h"
++#include "iqk_mul_mat.h"
++#include "iqk_common.h"
++#include "iqk_quantize.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdlib>
++#include <cstring>
++#include <numeric>
++#include <thread>
++#include <vector>
++
++namespace {
++constexpr int kParts = 16;
++constexpr int kBest  = 64;
++struct Screen { const void * full = nullptr; char * coarse = nullptr; };
++Screen g_screen;
++}
++
++extern "C" bool iqk_screen_output_init(struct ggml_tensor * t) {
++#if defined(__AVX2__) && defined(__FMA__) && !defined(__AVX512F__)
++    if (t->type != GGML_TYPE_Q8_0 || ggml_n_dims(t) != 2 || t->ne[1] % (8*kParts) || t->ne[1]/kParts < 16*kBest || t->ne[0] % 128) return false;
++    if (g_screen.full) return false;
++    const int64_t n = t->ne[0], nrow = t->ne[1], nb = n/32;
++    const size_t rs8 = ggml_row_size(GGML_TYPE_Q8_0, n), rs4 = ggml_row_size(GGML_TYPE_Q4_0, n);
++    char * mem = (char *)aligned_alloc(64, (rs4*nrow + 63)/64*64);
++    if (!mem) return false;
++    ggml_tensor coarse = *t;
++    coarse.type = GGML_TYPE_Q4_0; coarse.data = mem; coarse.nb[0] = sizeof(block_q4_0);
++    coarse.nb[1] = rs4; coarse.nb[2] = coarse.nb[3] = rs4*nrow;
++    std::atomic<int64_t> counter(0);
++    auto work = [&] () {
++        for (int64_t first; (first = counter.fetch_add(1024)) < nrow; ) {
++            for (int64_t row = first; row < std::min(first + 1024, nrow); ++row) {
++                auto x = (const block_q8_0 *)((const char *)t->data + row*rs8);
++                auto y = (block_q4_0 *)(mem + row*rs4);
++                for (int64_t ib = 0; ib < nb; ++ib) {
++                    y[ib].d = GGML_FP32_TO_FP16(16*GGML_FP16_TO_FP32(x[ib].d));
++                    auto up = [&] (int j) { return std::min(15, ((x[ib].qs[j] + 8) >> 4) + 8); };
++                    for (int j = 0; j < 16; ++j) y[ib].qs[j] = up(j) | (up(j + 16) << 4);
++                }
++            }
++        }
++    };
++    std::vector<std::thread> workers(std::max(1u, std::thread::hardware_concurrency()/2) - 1);
++    for (auto & w : workers) w = std::thread(work);
++    work();
++    for (auto & w : workers) w.join();
++    iqk_repack_tensor(&coarse);
++    if (coarse.type != GGML_TYPE_Q4_0_R8) { free(mem); return false; }
++    g_screen = { t->data, mem };
++    return true;
++#else
++    GGML_UNUSED(t);
++    return false;
++#endif
++}
++
++extern "C" bool iqk_screen_output(const struct ggml_tensor * w, const void * B, size_t stride_b, int64_t ny,
++        float * dst, size_t nb1, int ith, int nth) {
++    if (!g_screen.full || w->data != g_screen.full || w->type != GGML_TYPE_Q8_0) return false;
++    const int64_t n = w->ne[0], nrow = w->ne[1], per = nrow/kParts;
++    const size_t rs4 = ggml_row_size(GGML_TYPE_Q4_0, n);
++    thread_local std::vector<int32_t> order;
++    order.resize(per);
++    for (int p = ith; p < kParts; p += nth) {
++        for (int64_t y0 = 0; y0 < ny; y0 += 8) {
++            const int64_t my = std::min<int64_t>(8, ny - y0);
++            const char * b = (const char *)B + y0*stride_b;
++            float * out = (float *)((char *)dst + y0*nb1) + p*per;
++            if (!iqk_mul_mat(per, my, n, GGML_TYPE_Q4_0_R8, g_screen.coarse + p*per*rs4, rs4,
++                        GGML_TYPE_Q8_2_X4, b, stride_b, out, nb1/sizeof(float), 0, 1)) GGML_ABORT("no kernel for the coarse output layer");
++            for (int64_t iy = 0; iy < my; ++iy) {
++                float * o = (float *)((char *)out + iy*nb1);
++                std::iota(order.begin(), order.end(), 0);
++                std::nth_element(order.begin(), order.begin() + kBest, order.end(), [o] (int a, int c) { return o[a] > o[c]; });
++                std::sort(order.begin(), order.begin() + kBest);
++                for (int k = 0; k < kBest; ++k) {
++                    if (k + 1 < kBest) _mm_prefetch((const char *)w->data + (p*per + order[k+1])*w->nb[1], _MM_HINT_T0);
++                    if (!iqk_mul_mat(1, 1, n, GGML_TYPE_Q8_0, (const char *)w->data + (p*per + order[k])*w->nb[1], w->nb[1],
++                                GGML_TYPE_Q8_2_X4, b + iy*stride_b, stride_b, o + order[k], 1, 0, 1)) GGML_ABORT("no kernel for the output layer");
++                }
++            }
++        }
++    }
++    return true;
++}
+diff --git i/ggml/src/iqk/iqk_sparse_down.cpp w/ggml/src/iqk/iqk_sparse_down.cpp
+new file mode 100644
+index 0000000..0d2e43c
+--- /dev/null
++++ w/ggml/src/iqk/iqk_sparse_down.cpp
+@@ -0,0 +1,174 @@
++// Column-major IQ4_NL for the down projections of relu^2 FFNs (Nemotron-H).
++//
++// About 90% of what relu^2 feeds into these matrices is exactly zero. With the weights of one input next to each other
++// the columns of the zeros never leave the RAM. The values, the scales and the quantized activations are those of
++// IQ4_NL with Q8_2_X4, so the integer sums per block are identical.
++//
++// Layout, same size as IQ4_NL: tiles of 384 rows; per tile, for every 32 inputs, 384 fp16 scales (12 cache lines) and
++// then 32 columns of 384 nibbles (3 cache lines each).
++
++#include "ggml.h"
++#include "ggml-impl.h"
++#include "ggml-quants.h"
++#include "iqk_common.h"
++#include "iqk_quantize.h"
++
++#include <atomic>
++#include <cstring>
++#include <thread>
++#include <vector>
++
++namespace {
++constexpr int kRows = 384;
++constexpr int kBlck = 32;
++constexpr size_t kScales = kRows*sizeof(ggml_half);
++constexpr size_t kColumn = kRows/2;
++constexpr size_t kGroup  = kScales + kBlck*kColumn;
++static_assert(kGroup == kRows*sizeof(block_iq4_nl), "the repacked tensor has to keep its size");
++struct Mapping { int32_t i1, i2; };
++
++// Where the kernel's unpacking expects row r of a group of 64: byte and nibble
++inline int slot_byte(int r) { const int k = (r%32)/8, e = r%8; return 4*k + e + (e >= 4 ? 12 : 0); }
++}
++
++#if defined(__AVX2__) && defined(__FMA__) && defined(__F16C__)
++#include <immintrin.h>
++
++extern "C" bool iqk_repack_sparse_down(struct ggml_tensor * t) {
++    if (t->type != GGML_TYPE_IQ4_NL || t->ne[1] % kRows || t->ne[0] % kBlck || !ggml_is_contiguous(t)) return false;
++    const int64_t n_mat = t->ne[2]*t->ne[3];
++    const size_t  mat_size = ggml_nbytes(t)/n_mat;
++    const int     nb = t->ne[0]/kBlck;
++    const size_t  row_size = nb*sizeof(block_iq4_nl);
++    std::atomic<int64_t> counter(0);
++    auto work = [&] () {
++        std::vector<char> tmp(mat_size);
++        for (int64_t m; (m = counter.fetch_add(1)) < n_mat; ) {
++            char * data = (char *)t->data + m*mat_size;
++            std::memcpy(tmp.data(), data, mat_size);
++            for (int64_t row = 0; row < t->ne[1]; ++row) {
++                auto src = (const block_iq4_nl *)(tmp.data() + row*row_size);
++                char * tile = data + (row/kRows)*kRows*row_size;
++                const int r = row%kRows, r64 = r%64;
++                const int byte = (r/64)*32 + slot_byte(r64);
++                const int shift = r64 >= 32 ? 4 : 0;
++                for (int ib = 0; ib < nb; ++ib) {
++                    char * g = tile + ib*kGroup;
++                    ((ggml_half *)g)[r] = src[ib].d;
++                    for (int j = 0; j < kBlck; ++j) {
++                        const uint8_t q = j < 16 ? src[ib].qs[j] & 0xf : src[ib].qs[j-16] >> 4;
++                        uint8_t & dst = ((uint8_t *)g + kScales + j*kColumn)[byte];
++                        dst = (dst & ~(0xf << shift)) | (q << shift);
++                    }
++                }
++            }
++        }
++    };
++    const int nthread = std::min<int64_t>(n_mat, std::max(1u, std::thread::hardware_concurrency()/2));
++    std::vector<std::thread> workers(nthread - 1);
++    for (auto & w : workers) w = std::thread(work);
++    work();
++    for (auto & w : workers) w.join();
++    t->type = GGML_TYPE_IQ4_NL_COL;
++    return true;
++}
++
++static void mul_tile(const char * tile, int nb, const block_q8_2_x4 * y, int ny, size_t stride_y,
++        const Mapping * map, int ne11, float * dst, size_t nb1, size_t nb2) {
++    const __m256i values = _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *)iq4k_values));
++    const __m256i m4 = _mm256_set1_epi8(0xf), m1 = _mm256_set1_epi16(1);
++    static const uint8_t zeros[kColumn] = {};
++    auto y_row = [&] (int iy) {
++        const int row = map ? map[iy].i1 % ne11 + map[iy].i2*ne11 : iy;
++        return (const block_q8_2_x4 *)((const char *)y + row*stride_y);
++    };
++    auto dst_row = [&] (int iy) {
++        return map ? (float *)((char *)dst + map[iy].i1*nb1 + map[iy].i2*nb2) : (float *)((char *)dst + iy*nb1);
++    };
++    // whole groups of four blocks, then single ones
++    auto y_quants = [nb] (const block_q8_2_x4 * q, int ib) {
++        return ib < nb/4*4 ? q[ib/4].qs + 32*(ib%4) : ((const block_q8_2 *)q)[ib].qs;
++    };
++    auto active = [&] (const block_q8_2_x4 * q, int ib) {
++        const __m256i v = _mm256_loadu_si256((const __m256i *)y_quants(q, ib));
++        return ~(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, _mm256_setzero_si256()));
++    };
++    for (int iy = 0; iy < ny; ++iy) std::memset(dst_row(iy), 0, kRows*sizeof(float));
++    constexpr int kAhead = 2;
++    for (int ib = 0; ib < nb; ++ib) {
++        if (ib + kAhead < nb) {
++            uint32_t next = 0;
++            for (int iy = 0; iy < ny; ++iy) next |= active(y_row(iy), ib + kAhead);
++            const char * g = tile + (ib + kAhead)*kGroup;
++            if (next) for (size_t o = 0; o < kScales; o += 64) _mm_prefetch(g + o, _MM_HINT_T0);
++            for (; next; next &= next - 1) {
++                const char * c = g + kScales + __builtin_ctz(next)*kColumn;
++                for (size_t o = 0; o < kColumn; o += 64) _mm_prefetch(c + o, _MM_HINT_T0);
++            }
++        }
++        const char * g = tile + ib*kGroup;
++        for (int iy = 0; iy < ny; ++iy) {
++            const block_q8_2_x4 * q = y_row(iy);
++            uint32_t mask = active(q, ib);
++            if (!mask) continue;
++            const int8_t * qy = y_quants(q, ib);
++            const float dy = GGML_BF16_TO_FP32(ggml_bf16_t{ib < nb/4*4 ? q[ib/4].d[ib%4] : ((const block_q8_2 *)q)[ib].d});
++            __m256i acc[kRows/8];
++            for (auto & a : acc) a = _mm256_setzero_si256();
++            while (mask) {
++                const uint8_t * c[4]; __m256i sgn[4]; int8_t a[4];
++                for (int k = 0; k < 4; ++k) {
++                    if (mask) {
++                        const int j = __builtin_ctz(mask); mask &= mask - 1;
++                        c[k] = (const uint8_t *)g + kScales + j*kColumn;
++                        a[k] = qy[j] < 0 ? -qy[j] : qy[j]; sgn[k] = _mm256_set1_epi8(qy[j]);
++                    } else { c[k] = zeros; a[k] = 0; sgn[k] = _mm256_setzero_si256(); }
++                }
++                const __m256i a01 = _mm256_set1_epi16((int16_t)(a[0] | (a[1] << 8)));
++                const __m256i a23 = _mm256_set1_epi16((int16_t)(a[2] | (a[3] << 8)));
++                for (int r = 0; r < kRows/64; ++r) {
++                    __m256i b[4];
++                    for (int k = 0; k < 4; ++k) b[k] = _mm256_loadu_si256((const __m256i *)c[k] + r);
++                    for (int h = 0; h < 2; ++h) {
++                        __m256i x[4];
++                        for (int k = 0; k < 4; ++k) {
++                            x[k] = _mm256_sign_epi8(_mm256_shuffle_epi8(values, _mm256_and_si256(b[k], m4)), sgn[k]);
++                            b[k] = _mm256_srli_epi16(b[k], 4);
++                        }
++                        const __m256i l01 = _mm256_maddubs_epi16(a01, _mm256_unpacklo_epi8(x[0], x[1]));
++                        const __m256i h01 = _mm256_maddubs_epi16(a01, _mm256_unpackhi_epi8(x[0], x[1]));
++                        const __m256i l23 = _mm256_maddubs_epi16(a23, _mm256_unpacklo_epi8(x[2], x[3]));
++                        const __m256i h23 = _mm256_maddubs_epi16(a23, _mm256_unpackhi_epi8(x[2], x[3]));
++                        __m256i * s = acc + 8*r + 4*h;
++                        s[0] = _mm256_add_epi32(s[0], _mm256_madd_epi16(m1, _mm256_unpacklo_epi16(l01, l23)));
++                        s[1] = _mm256_add_epi32(s[1], _mm256_madd_epi16(m1, _mm256_unpackhi_epi16(l01, l23)));
++                        s[2] = _mm256_add_epi32(s[2], _mm256_madd_epi16(m1, _mm256_unpacklo_epi16(h01, h23)));
++                        s[3] = _mm256_add_epi32(s[3], _mm256_madd_epi16(m1, _mm256_unpackhi_epi16(h01, h23)));
++                    }
++                }
++            }
++            float * out = dst_row(iy);
++            const __m256 vy = _mm256_set1_ps(dy);
++            for (int r = 0; r < kRows/8; ++r) {
++                const __m256 d = _mm256_mul_ps(vy, _mm256_cvtph_ps(_mm_loadu_si128((const __m128i *)g + r)));
++                _mm256_storeu_ps(out + 8*r, _mm256_fmadd_ps(d, _mm256_cvtepi32_ps(acc[r]), _mm256_loadu_ps(out + 8*r)));
++            }
++        }
++    }
++}
++
++extern "C" int iqk_sparse_down_tiles(int64_t nrows) { return nrows/kRows; }
++
++extern "C" void iqk_mul_mat_sparse_down(int tile, int64_t ne00, const void * A, const void * B, size_t stride_b, int ny,
++        const void * mapping, int ne11, float * dst, size_t nb1, size_t nb2) {
++    const int nb = ne00/kBlck;
++    mul_tile((const char *)A + tile*(size_t)nb*kGroup, nb, (const block_q8_2_x4 *)B, ny, stride_b,
++            (const Mapping *)mapping, ne11, dst + tile*kRows, nb1, nb2);
++}
++#else
++extern "C" bool iqk_repack_sparse_down(struct ggml_tensor *) { return false; }
++extern "C" int  iqk_sparse_down_tiles(int64_t) { return 0; }
++extern "C" void iqk_mul_mat_sparse_down(int, int64_t, const void *, const void *, size_t, int, const void *, int, float *, size_t, size_t) {
++    GGML_ABORT("not built for this processor");
++}
++#endif
+diff --git i/src/llama-model-loader.cpp w/src/llama-model-loader.cpp
+index 1152e91..d62c201 100644
+--- i/src/llama-model-loader.cpp
++++ w/src/llama-model-loader.cpp
+@@ -3,6 +3,9 @@
+ #include "llama-mmap.h"
+ #include "llama-model.h"
+ #include "ggml.h"
++#if defined(__linux__)
++#include <sys/mman.h>
++#endif
+ #include <memory>
+ #include "ggml-backend.h"
+ #include "ggml-cpp.h"
+@@ -1305,7 +1308,11 @@ void llama_model_loader::init_mappings(bool prefetch, llama_mlocks * mlock_mmaps
+             if (deferred_file) {
+                 ++n_deferred;
+             }
+-            const size_t file_prefetch = (prefetch && !deferred_file) ? (size_t) -1 : 0;
++            // Repacked tensors get their own copy of the weights and LLAMA_LOAD_DIRECT reads them past the page
++            // cache. Prefetching the mapping would keep a second copy in RAM and push other programs to swap.
++            const char * direct_env = getenv("LLAMA_LOAD_DIRECT");
++            const bool copied_direct = repack_tensors && direct_env && atoi(direct_env) != 0;
++            const size_t file_prefetch = (prefetch && !deferred_file && !copied_direct) ? (size_t) -1 : 0;
+             std::unique_ptr<llama_mmap> mapping(new llama_mmap(file.get(), file_prefetch, ggml_is_numa(), use_thp));
+             mmaps_used.emplace_back(mapping->size(), 0);
+             if (mlock_mmaps) {
+@@ -1861,6 +1868,8 @@ bool llama_model_loader::load_all_data(
+                 t.join();
+             }
+         }
++        // An earlier buffered load may have left these pages cached; the weights now have their own copy.
++        posix_fadvise(fd, (off_t) offs, (off_t) n_size, POSIX_FADV_DONTNEED);
+         close(fd);
+         if (!ok) {
+             throw std::runtime_error(format("direct read error in tensor '%s': %s", name, err_msg.c_str()));
+@@ -1951,8 +1960,15 @@ bool llama_model_loader::load_all_data(
+                         throw std::runtime_error(format("unable to allocate repack buffer for tensor '%s'", ggml_get_name(cur)));
+                     }
+                     uint8_t * base = (uint8_t *) ggml_backend_buffer_get_base(owned.get());
+-                    file->seek(weight->offs, SEEK_SET);
+-                    file->read_raw(base, n_size);
++                    bool loaded_direct = false;
++#if defined(__linux__)
++                    loaded_direct = direct_io && n_size >= (1u << 20) &&
++                        direct_read(files.at(weight->idx)->file_id(), base, weight->offs, n_size, ggml_get_name(cur));
++#endif
++                    if (!loaded_direct) {
++                        file->seek(weight->offs, SEEK_SET);
++                        file->read_raw(base, n_size);
++                    }
+                     if (check_tensors && !ggml_validate_row_data(cur->type, base, n_size)) {
+                         throw std::runtime_error(format("tensor '%s' has invalid data", ggml_get_name(cur)));
+                     }
+diff --git i/src/llama.cpp w/src/llama.cpp
+index 7bfd42a..ee62101 100644
+--- i/src/llama.cpp
++++ w/src/llama.cpp
+@@ -3550,9 +3550,16 @@ static void llm_requantize_output_tensor(llama_model & model, ggml_type new_type
+         new_type = other_type;
+         n_interleaved = 1;
+     }
++    // BPE vocabularies are ordered by merge rank, so nearly all generated tokens have low ids. Drafts are verified by
++    // the full output layer, so the draft layer may leave out the rare rest (LLAMA_MTP_DRAFT_VOCAB = rows to keep).
++    int64_t n_rows = model.output->ne[1];
++    if (const char * env = getenv("LLAMA_MTP_DRAFT_VOCAB"); env && ggml_nrows(model.output) == n_rows) {
++        const int64_t keep = atoll(env) / 64 * 64;
++        if (keep > 0) n_rows = std::min(n_rows, keep);
++    }
+     auto nbytes_orig = ggml_nbytes(model.output);
+     auto row_size    = ggml_row_size(new_type, model.output->ne[0]);
+-    auto nbytes_new  = row_size*ggml_nrows(model.output);
++    auto nbytes_new  = row_size*(n_rows == model.output->ne[1] ? ggml_nrows(model.output) : n_rows);
+     if (nbytes_new >= nbytes_orig) {
+         LLAMA_LOG_WARN("%s: if requantized to %s the output tensor size would be %zu, which is >= the current size %zu => not requantizing\n", __func__, ggml_type_name(new_type), nbytes_new, nbytes_orig);
+         return;
+@@ -3574,6 +3581,7 @@ static void llm_requantize_output_tensor(llama_model & model, ggml_type new_type
+     auto tt_new  = ggml_internal_get_type_traits(new_type);
+     auto new_output = std::make_unique<ggml_tensor>(*model.output);
+     new_output->type = new_type;
++    new_output->ne[1] = n_rows;
+     new_output->nb[0] = tt_new.type_size;
+     new_output->nb[1] = row_size;
+     new_output->nb[2] = new_output->nb[1] * new_output->ne[1];
+@@ -3600,12 +3608,12 @@ static void llm_requantize_output_tensor(llama_model & model, ggml_type new_type
+ 
+     int nthread = std::max<int>(1, std::thread::hardware_concurrency()/2);
+ 
+-    auto compute = [t = model.output, tensor_data, new_data, nthread, new_type, n_interleaved] (int ith) {
++    auto compute = [t = model.output, n_rows, tensor_data, new_data, nthread, new_type, n_interleaved] (int ith) {
+         std::vector<float> work(t->ne[0]*n_interleaved);
+         auto tt_orig = ggml_internal_get_type_traits(t->type);
+         auto tt_new  = ggml_internal_get_type_traits(new_type);
+         iqk_quantize_any(int(t->type), int(new_type),
+-                t->ne[0], t->ne[1], t->ne[2], t->ne[3],
++                t->ne[0], n_rows, t->ne[2], t->ne[3],
+                 t->nb[0], t->nb[1], t->nb[2], t->nb[3],
+                 tensor_data, new_data, work.data(), tt_orig.to_float, tt_new.from_float, ith, nthread);
+     };
+@@ -6269,7 +6277,14 @@ static bool llm_load_tensors(
+                         }
+                         continue;
+                     }
+-                    iqk_repack_tensor(it.second);
++                    // relu^2 leaves about one value in ten for the down projections of Nemotron-H
++                    const bool sparse = model.arch == LLM_ARCH_NEMOTRON_H_MOE && !getenv("LLAMA_NO_SPARSE_DOWN") &&
++                        it.first.find("ffn_down") != std::string::npos && iqk_repack_sparse_down(it.second);
++                    const bool screened = it.second == model.output && !getenv("LLAMA_NO_OUTPUT_SCREEN") && iqk_screen_output_init(it.second);
++                    // 1: all but the experts, 2: the experts as well
++                    const char * plain = getenv("LLAMA_CODES_REPACK");
++                    const bool codes = plain && (it.second->ne[2] == 1 || atoi(plain) > 1) && iqk_repack_codes_r8(it.second, true);
++                    if (!sparse && !screened && !codes) iqk_repack_tensor(it.second);
+                     if (it.second->type != orig_type) ++n_repacked;
+                 }
+             }
+@@ -9393,7 +9408,15 @@ static int llama_decode_internal(
+                     GGML_ASSERT( n_outputs_prev + n_outputs_new <= n_outputs);
+                     GGML_ASSERT((n_outputs_prev + n_outputs_new)*n_vocab <= (int64_t) lctx.logits_size);
+ 
+-                    if (res->ne[1] == n_tokens && n_outputs_new < n_tokens) {
++                    if (res->ne[0] < n_vocab) {
++                        // MTP draft with a shortened output layer: the missing tokens are never drafted
++                        GGML_ASSERT(cparams.mtp_op_type != MTP_OP_NONE && res->ne[1] == n_outputs_new);
++                        const int64_t n_have = res->ne[0];
++                        for (int32_t i = 0; i < n_outputs_new; ++i) {
++                            ggml_backend_tensor_get_async(backend_res, res, logits_out + i*n_vocab, i*n_have*sizeof(float), n_have*sizeof(float));
++                            std::fill(logits_out + i*n_vocab + n_have, logits_out + (i + 1)*n_vocab, -1e9f);
++                        }
++                    } else if (res->ne[1] == n_tokens && n_outputs_new < n_tokens) {
+                         int32_t i_out = 0;
+                         if (u_batch.logits && !embd_pooled) {
+                             for (uint32_t i = 0; i < n_tokens; i++) {

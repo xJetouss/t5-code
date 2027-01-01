@@ -3,7 +3,7 @@ import { ComposerContextLabel } from "./ComposerContextLabel";
 import { useAtomValue } from "@effect/atom-react";
 import { shortcutLabelForCommand } from "../keybindings";
 import { primaryServerKeybindingsAtom } from "../state/server";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PlusIcon, ScaleIcon } from "lucide-react";
 import { Fragment, memo, useState } from "react";
 import { T, useGT } from "gt-react";
@@ -204,6 +204,11 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
                     <span className="min-w-0 flex-1 truncate" dir={textDirection(env.label)}>
                       {env.label}
                     </span>
+                    {env.needsCopy ? (
+                      <span className="shrink-0 text-muted-foreground text-xs">
+                        <T>Copies project</T>
+                      </span>
+                    ) : null}
                     <ProjectPinButton
                       name={env.label}
                       pinned={env.pinned === true}

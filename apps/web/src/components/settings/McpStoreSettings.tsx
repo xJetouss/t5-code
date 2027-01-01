@@ -2,16 +2,16 @@
 // Claude Code plugins from the marketplaces Claude Code knows; skills; and a manager for everything
 // installed, including MCP servers added by hand. Installing adds the server to Claude Code, Codex and
 // OpenCode at once, so every agent and workflow can use it.
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   MCP_CATALOG,
-  SKILL_CATALOG,
   type McpCatalogCategory,
   type McpCatalogEntry,
   type MarketPlugin,
   type McpStoreAgent,
   type McpStoreInstallInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/mcpStore";
+import { SKILL_CATALOG } from "@t3tools/contracts/skillCatalog";
 import { msg, useGT, useMessages } from "gt-react";
 import {
   BrainIcon,

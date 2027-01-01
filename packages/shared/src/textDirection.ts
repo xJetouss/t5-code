@@ -55,10 +55,35 @@ export function textDirection(text: string): TextDirection | undefined {
   );
 }
 
+/** Closes a `textDirectionIsolate` mark. */
+export const POP_DIRECTIONAL_ISOLATE = "\u2069";
+
+/**
+ * Opens a Unicode bidi isolate for `text`, for native text that cannot use `<bdi>`, so a value
+ * placed after a label keeps the order it has on its own. Close it with `POP_DIRECTIONAL_ISOLATE`.
+ */
+export function textDirectionIsolate(text: string): string {
+  const direction = textDirection(text);
+  return direction === "rtl" ? "\u2067" : direction === "ltr" ? "\u2066" : "\u2068";
+}
+
+export const DIRECTION_MARK = { ltr: "\u200e", rtl: "\u200f" } as const;
+
+/**
+ * Native text takes its direction from its first letter. When that disagrees with
+ * `textDirection`, a leading mark that the renderer reads first corrects it.
+ */
+export function withTextDirectionMark(text: string, direction = textDirection(text)): string {
+  const first = LETTER.exec(text)?.[0];
+  return direction && first && textDirection(first) !== direction
+    ? DIRECTION_MARK[direction] + text
+    : text;
+}
+
 // A run of tildes is a code fence only where it opens a line, after any quote and list markers;
 // anywhere else it is prose. Backticks open code wherever they stand.
 const TILDE_FENCE =
-  /(?<![^\n\r])[ \t]*(?:(?:>|(?:[-*+]|\d{1,9}[.)])[ \t])[ \t]*)*(?<tildes>~{3,})[\s\S]*?(?:[\n\r][ \t>]*\k<tildes>|$)/
+  /(?<![^\n\r])[ \t]*(?:(?:>|(?:[-*+]|\d{1,9}[.)])[ \t])[ \t]*)*(?<tildes>~{3,})[\s\S]*?(?:[\n\r][ \t>]*\k<tildes>~*[ \t]*(?=[\n\r]|$)|$)/
     .source;
 const MARKDOWN_CODE_OR_URL = new RegExp(
   `${TILDE_FENCE}|${/(?<fence>`{3,})[\s\S]*?(?:\k<fence>|$)|(?<span>`{1,2})(?!`)[\s\S]*?(?<!`)\k<span>(?!`)|<https?:\/\/[^\s<>]+>|https?:\/\/\S+/.source}`,

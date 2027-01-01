@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { CircleAlertIcon, GitBranchIcon } from "lucide-react";
 import { useGT } from "gt-react";
 
@@ -35,7 +35,10 @@ export function ThreadChipHoverCard(props: {
     shell?.environmentId ?? null,
   );
   const instanceId = shell
-    ? (shell.runtime?.providerInstanceId ?? shell.modelSelection.instanceId)
+    ? // T5 Code: a routing model shows as itself, not as what it runs on.
+      (shell.modelSelection.routedBy ??
+      shell.runtime?.providerInstanceId ??
+      shell.modelSelection.instanceId)
     : null;
   const provider = useAtomValue(
     shell && instanceId
@@ -47,14 +50,18 @@ export function ThreadChipHoverCard(props: {
   const model = shell
     ? provider?.models.find((entry) => entry.slug === shell.modelSelection.model)
     : undefined;
-  const modelLabel = model
-    ? getTriggerDisplayModelName(model, provider?.driver)
-    : shell?.modelSelection.model.trim();
+  const modelLabel = shell?.modelSelection.routedBy
+    ? provider?.displayName
+    : model
+      ? getTriggerDisplayModelName(model, provider?.driver)
+      : shell?.modelSelection.model.trim();
   return (
     <ThreadHoverCard
       title={props.title}
       footer={
-        supportsMultiplePullRequests && shell && shell.pullRequests.length > 0 ? (
+        supportsMultiplePullRequests &&
+        shell &&
+        shell.pullRequests.some((link) => link.source !== "stack-dismissed") ? (
           <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
             <ThreadPullRequestsMiniList
               environmentId={shell.environmentId}

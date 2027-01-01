@@ -6,14 +6,11 @@ import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironme
 import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import { useScratchProject } from "../../hooks/useScratchProject";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import {
-  type EnvironmentId,
-  type ProviderDriverKind,
-  ProviderInstanceId,
-  resolveReportedProviderEnabled,
-  type ScopedProjectRef,
-  type ThreadContextRecord,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { type ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { resolveReportedProviderEnabled } from "@t3tools/contracts/settings";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -42,6 +39,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import type { DraftSessionState } from "../../composerDraftStore";
 import { environmentsReadingEveryThread, loadBalancingSendWarning } from "./composerSend.logic";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { canTransferProjects, ensureProjectOnMachine } from "../../lib/projectTransfer";
 import { retargetDraftWorkspace } from "../../lib/retargetDraftWorkspace";
 import { trackPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { vcsEnvironment } from "../../state/vcs";
@@ -56,6 +54,8 @@ interface DraftEnvironmentRoutingInput {
   readonly envLocked: boolean;
   readonly automaticEnvironment: boolean;
   readonly logicalProjectEnvironments: ReturnType<typeof useLogicalProjectEnvironments>;
+  /** The project's machines, and those it can be copied to. */
+  readonly pickableEnvironments: ReturnType<typeof useLogicalProjectEnvironments>;
   readonly environmentById: ReadonlyMap<EnvironmentId, EnvironmentPresentation>;
   readonly providersByEnvironment: ReturnType<typeof useEnvironmentProviders>;
   readonly loadBalancingSettings: {
@@ -95,6 +95,23 @@ function worktreeBase(draft: DraftSessionState) {
   return draft.envMode === "worktree" && draft.worktreePath === null ? draft.branch : null;
 }
 
+/** The project list learns of a new project a moment after the machine creates it. */
+function waitForProject(ref: ScopedProjectRef, signal: AbortSignal) {
+  return new Promise<ReturnType<typeof readProject>>((resolve) => {
+    const timeout = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+    const settle = () => {
+      const project = readProject(ref);
+      if (project === null && !timeout.aborted) return;
+      unsubscribe();
+      timeout.removeEventListener("abort", settle);
+      resolve(project);
+    };
+    const unsubscribe = subscribeProjects(() => settle());
+    timeout.addEventListener("abort", settle);
+    settle();
+  });
+}
+
 function changesProject(draft: DraftSessionState, projectRef: ScopedProjectRef) {
   return (
     draft.environmentId !== projectRef.environmentId || draft.projectId !== projectRef.projectId
@@ -116,6 +133,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     envLocked,
     automaticEnvironment,
     logicalProjectEnvironments,
+    pickableEnvironments,
     environmentById,
     providersByEnvironment,
     loadBalancingSettings,
@@ -268,6 +286,8 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
               !shouldBalance && latestDraft.environmentSelection === "manual"
                 ? "manual"
                 : (originalDraft.environmentSelection ?? "auto"),
+            // A fresh draft lacks this key; any store update writes it as null.
+            loadBalancedEnvironmentId: originalDraft.loadBalancedEnvironmentId ?? null,
           }));
       return mountedRoutingScope.current === scope &&
         current.input.draftId === draftId &&
@@ -310,7 +330,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     }
     return loadBalancing.refreshSelection(loadBalancingCandidates).then(async (environmentId) => {
       const current = readCurrentRouting();
-      if (!current) return false;
+      if (!current) return "changed";
       const target = current.input.logicalProjectEnvironments.find(
         (candidate) => candidate.environmentId === environmentId,
       );
@@ -346,7 +366,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
             candidate.environmentId === environmentId && candidate.projectId === target.projectId,
         )
       )
-        return false;
+        return "changed";
 
       carryFanoutSelections(originalDraft, target.environmentId);
       // The send must read the target project's composer and provider context after retargeting.
@@ -515,9 +535,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     if (envLocked || !draftId || sendInFlightRef.current) return;
     const originalDraft = getDraftSession(draftId);
     if (!originalDraft || originalDraft.promotedTo) return;
-    const target = logicalProjectEnvironments.find(
-      (env) => env.environmentId === nextEnvironmentId,
-    );
+    const target = pickableEnvironments.find((env) => env.environmentId === nextEnvironmentId);
     if (!target) return;
     environmentChangeRef.current?.controller.abort();
     const request = {
@@ -665,9 +683,32 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       }
       return null;
     };
+    const canCopyTo = (environmentId: EnvironmentId) =>
+      environmentId !== originalDraft.environmentId &&
+      canTransferProjects(originalDraft.environmentId) &&
+      canTransferProjects(environmentId);
     const switchMachine = async () => {
       const triagePrompt = followsTriage ? await prepareTriagePrompt() : undefined;
       if (triagePrompt === null) return;
+      if (!activeProjectIsScratch && canCopyTo(target.environmentId)) {
+        const source = scopeProjectRef(originalDraft.environmentId, originalDraft.projectId);
+        const projectId = await ensureProjectOnMachine(
+          {
+            source,
+            target: { environmentId: target.environmentId, projectId: target.projectId },
+            title: readProject(source)?.title ?? "",
+            machine: target.label,
+          },
+          m,
+        );
+        if (projectId === null) return;
+        const copied = await waitForProject(
+          scopeProjectRef(target.environmentId, projectId),
+          request.controller.signal,
+        );
+        if (copied) await retarget(copied, triagePrompt);
+        return;
+      }
       const project =
         knownProject ??
         (await openScratchProject(target.environmentId, m(msg("Could not switch machine"))));

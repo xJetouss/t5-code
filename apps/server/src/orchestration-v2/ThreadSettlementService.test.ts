@@ -1,11 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  ProjectId,
-  ProviderInstanceId,
-  RuntimeRequestId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 
 import type * as ProjectionStore from "./ProjectionStore.ts";
@@ -387,9 +383,16 @@ describe("resolveAutoSettlementAt", () => {
         ...input,
         thread: shell(),
         pullRequest: { state: "closed", closedAt: DateTime.formatIso(at(-1)) },
-        autoSettleOnMerge: false,
       }),
     ).toEqual(shell().createdAt);
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        thread: shell(),
+        pullRequest: { state: "closed", closedAt: DateTime.formatIso(at(-1)) },
+        autoSettleOnMerge: false,
+      }),
+    ).toBeNull();
   });
 });
 

@@ -3,6 +3,7 @@
 // quantization that runs well on this computer, and downloads it into T5's models folder.
 import * as NodePath from "node:path";
 
+import { pickCompanions } from "./EngineFiles.ts";
 import { downloadFile, invalidateEngineModels, isDraftModelFile, modelsDir } from "./T5Engine.ts";
 
 const GB = 1024 ** 3;
@@ -120,15 +121,20 @@ function unrankedQuantOf(name: string): string {
   return /(?:I?Q\d(?:_[A-Z\d]+)*|BF16|F16|F32)(?![A-Z\d])/.exec(name.toUpperCase())?.[0] ?? "GGUF";
 }
 
-export async function repoFiles(repo: string): Promise<ReadonlyArray<HfFile>> {
-  const rows = (await getJson(
+interface HfTreeEntry {
+  readonly type?: string;
+  readonly path?: string;
+  readonly size?: number;
+  readonly lfs?: { readonly size?: number };
+}
+
+const repoTree = async (repo: string) =>
+  (await getJson(
     `${HF}/api/models/${repo}/tree/main?recursive=true`,
-  )) as ReadonlyArray<{
-    type?: string;
-    path?: string;
-    size?: number;
-    lfs?: { size?: number };
-  }>;
+  )) as ReadonlyArray<HfTreeEntry>;
+
+export async function repoFiles(repo: string): Promise<ReadonlyArray<HfFile>> {
+  const rows = await repoTree(repo);
   const groups = new Map<
     string,
     { parts: string[]; size: number; quant: string; ranked: boolean }
@@ -180,24 +186,54 @@ export function localFolderFor(repo: string): string {
   return NodePath.join(modelsDir(), repo.replace(/[\\/]/g, "__"));
 }
 
+/**
+ * The files a model needs beside its weights: the part that reads images and, for processors, the
+ * small model that proposes tokens. They count wherever they are in the repository.
+ */
+export function companionFiles(
+  model: string,
+  paths: ReadonlyArray<string>,
+  withDraft: boolean,
+): ReadonlyArray<string> {
+  // The repository's other quantizations are the same model, so only this one's name counts.
+  const helpers = paths.filter((path) => /mmproj|dflash/i.test(NodePath.basename(path)));
+  const found = pickCompanions(
+    NodePath.basename(model),
+    helpers.map((path) => NodePath.basename(path)),
+  );
+  const names = [found.mmproj, withDraft && !/a\d+(\.\d+)?b/i.test(model) ? found.draft : null];
+  return names.flatMap((name) => {
+    const path = name && helpers.find((entry) => NodePath.basename(entry) === name);
+    return path ? [path] : [];
+  });
+}
+
 export async function downloadRepoFile(
   repo: string,
   file: HfFile,
   progress: (percent: number, message: string) => void,
+  withDraft = false,
 ): Promise<void> {
   const folder = localFolderFor(repo);
+  const tree = await repoTree(repo).catch(() => []);
+  const extras = companionFiles(
+    file.file,
+    tree.flatMap((entry) => (entry.type === "file" && entry.path ? [entry.path] : [])),
+    withDraft,
+  );
+  const files = [...extras, ...file.parts];
   let index = 0;
-  for (const part of file.parts) {
+  for (const part of files) {
     index += 1;
     const label =
-      file.parts.length > 1
-        ? `${NodePath.basename(part)} (${index}/${file.parts.length})`
+      files.length > 1
+        ? `${NodePath.basename(part)} (${index}/${files.length})`
         : NodePath.basename(part);
     await downloadFile(
       `${HF}/${repo}/resolve/main/${part.split("/").map(encodeURIComponent).join("/")}`,
       NodePath.join(folder, NodePath.basename(part)),
       (percent, message) =>
-        progress(Math.round(((index - 1) * 100 + percent) / file.parts.length), message),
+        progress(Math.round(((index - 1) * 100 + percent) / files.length), message),
       label,
     );
   }

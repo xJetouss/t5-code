@@ -10,12 +10,12 @@ import {
   deriveInstanceId,
 } from "@t3tools/client-runtime/provider-instance-ids";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   type ProviderInstanceConfig,
   ProviderDriverKind,
   ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
 
 import { mSource as resolveMessage } from "gt-react";
 import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";

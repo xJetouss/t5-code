@@ -23,6 +23,9 @@ fn body(name: &str) -> &'static str {
         "smartphone" => "<rect width='14' height='20' x='5' y='2' rx='2' ry='2'/><path d='M12 18h.01'/>",
         "image" => "<rect width='18' height='18' x='3' y='3' rx='2' ry='2'/><circle cx='9' cy='9' r='2'/><path d='m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21'/>",
         "browser" => "<path d='M8.5 19H7.2C4.4 19 3 17.5 3 14.6V7.4C3 4.5 4.5 3 7.4 3h8.2C18.5 3 20 4.5 20 7.4v2.4M11.2 7.2h4.3M7.4 7.2h.01'/><path d='m12.4 11.4 7.5 2.6-3.4 1.6-1.5 3.6z' fill='currentColor'/>",
+        "copy" => "<rect width='14' height='14' x='8' y='8' rx='2' ry='2'/><path d='M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'/>",
+        "info" => "<circle cx='12' cy='12' r='10'/><path d='M12 16v-4'/><path d='M12 8h.01'/>",
+        "lightbulb" => "<path d='M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5'/><path d='M9 18h6'/><path d='M10 22h4'/>",
         _ => "",
     }
 }
@@ -45,7 +48,7 @@ mod tests {
 
     #[test]
     fn every_step_icon_draws() {
-        for name in ["terminal", "brain", "minimize-2", "square-pen", "search", "globe", "bot", "eye", "wrench", "circle-alert", "list-todo", "code-xml", "zap", "message-circle", "smartphone", "image", "browser"] {
+        for name in ["copy", "info", "lightbulb", "terminal", "brain", "minimize-2", "square-pen", "search", "globe", "bot", "eye", "wrench", "circle-alert", "list-todo", "code-xml", "zap", "message-circle", "smartphone", "image", "browser"] {
             let mut app = App::new(std::env::temp_dir().join("t5-android-icons"), 1.0, true);
             let mut pixmap = Pixmap::new(24, 24).unwrap();
             app.draw_step_icon(&mut pixmap, name, 12.0, 12.0, 24.0, 0xffff_ffff);

@@ -31,7 +31,7 @@ import type {
   PlainChatOptions,
   PlainChatPollResult,
   PlainChatTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/localModels";
 import { isApiKeyFailoverStatus, parseApiKeys } from "@t3tools/shared/apiKeys";
 import { upstreamCustomModelId } from "@t3tools/shared/customModelSlug";
 import { ensureLocalService } from "@t3tools/provider-opencode/server/localServices";
@@ -50,21 +50,31 @@ import {
 import { readAmdGpus } from "./AmdGpu.ts";
 import {
   ENGINE_BASE_URL,
+  AICORE_SOURCE,
+  cpuEngineInstalled,
   engineDraftFiles,
+  engineIdFor,
   engineModels,
   invalidateEngineModels,
   modelsDir,
+  engineLoad,
   engineStatus,
   gatewayAlive,
   installEngine,
   readGguf,
   setBackendLauncher,
   setBackendModelHint,
+  llamaInstalled,
+  measuredTokensPerSecond,
+  modelMemoryBytes,
   setEngineBackend,
+  setOwnEngine,
   setEngineHardwareSource,
   setT5Root,
   startEngineGateway,
+  unloadEngine,
 } from "./T5Engine.ts";
+import { readThinking } from "./ThinkingLevels.ts";
 
 const GB = 1024 ** 3;
 const home = NodeOS.homedir();
@@ -1008,11 +1018,17 @@ async function downloadFromHf(id: string, repo: string, quant?: string, file?: s
         ? files.find((entry) => entry.file === file)
         : pickFile(files, fitsHere(hardware, id), quant);
       if (!chosen) throw new Error("No GGUF file in that repository suits this computer.");
-      await downloadRepoFile(source, chosen, progress);
+      await downloadRepoFile(source, chosen, progress, cpuEngineInstalled("ikllama"));
     },
     "Ready in Local models",
   );
 }
+
+const INSTALLED_MESSAGES: Readonly<Record<string, string>> = {
+  basalt: "Basalt is installed",
+  ikllama: "ik_llama.cpp is installed",
+  openset: "openset-llm is installed",
+};
 
 async function download(id: string): Promise<LocalModelActionResult> {
   if (downloads.get(id)?.status === "running") return { ok: true };
@@ -1027,9 +1043,10 @@ async function download(id: string): Promise<LocalModelActionResult> {
     return track(
       id,
       (progress) => installRuntime(runtimeId, hardware, progress),
-      runtimeId === "basalt" ? "Basalt is installed" : "The installer is open",
+      INSTALLED_MESSAGES[runtimeId] ?? "The installer is open",
     );
   }
+  if (id === "unload") return unloadEngine();
   // "delete:<runtime>:<model id>": removes an installed model from this computer.
   if (id.startsWith("delete:")) {
     const rest = id.slice("delete:".length);
@@ -1051,9 +1068,13 @@ async function download(id: string): Promise<LocalModelActionResult> {
   // "use:<id>": the T5 Engine provider now runs on that runtime (t5engine: its own llama.cpp).
   if (id.startsWith("use:")) {
     const runtimeId = id.slice("use:".length);
-    if (runtimeId === "t5engine") {
+    if (runtimeId === "t5engine" || runtimeId === "ikllama") {
       setEngineBackend(null);
-      return { ok: true, message: "Local models now run on llama.cpp." };
+      setOwnEngine(runtimeId);
+      return {
+        ok: true,
+        message: `Local models now run on ${runtimeId === "ikllama" ? "ik_llama.cpp" : "llama.cpp"}.`,
+      };
     }
     const spec = RUNTIMES.find((candidate) => candidate.id === runtimeId);
     if (!spec) return { ok: false, message: "Unknown runtime." };
@@ -1234,22 +1255,44 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
     }),
   );
   // T5 Engine: every GGUF file on this computer, run by T5's own engine.
-  const engine = engineStatus(hardware);
+  const engine = engineStatus();
   const gatewayUp = await gatewayAlive();
   runtimes.push({
     id: "t5engine",
     name: "llama.cpp",
-    installed: engine.installed,
-    running: gatewayUp && engine.installed,
+    installed: llamaInstalled(),
+    running: gatewayUp && llamaInstalled(),
     baseUrl: ENGINE_BASE_URL,
     websiteUrl: "https://github.com/ggml-org/llama.cpp",
     tiered: true,
   });
+  // The engines for processors sit behind the same gateway; openset-llm only for its own models.
+  for (const id of ["ikllama", "openset"] as const) {
+    const isInstalled = cpuEngineInstalled(id);
+    if (!isInstalled && !canInstallRuntime(id)) continue;
+    runtimes.push({
+      id,
+      name: id === "ikllama" ? "ik_llama.cpp" : "openset-llm",
+      installed: isInstalled,
+      running: gatewayUp && isInstalled,
+      baseUrl: ENGINE_BASE_URL,
+      websiteUrl:
+        id === "ikllama"
+          ? "https://github.com/ikawrakow/ik_llama.cpp"
+          : "https://github.com/opensetlabs/openset-llm",
+      tiered: false,
+      installable: canInstallRuntime(id),
+      ...(id === "openset" ? { automatic: true } : {}),
+    });
+  }
   for (const file of engineModels()) {
     const info = readGguf(file.path);
     const sizeGb = round1(file.sizeBytes / GB);
     const planId =
       (info?.expertCount ?? 0) > 1 && !/a\d+(\.\d+)?b/i.test(file.id) ? `${file.id}-moe` : file.id;
+    const plan = planTiers(round1(modelMemoryBytes(file) / GB), hardware, planId);
+    const speed = measuredTokensPerSecond(file);
+    const thinking = readThinking(info?.chatTemplate ?? null);
     models.push({
       id: file.id,
       name: info?.name && info.name.length < 60 ? `${info.name} (${file.id})` : file.id,
@@ -1258,9 +1301,13 @@ async function snapshot(): Promise<LocalModelsSnapshot> {
       parameters: /(\d+(?:\.\d+)?)b/i.exec(file.id)?.[0]?.toUpperCase() ?? null,
       quantization: /(q\d[_a-z0-9]*|iq\d[_a-z0-9]*|mxfp4|f16|bf16)/i.exec(file.id)?.[0] ?? null,
       loaded: engine.loadedModel === file.id,
-      plan: planTiers(sizeGb, hardware, planId),
+      plan: speed === null ? plan : { ...plan, tokensPerSecond: round1(speed) },
+      ...(speed === null ? {} : { measured: true }),
       strataSupported: runsOnStrata(`${file.id} ${info?.architecture ?? ""}`),
-      deletable: true,
+      deletable: file.source !== AICORE_SOURCE,
+      vision: Boolean(file.mmproj),
+      ...(thinking ? { thinking: { levels: thinking.levels, default: thinking.default } } : {}),
+      engine: engineIdFor(file),
     });
   }
   for (const file of engineDraftFiles()) {
@@ -1437,6 +1484,19 @@ function directChatBaseUrl(target: PlainChatTarget): string {
   return base;
 }
 
+/** Images go along as data URLs, the way every OpenAI-compatible API takes them. */
+export function toApiMessage(message: PlainChatMessage): object {
+  const { role, content, images } = message;
+  if (!images || images.length === 0) return { role, content };
+  return {
+    role,
+    content: [
+      ...images.map((url) => ({ type: "image_url", image_url: { url } })),
+      ...(content ? [{ type: "text", text: content }] : []),
+    ],
+  };
+}
+
 function startChat(
   target: PlainChatTarget,
   messages: ReadonlyArray<PlainChatMessage>,
@@ -1476,7 +1536,7 @@ function startChat(
           },
           body: JSON.stringify({
             model: upstreamCustomModelId(target.model),
-            messages,
+            messages: messages.map(toApiMessage),
             stream: true,
             ...extra,
             ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
@@ -1637,7 +1697,14 @@ async function deleteModel(runtime: string, modelId: string): Promise<LocalModel
     if (runtime === "t5engine") {
       const file = [...engineModels(), ...engineDraftFiles()].find((entry) => entry.id === modelId);
       if (!file) return { ok: false, message: "That model is no longer there." };
+      if (file.source === AICORE_SOURCE)
+        return { ok: false, message: "This model belongs to AiCore. Delete it there." };
+      const helpers = [file.mmproj, file.draft].filter((path) => typeof path === "string");
       deleteModelFile(file.path);
+      invalidateEngineModels();
+      // Its helper files go too, unless another model in the folder still uses them.
+      const used = new Set(engineModels().flatMap((model) => [model.mmproj, model.draft]));
+      for (const path of helpers) if (!used.has(path)) deleteModelFile(path);
       invalidateEngineModels();
       return { ok: true, message: `${modelId} is deleted.` };
     }
@@ -1746,6 +1813,7 @@ export const LocalModels = {
   snapshot: Effect.promise(() => snapshot()),
   search: (input: { readonly query: string }) =>
     Effect.promise(() => search(input.query).catch(() => [])),
+  engine: Effect.sync(engineLoad),
   download: (input: { readonly id: string }) => Effect.promise(() => download(input.id)),
   chatStart: (input: {
     readonly target: PlainChatTarget;

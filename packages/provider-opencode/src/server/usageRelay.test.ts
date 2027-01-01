@@ -20,7 +20,8 @@ function fakeApi(
           model: (JSON.parse(body) as { model?: unknown }).model,
         });
         response.writeHead(status, { "content-type": "application/json" });
-        response.end(JSON.stringify(status < 400 ? { ok: true, usage: { total_tokens: 7 } } : {}));
+        const id = `answer-${seen.at(-1)?.model}`;
+        response.end(JSON.stringify(status < 400 ? { id, usage: { total_tokens: 7 } } : {}));
       });
     });
     server.listen(0, "127.0.0.1", () => {
@@ -38,37 +39,6 @@ describe("usage relay", () => {
   afterAll(() => {
     for (const close of closers) close();
     NodeFS.rmSync(home, { recursive: true, force: true });
-  });
-
-  it("sends a failed call on to the Routing tab's fallback model with that provider's key", async () => {
-    const seenA: Array<{ auth: string | undefined; model: unknown }> = [];
-    const seenB: Array<{ auth: string | undefined; model: unknown }> = [];
-    const apiA = await fakeApi(429, seenA);
-    const apiB = await fakeApi(200, seenB);
-    closers.push(apiA.close, apiB.close);
-    NodeFS.mkdirSync(NodePath.join(home, "userdata"), { recursive: true });
-    NodeFS.writeFileSync(
-      NodePath.join(home, "userdata", "settings.json"),
-      JSON.stringify({
-        taskRouting: {
-          routes: [{ task: "other", instanceId: "backup", model: "t3custom/backup-model" }],
-        },
-      }),
-    );
-    const { registerRelayRoute, relayStats } = await import("./usageRelay.ts");
-    const relayA = await registerRelayRoute("primary", apiA.url, "key-a");
-    await registerRelayRoute("backup", apiB.url, "key-b");
-
-    const response = await fetch(`${relayA}/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: "Bearer key-a" },
-      body: JSON.stringify({ model: "first-model", messages: [] }),
-    });
-    expect(response.status).toBe(200);
-    expect(seenA).toEqual([{ auth: "Bearer key-a", model: "first-model" }]);
-    expect(seenB).toEqual([{ auth: "Bearer key-b", model: "backup-model" }]);
-    expect(relayStats("backup").requestsToday).toBe(1);
-    expect(relayStats("primary").requestsToday).toBe(0);
   });
 
   it("tries the route's next key when one is refused, and counts usage per key", async () => {
@@ -106,6 +76,35 @@ describe("usage relay", () => {
     ]);
   });
 
+  it("ends the provider's call when the client stops waiting", async () => {
+    let started = () => {};
+    const start = new Promise<void>((resolve) => (started = resolve));
+    let ended = () => {};
+    const end = new Promise<void>((resolve) => (ended = resolve));
+    const server = NodeHttp.createServer((request, response) => {
+      request.resume();
+      response.on("close", ended);
+      request.on("end", started);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    closers.push(() => server.close());
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const { registerRelayRoute } = await import("./usageRelay.ts");
+    const relay = await registerRelayRoute("slow", `http://127.0.0.1:${port}/v1`);
+    const stop = new AbortController();
+    const call = fetch(`${relay}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [] }),
+      signal: stop.signal,
+    });
+    await start;
+    stop.abort();
+    await expect(call).rejects.toThrow();
+    await end;
+  });
+
   it("Auto picks the model that fits and moves to another provider when it fails", async () => {
     const seenA: Array<{ auth: string | undefined; model: unknown }> = [];
     const seenB: Array<{ auth: string | undefined; model: unknown }> = [];
@@ -114,11 +113,11 @@ describe("usage relay", () => {
     closers.push(apiA.close, apiB.close);
     const settingsFile = NodePath.join(home, "userdata", "settings.json");
     NodeFS.mkdirSync(NodePath.dirname(settingsFile), { recursive: true });
-    const writeMembers = (members: ReadonlyArray<object>) => {
+    const writeMembers = (members: ReadonlyArray<object>, models: ReadonlyArray<object> = []) => {
       NodeFS.writeFileSync(
         settingsFile,
         JSON.stringify({
-          autoMode: { members },
+          autoMode: { members, models },
           providerInstances: { "auto-off": { enabled: false } },
         }),
       );
@@ -128,7 +127,8 @@ describe("usage relay", () => {
       { instanceId: "auto-b", model: "t5custom/llama-3.1-8b-instant" },
       { instanceId: "auto-a", model: "t3custom/qwen/qwen3-coder-480b" },
     ]);
-    const { registerAutoOnlyRoute, registerRelayRoute } = await import("./usageRelay.ts");
+    const { registerAutoOnlyRoute, registerRelayRoute, servedMember } =
+      await import("./usageRelay.ts");
     await registerRelayRoute("auto-off", apiA.url, "key-off");
     await registerRelayRoute("auto-a", apiA.url, "key-a");
     registerAutoOnlyRoute("auto-b", apiB.url, "key-b");
@@ -153,9 +153,40 @@ describe("usage relay", () => {
     expect((await ask()).status).toBe(200);
     expect(seenA).toHaveLength(1);
 
-    writeMembers([]);
+    const servedBy = { instanceId: "auto-b", model: "t5custom/llama-3.1-8b-instant" };
+    expect(servedMember("t5_auto", "answer-llama-3.1-8b-instant")).toEqual(servedBy);
+    // An answer without a known id counts as the newest one's.
+    expect(servedMember("t5_auto")).toEqual(servedBy);
+    expect(servedMember("t5_auto_fast")).toBeUndefined();
+
+    // A second routing model has its own name and its own members.
+    writeMembers(
+      [],
+      [
+        {
+          instanceId: "t5_auto_fast",
+          members: [{ instanceId: "auto-b", model: "t5custom/fast-model" }],
+        },
+      ],
+    );
     NodeFS.utimesSync(settingsFile, 0, 0);
     expect((await ask()).status).toBe(502);
+    const fast = await registerRelayRoute(
+      "t5_auto_fast",
+      "http://auto.t5code.invalid/v1",
+      undefined,
+      "Fast",
+    );
+    expect(await (await fetch(`${fast}/models`)).json()).toMatchObject({
+      data: [{ name: "Fast" }],
+    });
+    const answer = await fetch(`${fast}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hi" }] }),
+    });
+    expect(answer.status).toBe(200);
+    expect(seenB.at(-1)?.model).toBe("fast-model");
   });
 
   it("drops OpenAI's store field, which Google AI Studio rejects", async () => {

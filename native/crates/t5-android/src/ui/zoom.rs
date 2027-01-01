@@ -130,6 +130,8 @@ impl App {
         }
         if let Some(at) = rest {
             self.touch = Some(Touch {
+                table: None,
+                sideways: false,
                 started: Instant::now(),
                 slider: false,
                 start: at,

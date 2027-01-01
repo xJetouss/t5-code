@@ -1,7 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { isProgramIconPath } from "@t3tools/shared/projectFavicon";
 import { msg, useGT, useMessages } from "gt-react";
@@ -140,7 +140,10 @@ export function ProjectFaviconPickerDialog(props: {
                 </CommandFooterAction>
               ) : null
             }
-            inputProps={{ placeholder: gt`Search images and programs (.exe)…` }}
+            inputProps={{
+              dir: "ltr",
+              placeholder: gt`Search images and programs (.exe)…`,
+            }}
             mode="none"
             items={items.map((item) => item.value)}
             onItemHighlighted={(value) => {

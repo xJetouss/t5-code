@@ -3,10 +3,14 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { chooseLoadBalancedEnvironment } from "@t3tools/client-runtime/load-balancing";
 import * as Option from "effect/Option";
-import type { VcsListRefsInput, VcsRef } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { VcsListRefsInput, VcsRef } from "@t3tools/contracts/git";
+import type { ProjectReadFileResult } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import type { EnvironmentPresentation } from "../../state/environments";
-import type { ProjectReadFileResult, ServerProvider } from "@t3tools/contracts";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -14,13 +18,6 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { createModelSelection } from "@t3tools/shared/model";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -46,6 +43,12 @@ const resources = vi.hoisted(() => ({
     >(),
   refreshSelection: vi.fn<(ids: readonly EnvironmentId[]) => Promise<EnvironmentId | null>>(),
   links: new Map<EnvironmentId, ReadonlyMap<EnvironmentId, string>>(),
+  canTransferProjects: vi.fn<(id: EnvironmentId) => boolean>(),
+  ensureProjectOnMachine: vi.fn<(input: unknown) => Promise<ProjectId | null>>(),
+}));
+vi.mock(import("../../lib/projectTransfer"), () => ({
+  canTransferProjects: resources.canTransferProjects,
+  ensureProjectOnMachine: resources.ensureProjectOnMachine,
 }));
 // The machines each environment links to, as the composer's send guard reads them.
 vi.mock(import("../../state/peerLinks"), async (original) => ({
@@ -176,6 +179,8 @@ function setup() {
   resources.projects = [];
   resources.projectListeners.clear();
   resources.links.clear();
+  resources.canTransferProjects.mockReset().mockReturnValue(false);
+  resources.ensureProjectOnMachine.mockReset();
   const a = EnvironmentId.make("machine-a");
   const b = EnvironmentId.make("machine-b");
   const draftId = DraftId.make("fresh-routing-draft");
@@ -201,18 +206,20 @@ function setup() {
     slashCommands: [],
     skills: [],
   };
+  const logicalProjectEnvironments = [a, b].map((environmentId) => ({
+    environmentId,
+    projectId,
+    label: environmentId,
+    isPrimary: environmentId === a,
+    machine: "desktop" as const,
+  }));
   const input: Parameters<typeof useDraftEnvironmentRouting>[0] = {
     draftId,
     draftThread: store.getDraftSession(draftId),
     envLocked: false,
     automaticEnvironment: true,
-    logicalProjectEnvironments: [a, b].map((environmentId) => ({
-      environmentId,
-      projectId,
-      label: environmentId,
-      isPrimary: environmentId === a,
-      machine: "desktop",
-    })),
+    logicalProjectEnvironments,
+    pickableEnvironments: logicalProjectEnvironments,
     environmentById: new Map(
       [a, b].map((id): [EnvironmentId, EnvironmentPresentation] => [
         id,
@@ -263,6 +270,46 @@ function withOfflineMachine(
   return { ...input, environmentById };
 }
 
+it("copies the project to a machine that lacks it before the draft moves there", async () => {
+  const { a, b, draftId, input, store } = setup();
+  const copiedId = ProjectId.make("copied-project");
+  const copied = { id: copiedId, environmentId: b, title: "App", workspaceRoot: "/b/app" };
+  resources.canTransferProjects.mockReturnValue(true);
+  resources.ensureProjectOnMachine.mockResolvedValueOnce(null).mockImplementation(async () => {
+    // The project list hears of the new project after the copy has finished.
+    setTimeout(() => {
+      resources.projects = [copied as EnvironmentProject];
+      for (const listener of resources.projectListeners) listener(resources.projects);
+    }, 10);
+    return copiedId;
+  });
+  const [here, there] = input.logicalProjectEnvironments;
+  await using screen = await render(
+    <Harness
+      input={{
+        ...input,
+        automaticEnvironment: false,
+        logicalProjectEnvironments: [here!],
+        pickableEnvironments: [here!, { ...there!, projectId: null, needsCopy: true }],
+      }}
+    />,
+  );
+  const pick = screen.getByRole("button", { name: `Switch to ${b}` });
+  await pick.click();
+  await expect.poll(() => resources.ensureProjectOnMachine.mock.calls.length).toBe(1);
+  await expect.element(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+
+  await pick.click();
+  await expect.poll(() => store.getDraftSession(draftId)?.environmentId).toBe(b);
+  expect(store.getDraftSession(draftId)?.projectId).toBe(copiedId);
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
+  expect(resources.ensureProjectOnMachine.mock.lastCall?.[0]).toMatchObject({
+    source: { environmentId: a },
+    target: { environmentId: b, projectId: null },
+  });
+});
+
 it("moves an automatic draft off the preferred machine when it goes offline", async () => {
   const { a, b, draftId, input, store } = setup();
   const preferred = { ...input, loadBalancingSettings: { loadBalancingWeights: { [a]: 100 } } };
@@ -303,7 +350,7 @@ function RoutingProbe({ input, onPrepared }: HarnessProps) {
       <output>
         {selections?.map((selection) => selection.model).join(", ") ?? "single model"}
       </output>
-      {input.logicalProjectEnvironments.map(({ environmentId }) => (
+      {input.pickableEnvironments.map(({ environmentId }) => (
         <button
           key={environmentId}
           onClick={() => routing.onEnvironmentChangeStable(environmentId)}
@@ -377,6 +424,38 @@ it.each([
     expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
   },
 );
+
+it("sends a fresh draft when the picker fills its base during the wait", async () => {
+  const { a, draftId, input, store } = fanoutSetup();
+  store.clearDraftThread(draftId);
+  store.setProjectDraftThreadId(scopeProjectRef(a, input.draftThread!.projectId), draftId, {
+    envMode: "worktree",
+  });
+  const page = Atom.make<AsyncResult.AsyncResult<{ refs: VcsRef[] }>>(AsyncResult.initial());
+  resources.listRefs.mockReturnValue(page);
+  const prepared = vi.fn();
+  await using screen = await render(
+    <Harness
+      input={{ ...input, automaticEnvironment: false, draftThread: store.getDraftSession(draftId) }}
+      onPrepared={prepared}
+    />,
+  );
+  await screen.getByRole("button", { name: "Send" }).click();
+  expect(prepared).not.toHaveBeenCalled();
+  await act(async () =>
+    store.setDraftThreadContext(draftId, { branch: "main", environmentSelection: "auto" }),
+  );
+  await act(async () =>
+    appAtomRegistry.set(
+      page,
+      AsyncResult.success({
+        refs: [{ name: "main", current: true, isDefault: true, worktreePath: null }],
+      }),
+    ),
+  );
+  await vi.waitFor(() => expect(prepared).toHaveBeenCalled());
+  expect(prepared).toHaveBeenCalledWith(true);
+});
 
 it("keeps a base picked before the draft rerenders", async () => {
   const { draftId, input, store } = fanoutSetup();

@@ -2,20 +2,27 @@
 // T5 Code: one-click installs of the other local runtimes. T5 picks the right build for this PC
 // from each project's GitHub release: Strata, Magnitude, Ollama and Jan through their own Windows
 // installers (which show their own setup), Basalt as a folder next to T5 Engine, only on the
-// NVIDIA Blackwell GPUs it supports.
+// NVIDIA Blackwell GPUs it supports. On Linux it builds ik_llama.cpp for exactly this processor and
+// downloads openset-llm.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { LocalHardware } from "@t3tools/contracts";
+import type { LocalHardware } from "@t3tools/contracts/localModels";
 
 import { ensureLocalService } from "@t3tools/provider-opencode/server/localServices";
 
+import { rawAsset } from "../rawAsset.ts";
+import { CPU_ENGINE_FOLDERS, type CpuEngineId } from "./EngineFiles.ts";
 import { type DownloadProgress, downloadFile, t5Root } from "./T5Engine.ts";
 
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Windows installers only run on Windows.
 const IS_WINDOWS = NodeOS.platform() === "win32";
+// oxlint-disable-next-line t3code/no-global-process-runtime -- The processor engines are for Linux.
+const IS_LINUX = NodeOS.platform() === "linux";
+// oxlint-disable-next-line t3code/no-global-process-runtime -- as above.
+const IS_X64 = NodeOS.arch() === "x64";
 
 interface Asset {
   readonly name: string;
@@ -36,7 +43,7 @@ async function newestAsset(repo: string, pattern: RegExp): Promise<Asset> {
     const asset = (release.assets ?? []).find((candidate) => pattern.test(candidate.name));
     if (asset) return asset;
   }
-  throw new Error(`No Windows build was found in ${repo}'s recent releases.`);
+  throw new Error(`No build for this computer was found in ${repo}'s recent releases.`);
 }
 
 const INSTALLERS: Record<string, { readonly repo: string; readonly asset: RegExp }> = {
@@ -48,7 +55,155 @@ const INSTALLERS: Record<string, { readonly repo: string; readonly asset: RegExp
 
 /** Whether {@link installRuntime} can install this runtime here. */
 export function canInstallRuntime(id: string): boolean {
+  if (id === "ikllama" || id === "openset") return IS_LINUX && IS_X64;
   return IS_WINDOWS && (id === "basalt" || Object.hasOwn(INSTALLERS, id));
+}
+
+// ── Engines for processors (Linux) ────────────────────────────────────────────────────────────
+
+/**
+ * The revision the patch was made for. AiCore builds the same one, so the version text is equal and
+ * speeds measured there count here too. A new patch needs a new suffix.
+ */
+const IK_COMMIT = "fa3ca5b621458ef41a038d2454e2024a81cb89e4";
+const IK_VERSION = `${IK_COMMIT}+aicore3`;
+const IK_OPTIONS = [
+  "-DCMAKE_BUILD_TYPE=Release",
+  "-DGGML_NATIVE=ON",
+  "-DGGML_IQK_FA_ALL_QUANTS=OFF",
+  "-DBUILD_SHARED_LIBS=OFF",
+  "-DLLAMA_BUILD_TESTS=OFF",
+];
+
+/** How far a build is, from a line such as "[ 45%] Building CXX object". */
+export function buildPercent(line: string): number | null {
+  const percent = /^\[\s*(\d{1,3})%\]/.exec(line)?.[1];
+  return percent === undefined ? null : Number(percent);
+}
+
+function runTool(
+  command: string,
+  args: ReadonlyArray<string>,
+  onLine: (line: string) => void = () => undefined,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = NodeChildProcess.spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const tail: string[] = [];
+    let rest = "";
+    const take = (chunk: Buffer) => {
+      const lines = (rest + chunk.toString("utf8")).split(/\r?\n/);
+      rest = lines.pop() ?? "";
+      for (const line of lines) {
+        onLine(line);
+        tail.push(line);
+        if (tail.length > 12) tail.shift();
+      }
+    };
+    child.stdout.on("data", take);
+    child.stderr.on("data", take);
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${command} failed: ${[...tail, rest].join("\n").slice(-600).trim()}`));
+    });
+  });
+}
+
+const onPath = (name: string) =>
+  (process.env.PATH ?? "")
+    .split(NodePath.delimiter)
+    .some((dir) => dir !== "" && NodeFS.existsSync(NodePath.join(dir, name)));
+
+/** Puts a finished engine in place; `engine.json` marks it as complete. */
+function placeEngine(id: CpuEngineId, files: string, version: string): void {
+  const target = NodePath.join(t5Root(), "engines", CPU_ENGINE_FOLDERS[id]);
+  NodeFS.writeFileSync(NodePath.join(files, "engine.json"), JSON.stringify({ version }));
+  // A running engine keeps its deleted program file, so this is safe while a model is loaded.
+  NodeFS.rmSync(target, { recursive: true, force: true });
+  NodeFS.renameSync(files, target);
+}
+
+/** Builds ik_llama.cpp with T5's changes, using this processor's own vector instructions. */
+async function buildIkLlama(staging: string, progress: DownloadProgress): Promise<void> {
+  const missing = [
+    ...(onPath("cmake") ? [] : ["cmake"]),
+    ...(onPath("c++") || onPath("g++") ? [] : ["g++"]),
+    ...["make", "patch", "tar"].filter((tool) => !onPath(tool)),
+  ];
+  if (missing.length > 0) {
+    throw new Error(
+      `ik_llama.cpp is built on this PC, which still needs: ${missing.join(", ")}. On Arch: sudo pacman -S cmake gcc make patch. On Ubuntu: sudo apt install cmake g++ make patch.`,
+    );
+  }
+  const archive = NodePath.join(staging, "source.tar.gz");
+  const source = NodePath.join(staging, "source");
+  const build = NodePath.join(staging, "build");
+  const files = NodePath.join(staging, "files");
+  for (const dir of [source, files]) NodeFS.mkdirSync(dir, { recursive: true });
+  await downloadFile(
+    `https://github.com/ikawrakow/ik_llama.cpp/archive/${IK_COMMIT}.tar.gz`,
+    archive,
+    progress,
+    "ik_llama.cpp",
+  );
+  progress(0, "Preparing the build…");
+  await runTool("tar", ["-xzf", archive, "-C", source, "--strip-components=1"]);
+  const patch = NodePath.join(staging, "t5.patch");
+  NodeFS.writeFileSync(patch, rawAsset("localModels/ikLlama.raw.patch"));
+  await runTool("patch", ["-p1", "--batch", "--forward", "-d", source, "-i", patch]);
+  await runTool("cmake", ["-S", source, "-B", build, "-G", "Unix Makefiles", ...IK_OPTIONS]);
+  // Every compiler takes up to a gigabyte, and the PC should stay usable.
+  const cores = NodeOS.availableParallelism();
+  const jobs = Math.max(
+    1,
+    Math.min(cores - Math.floor(cores / 4), Math.floor(NodeOS.freemem() / 1024 ** 3)),
+  );
+  const label = "Building ik_llama.cpp for this processor (a few minutes)…";
+  progress(0, label);
+  await runTool(
+    "nice",
+    ["-n", "10", "cmake", "--build", build, "--target", "llama-server", "--parallel", String(jobs)],
+    (line) => {
+      const percent = buildPercent(line);
+      if (percent !== null) progress(Math.min(99, percent), label);
+    },
+  );
+  NodeFS.copyFileSync(
+    NodePath.join(build, "bin", "llama-server"),
+    NodePath.join(files, "llama-server"),
+  );
+  await runTool(NodePath.join(files, "llama-server"), ["--version"]);
+  placeEngine("ikllama", files, IK_VERSION);
+}
+
+async function installOpenset(staging: string, progress: DownloadProgress): Promise<void> {
+  progress(0, "Finding the newest openset-llm release…");
+  const asset = await newestAsset(
+    "opensetlabs/openset-llm",
+    /^openset-llm-linux-x86_64\.tar\.gz$/i,
+  );
+  const archive = NodePath.join(staging, asset.name);
+  const files = NodePath.join(staging, "files");
+  NodeFS.mkdirSync(files, { recursive: true });
+  await downloadFile(asset.browser_download_url, archive, progress, asset.name);
+  progress(99, "Unpacking openset-llm…");
+  await runTool("tar", ["-xzf", archive, "-C", files]);
+  const version = /\/download\/([^/]+)\//.exec(asset.browser_download_url)?.[1] ?? "latest";
+  placeEngine("openset", files, version);
+}
+
+async function installCpuEngine(id: CpuEngineId, progress: DownloadProgress): Promise<void> {
+  if (!canInstallRuntime(id))
+    throw new Error("This engine runs on Linux with an x86-64 processor.");
+  const engines = NodePath.join(t5Root(), "engines");
+  NodeFS.mkdirSync(engines, { recursive: true });
+  // Beside its target, so that moving it there is one step on the same drive.
+  const staging = NodeFS.mkdtempSync(NodePath.join(engines, ".install-"));
+  try {
+    await (id === "ikllama" ? buildIkLlama(staging, progress) : installOpenset(staging, progress));
+  } finally {
+    NodeFS.rmSync(staging, { recursive: true, force: true });
+  }
 }
 
 /** Basalt runs only on NVIDIA Blackwell (RTX 50 series, RTX PRO Blackwell, GB10). */
@@ -63,6 +218,7 @@ export async function installRuntime(
   hardware: LocalHardware,
   progress: DownloadProgress,
 ): Promise<void> {
+  if (id === "ikllama" || id === "openset") return installCpuEngine(id, progress);
   if (!IS_WINDOWS) throw new Error("Install it with its own installer for your system.");
   const downloads = NodePath.join(t5Root(), "downloads");
   if (id === "basalt") {

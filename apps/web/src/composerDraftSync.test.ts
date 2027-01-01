@@ -1,10 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  EnvironmentId,
-  type SyncedComposerDraft,
-  type SyncedDraftAttachment,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SyncedComposerDraft, SyncedDraftAttachment } from "@t3tools/contracts/composerDrafts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useComposerDraftStore } from "./composerDraftStore";

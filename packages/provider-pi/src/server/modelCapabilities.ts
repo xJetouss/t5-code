@@ -1,14 +1,25 @@
-import {
-  type ModelCapabilities,
-  type ProviderOptionChoice,
-  type ProviderOptionDescriptor,
-} from "@t3tools/contracts";
+import type {
+  ModelCapabilities,
+  ProviderOptionChoice,
+  ProviderOptionDescriptor,
+} from "@t3tools/contracts/model";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Predicate from "effect/Predicate";
 import { PI_ANTHROPIC_FAST_MODE_MODELS } from "./mcpExtensionSource.ts";
 
 // xhigh/max require per-model thinkingLevelMap opt-in; global advertising makes set_thinking_level fail.
-const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export const PI_THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+/** T5 Code: marks a local model's own default level inside its `thinkingLevelMap` value. */
+export const PI_OWN_DEFAULT_PREFIX = "default:";
 
 export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
 
@@ -52,14 +63,20 @@ function thinkingDescriptor(
 ): ProviderOptionDescriptor | undefined {
   const levels = supportedPiThinkingLevelsFromModel(model);
   if (levels.length === 0) return undefined;
-  const defaultLevel = clampPiThinkingLevel(defaultThinkingLevel, levels);
+  const defaultLevel =
+    ownPiThinkingDefault(model) ?? clampPiThinkingLevel(defaultThinkingLevel, levels);
+  const values = thinkingLevelMapFromModel(model);
   return {
     id: "thinking",
     label: "Thinking",
     type: "select",
     options: levels.map((level): ProviderOptionChoice => ({
       id: level,
-      label: PI_THINKING_LEVEL_LABELS[level],
+      // T5 Code: a local model that only switches thinking on and off.
+      label:
+        values?.[level] === "on" || values?.[level] === `${PI_OWN_DEFAULT_PREFIX}on`
+          ? "On"
+          : PI_THINKING_LEVEL_LABELS[level],
       ...(level === defaultLevel ? { isDefault: true } : {}),
     })),
   };
@@ -97,6 +114,15 @@ function serviceTierDescriptor(model: unknown): ProviderOptionDescriptor | undef
     options: [{ id: PI_STANDARD_SERVICE_TIER, label: "Standard", isDefault: true }, ...options],
     currentValue: PI_STANDARD_SERVICE_TIER,
   };
+}
+
+/** The level a local model takes by itself, where Pi would start every model on medium. */
+export function ownPiThinkingDefault(model: unknown): PiThinkingLevel | undefined {
+  const values = thinkingLevelMapFromModel(model);
+  return PI_THINKING_LEVELS.find((level) => {
+    const value = values?.[level];
+    return typeof value === "string" && value.startsWith(PI_OWN_DEFAULT_PREFIX);
+  });
 }
 
 function clampPiThinkingLevel(

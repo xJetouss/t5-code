@@ -1,8 +1,8 @@
-// @effect-diagnostics globalFetch:off globalDate:off nodeBuiltinImport:off
+// oxlint-disable effecttsgo/global-fetch, effecttsgo/global-date, effecttsgo/node-builtin-import -- plain async helpers behind the loopback relay.
 // T5 Code: Google AI Studio (the Gemini API) in its own format, not Google's OpenAI-compatible
 // endpoint. A key from aistudio.google.com is all it needs. Google sends no rate-limit headers, so
 // T5 counts the calls itself and learns each limit from the quota a 429 names.
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

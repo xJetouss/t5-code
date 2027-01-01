@@ -1,6 +1,6 @@
 // T5 Code: the selected provider's fullest usage limit, small on the right of the composer bar.
 // Hovering it lists every limit the provider reports.
-import type { ServerProviderUsageLimits } from "@t3tools/contracts";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import { useGT } from "gt-react";
 
 import { useClientSettings } from "../../hooks/useSettings";

@@ -1,11 +1,13 @@
 import { assert, describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import {
   T3_MCP_BEARER_ENV,
   T3_MCP_BROWSER_TOOLS_ENV,
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
+  T3_PI_SMALL_PROMPT_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
 } from "./mcpExtensionSource.ts";
 import * as Effect from "effect/Effect";
@@ -69,6 +71,17 @@ describe("pi T3 MCP injection", () => {
     assert.notInclude(launch.args, "--no-extensions");
     assert.equal(launch.env[T3_MCP_URL_ENV], "http://127.0.0.1:43123/mcp");
     assert.equal(launch.env[T3_MCP_BEARER_ENV], "secret-pi-token");
+    assert.notProperty(launch.env, T3_PI_SMALL_PROMPT_ENV);
+    assert.equal(
+      buildPiRpcLaunch({
+        launchArgs: [],
+        environment: {},
+        extensionPath: "/tmp/extension.ts",
+        mcpSession,
+        smallPrompt: true,
+      }).env[T3_PI_SMALL_PROMPT_ENV],
+      "1",
+    );
     for (const preview of [false, true]) {
       const gated = buildPiRpcLaunch({
         launchArgs: [],

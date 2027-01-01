@@ -5,7 +5,7 @@ import {
   ProviderDriverKind,
   type ProviderInstanceId,
   defaultInstanceIdForDriver,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
 
 export const CUSTOM_API_HARNESSES = ["opencode", "pi", "omp"] as const;
 export type CustomApiHarness = (typeof CUSTOM_API_HARNESSES)[number];

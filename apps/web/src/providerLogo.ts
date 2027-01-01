@@ -1,6 +1,7 @@
 // Fork feature: every provider instance can show its own logo. A configured logo (image URL or
 // data:image URI) wins; otherwise the favicon of the service's website is used.
-import { resolveOfficialAcpRegistryIconUrl, type ProviderInstanceConfig } from "@t3tools/contracts";
+import { resolveOfficialAcpRegistryIconUrl } from "@t3tools/contracts/acpRegistry";
+import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
 
 import { customProviderPresetForUrl } from "./customProviderPresets";
 import { knownApiLogo } from "./knownApiLogos";

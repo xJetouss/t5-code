@@ -5586,7 +5586,7 @@ dependencies = [
 
 [[package]]
 name = "t5-android"
-version = "0.1.13"
+version = "0.1.17"
 dependencies = [
  "gif",
  "image-webp",

@@ -23,6 +23,29 @@ const FAMILIES: ReadonlyArray<readonly [RegExp, string]> = [
   [/claude/i, PRESET_LOGOS.anthropic],
 ];
 
+/** The makers of model families, by name, for choosing a logo. */
+export const MODEL_VENDOR_LOGOS: ReadonlyArray<{ readonly name: string; readonly url: string }> = [
+  { name: "DeepSeek", url: PRESET_LOGOS.deepseek },
+  { name: "Qwen", url: `${LOBE}/qwen-color.svg` },
+  { name: "OpenAI", url: PRESET_LOGOS.openai },
+  { name: "Anthropic", url: PRESET_LOGOS.anthropic },
+  { name: "Claude", url: `${LOBE}/claude-color.svg` },
+  { name: "Gemini", url: PRESET_LOGOS.gemini },
+  { name: "Gemma", url: `${LOBE}/gemma-color.svg` },
+  { name: "Meta", url: `${LOBE}/meta-color.svg` },
+  { name: "Mistral", url: PRESET_LOGOS.mistral },
+  { name: "xAI", url: PRESET_LOGOS.xai },
+  { name: "Kimi", url: `${LOBE}/kimi-color.svg` },
+  { name: "Zhipu (GLM)", url: `${LOBE}/zhipu-color.svg` },
+  { name: "MiniMax", url: `${LOBE}/minimax-color.svg` },
+  { name: "Hunyuan", url: `${LOBE}/hunyuan-color.svg` },
+  { name: "Cohere", url: PRESET_LOGOS.cohere },
+  { name: "NVIDIA", url: `${LOBE}/nvidia-color.svg` },
+  { name: "Microsoft", url: `${LOBE}/microsoft-color.svg` },
+  { name: "IBM", url: `${LOBE}/ibm.svg` },
+  { name: "Hugging Face", url: `${LOBE}/huggingface-color.svg` },
+];
+
 /** The family logo for a model id or name, or null when none is known. */
 export function modelFamilyLogo(...names: ReadonlyArray<string | null | undefined>): string | null {
   for (const name of names) {

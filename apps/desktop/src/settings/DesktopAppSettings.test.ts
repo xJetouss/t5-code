@@ -240,6 +240,22 @@ describe("DesktopSettings", () => {
     ),
   );
 
+  it.effect("restores the task manager as an app, a command or automatic", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        for (const choice of [
+          { path: "/usr/share/applications/btop.desktop", name: "btop++" },
+          { command: "xdg-terminal-exec btop" },
+          null,
+        ]) {
+          yield* settings.setSystemMonitor(choice);
+          assert.deepEqual((yield* settings.load).systemMonitor, choice);
+        }
+      }),
+    ),
+  );
+
   it.effect("migrates legacy implicit update channels to the runtime default", () =>
     withSettings(
       Effect.gen(function* () {
@@ -256,6 +272,7 @@ describe("DesktopSettings", () => {
           mainWindowBounds: null,
           mainWindowMaximized: false,
           serverExposureMode: "local-only",
+          systemMonitor: null,
           tailscaleServeEnabled: false,
           tailscaleServePort: 443,
           updateChannel: "nightly",
@@ -286,6 +303,7 @@ describe("DesktopSettings", () => {
           mainWindowBounds: null,
           mainWindowMaximized: false,
           serverExposureMode: "local-only",
+          systemMonitor: null,
           tailscaleServeEnabled: false,
           tailscaleServePort: 443,
           updateChannel: "latest",

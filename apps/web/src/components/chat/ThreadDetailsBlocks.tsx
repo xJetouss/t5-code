@@ -17,6 +17,7 @@ import { createPortal } from "react-dom";
 import { usePortalContainer } from "../ui/portal-container";
 
 import { updateClientSettings } from "../../hooks/useSettings";
+import { useSortableAccessibility } from "../../hooks/useSortableAccessibility";
 import { cn } from "../../lib/utils";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS } from "./threadDetailsPanelStyles";
@@ -44,7 +45,6 @@ function sameIdsAsBefore(ids: string[]) {
 export function ThreadDetailsBlocks(props: {
   readonly order: ReadonlyArray<ThreadDetailsBlockId>;
   readonly blocks: Readonly<Record<ThreadDetailsBlockId, ReactNode>>;
-  readonly density: "full" | "compact" | "essential";
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -99,31 +99,12 @@ export function ThreadDetailsBlocks(props: {
     const block = THREAD_DETAILS_BLOCKS.find((candidate) => candidate.id === id);
     return block ? m(block.label) : String(id);
   };
+  const accessibility = useSortableAccessibility(blockName);
 
   return (
     <DndContext
       sensors={sensors}
-      accessibility={{
-        screenReaderInstructions: {
-          draggable: gt`To pick up a block, press Space or Enter. Use the arrow keys to move it, Space or Enter to drop it, and Escape to cancel.`,
-        },
-        announcements: {
-          onDragStart: ({ active }) => gt`Picked up ${{ item: blockName(active.id) }}.`,
-          // dnd-kit calls this only when the target changes, so moving within one stays quiet.
-          onDragOver: ({ active, over }) =>
-            over === null
-              ? undefined
-              : over.id === active.id
-                ? gt`${{ item: blockName(active.id) }} is back in its place.`
-                : gt`${{ item: blockName(active.id) }} is over ${{ target: blockName(over.id) }}.`,
-          onDragMove: () => undefined,
-          onDragEnd: ({ active, over }) =>
-            over === null || over.id === active.id
-              ? gt`Put ${{ item: blockName(active.id) }} back.`
-              : gt`Dropped ${{ item: blockName(active.id) }} at ${{ target: blockName(over.id) }}.`,
-          onDragCancel: ({ active }) => gt`Put ${{ item: blockName(active.id) }} back.`,
-        },
-      }}
+      accessibility={accessibility}
       collisionDetection={closestCenter}
       modifiers={[restrictToVerticalAxis, restrictToFirstScrollableAncestor]}
       onDragStart={(event) => {
@@ -172,10 +153,10 @@ export function ThreadDetailsBlocks(props: {
                 }
                 data-thread-details-unit
                 // A unit hides when its blocks render nothing; a divider follows only a unit that shows.
+                // `:not(:empty)` instead of `>*` makes WebKit restyle the page for each added icon.
                 className={cn(
-                  "not-has-[[data-thread-details-block]:not(:empty)]:hidden",
-                  (group !== "versionControl" || props.density === "full") &&
-                    "border-border/65 [[data-thread-details-unit]:has([data-thread-details-block]:not(:empty))~&]:border-t",
+                  "not-has-[[data-thread-details-block]>*]:hidden",
+                  "border-border/65 [[data-thread-details-unit]:has([data-thread-details-block]>*)~&]:border-t",
                 )}
               >
                 {group === null ? (

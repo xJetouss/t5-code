@@ -18,15 +18,20 @@ const MONOSPACE: &[&str] = &[
     "/system/fonts/DroidSansMono.ttf",
     "/system/fonts/CutiveMono.ttf",
     "C:\\Windows\\Fonts\\consola.ttf",
+    "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 pub enum Weight {
+    #[default]
     Regular,
     Medium,
     Bold,
     Mono,
 }
+
+/// How far italic letters lean, per px of height: DM Sans comes without its own.
+const SLANT: f32 = 0.2;
 
 struct Glyph {
     left: i32,
@@ -42,8 +47,8 @@ pub struct Fonts {
     /// Regular, medium, bold and monospace, in [`Weight`] order.
     primary: Vec<Face<'static>>,
     fallbacks: Vec<Face<'static>>,
-    /// (face index, glyph, size in 1/64 px) → glyph; face index 0..4 primary, 4.. fallbacks.
-    cache: HashMap<(usize, u16, u32), Option<Glyph>>,
+    /// (face index, glyph, size in 1/64 px, italic) → glyph; face index 0..4 primary, 4.. fallbacks.
+    cache: HashMap<(usize, u16, u32, bool), Option<Glyph>>,
 }
 
 /// Fonts on Android that cover what DM Sans lacks (umlauts are in DM Sans).
@@ -53,9 +58,11 @@ const SYSTEM_FALLBACKS: &[&str] = &[
     "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf",
     "/system/fonts/NotoSansCJK-Regular.ttc",
     "/system/fonts/DroidSansFallback.ttf",
-    // Windows, for tests on the desktop.
+    // Windows and Linux, for tests on the desktop.
     "C:\\Windows\\Fonts\\segoeui.ttf",
     "C:\\Windows\\Fonts\\seguisym.ttf",
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansMath-Regular.ttf",
 ];
 
 impl Fonts {
@@ -214,10 +221,10 @@ impl Fonts {
         out.trim_end().to_owned() + "…"
     }
 
-    fn rasterize(&mut self, face_index: usize, glyph: GlyphId, size: f32) -> Option<&Glyph> {
-        let key = (face_index, glyph.0, (size * 64.0) as u32);
+    fn rasterize(&mut self, face_index: usize, glyph: GlyphId, size: f32, italic: bool) -> Option<&Glyph> {
+        let key = (face_index, glyph.0, (size * 64.0) as u32, italic);
         if !self.cache.contains_key(&key) {
-            let rendered = render_glyph(self.face(face_index), glyph, self.scale(face_index, size));
+            let rendered = render_glyph(self.face(face_index), glyph, self.scale(face_index, size), if italic { SLANT } else { 0.0 });
             self.cache.insert(key, rendered);
         }
         self.cache.get(&key).and_then(Option::as_ref)
@@ -234,6 +241,33 @@ impl Fonts {
         weight: Weight,
         color: u32,
     ) -> f32 {
+        self.draw_line(pixmap, text, (x, y), size, weight, color, false)
+    }
+
+    /// As [`Fonts::draw`], with leaning letters.
+    pub fn draw_italic(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &str,
+        x: f32,
+        y: f32,
+        size: f32,
+        weight: Weight,
+        color: u32,
+    ) -> f32 {
+        self.draw_line(pixmap, text, (x, y), size, weight, color, true)
+    }
+
+    fn draw_line(
+        &mut self,
+        pixmap: &mut Pixmap,
+        text: &str,
+        (x, y): (f32, f32),
+        size: f32,
+        weight: Weight,
+        color: u32,
+        italic: bool,
+    ) -> f32 {
         let mut pen = x;
         for ch in text.chars() {
             let Some((face, glyph)) = self.lookup(ch, weight) else {
@@ -244,7 +278,7 @@ impl Fonts {
                 * self.scale(face, size);
             let origin_x = pen.round() as i32;
             let origin_y = y.round() as i32;
-            if let Some(rendered) = self.rasterize(face, glyph, size) {
+            if let Some(rendered) = self.rasterize(face, glyph, size, italic) {
                 blend(pixmap, rendered, origin_x, origin_y, color);
             }
             pen += advance;
@@ -256,13 +290,14 @@ impl Fonts {
 struct Outline {
     builder: PathBuilder,
     scale: f32,
+    slant: f32,
     dx: f32,
     dy: f32,
 }
 
 impl Outline {
     fn point(&self, x: f32, y: f32) -> (f32, f32) {
-        (x * self.scale - self.dx, -y * self.scale - self.dy)
+        ((x + y * self.slant) * self.scale - self.dx, -y * self.scale - self.dy)
     }
 }
 
@@ -291,16 +326,17 @@ impl OutlineBuilder for Outline {
     }
 }
 
-fn render_glyph(face: &Face, glyph: GlyphId, scale: f32) -> Option<Glyph> {
+fn render_glyph(face: &Face, glyph: GlyphId, scale: f32, slant: f32) -> Option<Glyph> {
     let bounds = face.glyph_bounding_box(glyph)?;
-    let left = (f32::from(bounds.x_min) * scale).floor() as i32 - 1;
-    let right = (f32::from(bounds.x_max) * scale).ceil() as i32 + 1;
+    let left = ((f32::from(bounds.x_min) + f32::from(bounds.y_min.min(0)) * slant) * scale).floor() as i32 - 1;
+    let right = ((f32::from(bounds.x_max) + f32::from(bounds.y_max.max(0)) * slant) * scale).ceil() as i32 + 1;
     let top = (-f32::from(bounds.y_max) * scale).floor() as i32 - 1;
     let bottom = (-f32::from(bounds.y_min) * scale).ceil() as i32 + 1;
     let (width, height) = ((right - left).max(1) as u32, (bottom - top).max(1) as u32);
     let mut outline = Outline {
         builder: PathBuilder::new(),
         scale,
+        slant,
         dx: left as f32,
         dy: top as f32,
     };

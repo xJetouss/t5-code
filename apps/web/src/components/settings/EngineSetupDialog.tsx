@@ -1,6 +1,6 @@
 // T5 Code: sets up Unity or Unreal for the agents. The user picks a project; T5 changes the project
 // and adds the server to every agent, so there is no guide to follow.
-import type { McpCatalogEntry, McpEngine } from "@t3tools/contracts";
+import type { McpCatalogEntry, McpEngine } from "@t3tools/contracts/mcpStore";
 import { useGT, useMessages } from "gt-react";
 import { CheckIcon, FolderOpenIcon } from "lucide-react";
 import { useState } from "react";

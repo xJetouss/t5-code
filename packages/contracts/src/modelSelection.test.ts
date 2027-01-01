@@ -56,3 +56,12 @@ it.effect(
       assert.deepStrictEqual(encoded.options, decoded.options);
     }),
 );
+
+it.effect("keeps the routing model that chose a selection", () =>
+  Effect.gen(function* () {
+    const wire = { instanceId: "claudeAgent", model: "claude-opus-5-6", routedBy: "t5_auto" };
+    const parsed = yield* decodeModelSelection(wire);
+    assert.strictEqual(parsed.routedBy, ProviderInstanceId.make("t5_auto"));
+    assert.deepStrictEqual(yield* encodeModelSelection(parsed), wire);
+  }),
+);

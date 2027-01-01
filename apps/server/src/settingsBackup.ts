@@ -2,12 +2,9 @@
 // device's preferences, sealed with a passphrase (scrypt key, AES-256-GCM).
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- scrypt and AES-GCM for the backup file.
 import * as NodeCrypto from "node:crypto";
-import {
-  isSecretReference,
-  type SecretReference,
-  ServerSettings,
-  ServerSettingsPatch,
-} from "@t3tools/contracts";
+import type { SecretReference } from "@t3tools/contracts/secretReference";
+import { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts/settings";
+import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import * as Schema from "effect/Schema";
 
 const SETTINGS_BACKUP_FORMAT = "t5code-backup";

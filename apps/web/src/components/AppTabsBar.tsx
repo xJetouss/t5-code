@@ -1,7 +1,7 @@
 // T5 Code: browser-style tabs, one bar per pane of the workspace. A tab holds a thread, a new
 // thread or a page; tabs drag between panes, onto a pane's edge (a new pane) or into a pane.
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react";
 import {
   ArrowDownIcon,
@@ -131,10 +131,13 @@ function Tab(props: {
       tabIndex={0}
       draggable
       className={cn(
-        "group relative flex h-8 w-48 max-w-60 min-w-24 shrink cursor-default items-center gap-2 rounded-t-lg ps-3 pe-1.5 text-xs transition-colors duration-150 [-webkit-app-region:no-drag]",
+        "group relative flex h-8 w-48 max-w-60 min-w-24 shrink cursor-default items-center gap-2 rounded-t-lg border border-b-0 ps-3 pe-1.5 text-xs transition-colors duration-150 [-webkit-app-region:no-drag]",
         props.active
-          ? "z-10 bg-background font-medium text-foreground"
-          : "text-muted-foreground hover:bg-background/50 hover:text-foreground after:absolute after:inset-y-2 after:end-0 after:w-px after:bg-border/70 hover:after:hidden",
+          ? "z-10 border-foreground/20 bg-background font-medium text-foreground"
+          : "border-foreground/10 bg-background/35 text-muted-foreground hover:border-foreground/20 hover:bg-background/70 hover:text-foreground",
+        // The stripe marks the tab the keyboard acts on, also between panes.
+        current &&
+          "before:absolute before:inset-x-2 before:-top-px before:h-0.5 before:rounded-full before:bg-primary",
       )}
       onClick={(event) => {
         // Clicks in the portaled right-click menu bubble here through React; they are not tab clicks.
@@ -291,7 +294,7 @@ export function PaneTabsBar(props: {
       role="tablist"
       aria-label={gt`Tabs`}
       className={cn(
-        "drag-region flex h-10 shrink-0 items-end gap-0 overflow-x-auto bg-muted/60 px-2 pt-2 [scrollbar-width:none]",
+        "drag-region flex h-10 shrink-0 items-end gap-1 overflow-x-auto bg-muted/60 px-2 pt-2 [scrollbar-width:none]",
         props.reachesSidebar &&
           "transition-[padding] duration-(--panel-animation-duration) ease-out in-data-[sidebar-state=collapsed]:ps-(--workspace-titlebar-content-left)",
         props.reachesWindowControls && "wco:pe-(--workspace-native-controls-inset)",

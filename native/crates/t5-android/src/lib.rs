@@ -8,6 +8,7 @@ mod android;
 mod watch;
 #[cfg(target_os = "android")]
 mod camera;
+mod highlight;
 pub mod i18n;
 pub mod qr;
 pub mod text;

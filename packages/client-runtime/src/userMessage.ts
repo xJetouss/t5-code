@@ -1,15 +1,18 @@
-import {
-  type ChatAttachment,
-  type ChatFileAttachment,
-  type ComposerContextRecord,
-  type GuestMessageAttribution,
-  type OrchestrationMessageContext,
-  type OrchestrationV2Actor,
-  type OrchestrationV2CreationSource,
-  type OrchestrationV2IdleCompaction,
-  type ReviewCommentContextRecord,
-  ScheduledTaskId,
-} from "@t3tools/contracts";
+import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment, ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
+import type {
+  ComposerContextRecord,
+  GuestMessageAttribution,
+  OrchestrationMessageContext,
+  ReviewCommentContextRecord,
+} from "@t3tools/contracts/composerContext";
+import type {
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
+  OrchestrationV2IdleCompaction,
+  OrchestrationV2TurnItem,
+  OrchestrationV2UserMessageInputIntent,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   collectComposerContextReferences,
   isAttachmentOnlyBootstrapPrompt,
@@ -162,5 +165,47 @@ export function resolveUserMessagePresentation(message: {
           ? "t3code"
           : "agent",
     scheduledTaskId: undefined,
+  };
+}
+
+type GroupableUserMessage = Parameters<typeof resolveUserMessagePresentation>[0] & {
+  readonly inputIntent?: OrchestrationV2UserMessageInputIntent;
+};
+
+function isSteerIntent(intent: OrchestrationV2UserMessageInputIntent | undefined) {
+  return intent === "steer" || intent === "promoted_queued_to_steer";
+}
+
+/** What the label on a user message says about its delivery, or null for no label. */
+export function resolveUserMessageDelivery(input: {
+  readonly intent: OrchestrationV2UserMessageInputIntent | undefined;
+  readonly status: OrchestrationV2TurnItem["status"] | undefined;
+  readonly continuesSteer: boolean;
+}): {
+  readonly isSteer: boolean;
+  readonly state: "unread" | "cancelled" | "failed" | "delivered";
+} | null {
+  const isSteer = isSteerIntent(input.intent);
+  // A queued message whose turn could not start is failed.
+  if (input.status === "failed") return { isSteer, state: "failed" };
+  if (!isSteer) return null;
+  if (input.status === "cancelled") return { isSteer, state: "cancelled" };
+  if (input.continuesSteer) return null;
+  return { isSteer, state: input.status === "pending" ? "unread" : "delivered" };
+}
+
+export function resolveUserMessageGrouping(
+  message: GroupableUserMessage | undefined,
+  previous: GroupableUserMessage | undefined,
+  next: GroupableUserMessage | undefined,
+) {
+  const isOwnMessage = (value: GroupableUserMessage | undefined) =>
+    value?.role === "user" && resolveUserMessagePresentation(value).attribution === null;
+  const isSteer = (value: GroupableUserMessage | undefined) => isSteerIntent(value?.inputIntent);
+  const groupedWithPrevious = isOwnMessage(message) && isOwnMessage(previous);
+  return {
+    groupedWithPrevious,
+    groupedWithNext: isOwnMessage(message) && isOwnMessage(next),
+    continuesSteer: groupedWithPrevious && isSteer(message) && isSteer(previous),
   };
 }

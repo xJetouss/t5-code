@@ -1,6 +1,6 @@
 [package]
 name = "t5-android"
-version = "0.1.13"
+version = "0.1.17"
 description = "T5 Code for Android in Rust: a NativeActivity that draws with tiny-skia, no Java, no WebView, no JavaScript"
 edition.workspace = true
 license.workspace = true

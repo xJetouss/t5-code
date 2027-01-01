@@ -22,11 +22,13 @@ use crate::text::Weight;
 
 /// The rail's group of the computer's favourite models, ahead of the providers.
 const FAVORITES: &str = "\u{2605}favorites";
-/// The provider instance of Auto mode (`AUTO_MODE_INSTANCE_ID` on the web).
-const AUTO_INSTANCE: &str = "t5_auto";
+/// Whether the instance is a routing model, Auto or another (`isRoutingModelInstanceId` on the web).
+fn is_routing(instance_id: &str) -> bool {
+    instance_id == "t5_auto" || instance_id.starts_with("t5_auto_")
+}
 
 fn is_auto(instance_id: &Value) -> bool {
-    instance_id == AUTO_INSTANCE
+    instance_id.as_str().is_some_and(is_routing)
 }
 
 /// A provider in the model sheet's rail.
@@ -219,7 +221,7 @@ fn chevron(pixmap: &mut Pixmap, cx: f32, cy: f32, dp: f32, rgba: u32) {
     }
 }
 
-fn check(pixmap: &mut Pixmap, cx: f32, cy: f32, dp: f32, rgba: u32) {
+pub(super) fn check(pixmap: &mut Pixmap, cx: f32, cy: f32, dp: f32, rgba: u32) {
     let mut path = PathBuilder::new();
     path.move_to(cx - 6.0 * dp, cy);
     path.line_to(cx - 2.0 * dp, cy + 4.0 * dp);
@@ -933,7 +935,7 @@ impl App {
             }
         } else {
             for model in self.shown_models() {
-                if model.instance_id != AUTO_INSTANCE
+                if !is_routing(&model.instance_id)
                     && !groups.iter().any(|group| group.key == model.instance_id)
                 {
                     groups.push(ModelGroup {
@@ -956,26 +958,26 @@ impl App {
         })
     }
 
-    /// The favourites a thread can use, Auto first.
+    /// The favourites a thread can use, routing models first.
     fn favorite_models(&self) -> Vec<&ModelChoice> {
-        let auto = self.shown_models().filter(|model| model.instance_id == AUTO_INSTANCE);
+        let auto = self.shown_models().filter(|model| is_routing(&model.instance_id));
         let picked = self.plain.favorites.iter().filter_map(|(instance, slug)| {
             self.models.iter().find(|model| {
                 &model.instance_id == instance
-                    && instance != AUTO_INSTANCE
+                    && !is_routing(instance)
                     && upstream_model(&model.slug) == upstream_model(slug)
             })
         });
         auto.chain(picked).collect()
     }
 
-    /// The favourites a plain chat can use, Auto first.
+    /// The favourites a plain chat can use, routing models first.
     fn favorite_options(&self) -> Vec<ChatOption> {
         let options = self.plain.options();
         let auto = options.iter().filter(|option| is_auto(&option.target["providerInstanceId"]));
         let picked = self.plain.favorites.iter().filter_map(|(instance, slug)| {
             options.iter().find(|option| {
-                instance != AUTO_INSTANCE && self.plain.is_favorite(option, instance, slug)
+                !is_routing(instance) && self.plain.is_favorite(option, instance, slug)
             })
         });
         auto.chain(picked).cloned().collect()
@@ -995,10 +997,10 @@ impl App {
 
     /// A thread model's provider logo, as the desktop resolves it.
     fn model_logo(&self, model: &ModelChoice) -> Option<String> {
-        if model.instance_id == AUTO_INSTANCE {
+        let instance = &self.plain.provider_instances[model.instance_id.as_str()];
+        if instance.is_null() && is_routing(&model.instance_id) {
             return Some(AUTO_MODE.into());
         }
-        let instance = &self.plain.provider_instances[model.instance_id.as_str()];
         // The computer's settings are not here yet: a custom API must not pass as its harness.
         if instance.is_null() && upstream_model(&model.slug) != model.slug {
             return None;
@@ -1008,9 +1010,6 @@ impl App {
 
     /// A plain chat target's logo: its provider instance's, else its runtime's.
     fn option_logo(&self, target: &Value) -> Option<String> {
-        if is_auto(&target["providerInstanceId"]) {
-            return Some(AUTO_MODE.into());
-        }
         let dark = self.dark();
         target["providerInstanceId"]
             .as_str()
@@ -1045,7 +1044,7 @@ impl App {
             .and_then(|selection| selection["instanceId"].as_str().map(str::to_owned))
             .filter(|instance| self.models.iter().any(|model| &model.instance_id == instance))
             .or_else(|| self.shown_models().next().map(|model| model.instance_id.clone()))
-            .map(|instance| if instance == AUTO_INSTANCE { FAVORITES.into() } else { instance })
+            .map(|instance| if is_routing(&instance) { FAVORITES.into() } else { instance })
     }
 
     fn sheet_rows(&self, sheet: &Sheet) -> Vec<SheetRow> {

@@ -991,7 +991,6 @@ fn atomic_key(key: &str, defaults: &Value) -> bool {
         "textGenerationModelSelection",
         "fallbackModelSelection",
         "pullRequestMergeMethod",
-        "taskRouting",
     ]
     .contains(&key)
         || defaults.get(key) == Some(&Value::Null)

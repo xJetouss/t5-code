@@ -429,6 +429,10 @@ import {
   ServerProcessResourceHistoryResult,
   ServerSignalProcessInput,
   ServerSignalProcessResult,
+  ServerSetTelemetryTierInput,
+  ServerReportClientErrorInput,
+  ServerTelemetryStatus,
+  TelemetryLockedError,
   ServerUpsertKeybindingInput,
   ServerUpsertKeybindingResult,
 } from "./server.ts";
@@ -455,6 +459,7 @@ import { SkillsChangeInput, SkillsChangeResult, SkillsListResult } from "./skill
 import {
   LocalModelActionResult,
   LocalModelDownloadInput,
+  LocalEngineLoad,
   LocalModelSearchInput,
   LocalModelSearchResult,
   LocalModelsSnapshot,
@@ -483,6 +488,7 @@ import {
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
+import { WrappedHistory, WrappedReadError } from "./wrapped.ts";
 import {
   StorageCleanupReport,
   DatabaseReclaimError,
@@ -554,6 +560,20 @@ import {
   ProjectCloneStartResult,
   ProjectCloneSubscribeInput,
 } from "./projectClone.ts";
+import {
+  ProjectTransferError,
+  ProjectTransferApplyInput,
+  ProjectTransferApplyResult,
+  ProjectTransferDiscardInput,
+  ProjectTransferPackInput,
+  ProjectTransferPackage,
+  ProjectTransferReadInput,
+  ProjectTransferReadResult,
+  ProjectTransferRememberInput,
+  ProjectTransferState,
+  ProjectTransferStateInput,
+  ProjectTransferWriteInput,
+} from "./projectTransfer.ts";
 import {
   SourceControlCloneRepositoryInput,
   SourceControlCloneRepositoryResult,
@@ -743,6 +763,7 @@ export const WS_METHODS = {
   localModelsSnapshot: "localModels.snapshot",
   localModelsDownload: "localModels.download",
   localModelsSearch: "localModels.search",
+  localModelsEngine: "localModels.engine",
   composerDraftsList: "composerDrafts.list",
   composerDraftsSet: "composerDrafts.set",
   plainChatsList: "plainChats.list",
@@ -757,12 +778,15 @@ export const WS_METHODS = {
   serverGetResourceTelemetryHistory: "server.getResourceTelemetryHistory",
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
+  serverSetTelemetryTier: "server.setTelemetryTier",
+  serverReportClientError: "server.reportClientError",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
+  serverGetWrappedHistory: "server.getWrappedHistory",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
@@ -862,6 +886,13 @@ export const WS_METHODS = {
   projectCloneCancel: "projectClone.cancel",
   projectCloneRetry: "projectClone.retry",
   subscribeProjectClones: "subscribeProjectClones",
+  projectTransferState: "projectTransfer.state",
+  projectTransferPack: "projectTransfer.pack",
+  projectTransferRead: "projectTransfer.read",
+  projectTransferWrite: "projectTransfer.write",
+  projectTransferApply: "projectTransfer.apply",
+  projectTransferRemember: "projectTransfer.remember",
+  projectTransferDiscard: "projectTransfer.discard",
 
   subscribeVcsStatus: "subscribeVcsStatus",
   subscribeVcsBranch: "subscribeVcsBranch",
@@ -1443,6 +1474,12 @@ const WsLocalModelsSearchRpc = Rpc.make(WS_METHODS.localModelsSearch, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsLocalModelsEngineRpc = Rpc.make(WS_METHODS.localModelsEngine, {
+  payload: Schema.Struct({}),
+  success: LocalEngineLoad,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsComposerDraftsListRpc = Rpc.make(WS_METHODS.composerDraftsList, {
   payload: Schema.Struct({}),
   success: ComposerDraftsListResult,
@@ -1536,6 +1573,19 @@ const WsServerCheckOtlpEndpointRpc = Rpc.make(WS_METHODS.serverCheckOtlpEndpoint
   error: EnvironmentAuthorizationError,
 });
 
+const WsServerSetTelemetryTierRpc = Rpc.make(WS_METHODS.serverSetTelemetryTier, {
+  payload: ServerSetTelemetryTierInput,
+  success: ServerTelemetryStatus,
+  error: Schema.Union([TelemetryLockedError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+/** Answers whether the report was queued; false below Full or when throttled. */
+const WsServerReportClientErrorRpc = Rpc.make(WS_METHODS.serverReportClientError, {
+  payload: ServerReportClientErrorInput,
+  success: Schema.Boolean,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGeneratorModels, {
   payload: ListTextGeneratorModelsInput,
   success: ListTextGeneratorModelsResult,
@@ -1558,6 +1608,12 @@ const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates
   payload: Schema.Struct({}),
   success: UsagePricing,
   error: EnvironmentAuthorizationError,
+});
+
+const WsServerGetWrappedHistoryRpc = Rpc.make(WS_METHODS.serverGetWrappedHistory, {
+  payload: Schema.Struct({}),
+  success: WrappedHistory,
+  error: Schema.Union([EnvironmentAuthorizationError, WrappedReadError]),
 });
 
 const WsServerSignalProcessRpc = Rpc.make(WS_METHODS.serverSignalProcess, {
@@ -2004,6 +2060,46 @@ const WsSubscribeProjectClonesRpc = Rpc.make(WS_METHODS.subscribeProjectClones, 
   success: ProjectCloneListEvent,
   error: EnvironmentAuthorizationError,
   stream: true,
+});
+
+// Copies a project between two servers through a client connected to both.
+const WsProjectTransferStateRpc = Rpc.make(WS_METHODS.projectTransferState, {
+  payload: ProjectTransferStateInput,
+  success: ProjectTransferState,
+  error: Schema.Union([ProjectTransferError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectTransferPackRpc = Rpc.make(WS_METHODS.projectTransferPack, {
+  payload: ProjectTransferPackInput,
+  success: ProjectTransferPackage,
+  error: Schema.Union([ProjectTransferError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectTransferReadRpc = Rpc.make(WS_METHODS.projectTransferRead, {
+  payload: ProjectTransferReadInput,
+  success: ProjectTransferReadResult,
+  error: Schema.Union([ProjectTransferError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectTransferWriteRpc = Rpc.make(WS_METHODS.projectTransferWrite, {
+  payload: ProjectTransferWriteInput,
+  error: Schema.Union([ProjectTransferError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectTransferApplyRpc = Rpc.make(WS_METHODS.projectTransferApply, {
+  payload: ProjectTransferApplyInput,
+  success: ProjectTransferApplyResult,
+  error: Schema.Union([ProjectTransferError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectTransferRememberRpc = Rpc.make(WS_METHODS.projectTransferRemember, {
+  payload: ProjectTransferRememberInput,
+  error: Schema.Union([ProjectTransferError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectTransferDiscardRpc = Rpc.make(WS_METHODS.projectTransferDiscard, {
+  payload: ProjectTransferDiscardInput,
+  error: Schema.Union([ProjectTransferError, EnvironmentAuthorizationError]),
 });
 
 const WsSourceControlPublishRepositoryRpc = Rpc.make(WS_METHODS.sourceControlPublishRepository, {
@@ -3081,6 +3177,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsLocalModelsSnapshotRpc,
   WsLocalModelsDownloadRpc,
   WsLocalModelsSearchRpc,
+  WsLocalModelsEngineRpc,
   WsComposerDraftsListRpc,
   WsComposerDraftsSetRpc,
   WsPlainChatsListRpc,
@@ -3096,10 +3193,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetResourceTelemetryHistoryRpc,
   WsServerRetryResourceTelemetryRpc,
   WsServerCheckOtlpEndpointRpc,
+  WsServerSetTelemetryTierRpc,
+  WsServerReportClientErrorRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
+  WsServerGetWrappedHistoryRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
@@ -3178,6 +3278,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectCloneCancelRpc,
   WsProjectCloneRetryRpc,
   WsSubscribeProjectClonesRpc,
+  WsProjectTransferStateRpc,
+  WsProjectTransferPackRpc,
+  WsProjectTransferReadRpc,
+  WsProjectTransferWriteRpc,
+  WsProjectTransferApplyRpc,
+  WsProjectTransferRememberRpc,
+  WsProjectTransferDiscardRpc,
   WsProjectsListEntriesRpc,
   WsProjectsListIgnoredFilesRpc,
   WsProjectsReadFileRpc,

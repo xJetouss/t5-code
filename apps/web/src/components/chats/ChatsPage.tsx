@@ -2,28 +2,41 @@
 // project. Models come from the local runtimes (T5 Engine, Ollama, LM Studio, Strata…) and from
 // every OpenAI-compatible provider set up under Providers. Chats are kept in this browser profile;
 // a temporary chat is never saved and is deleted as soon as you leave it.
-import { LocalRuntimeSwitch } from "../localModels/LocalRuntimeSwitch";
 import {
-  AuthProvidersManageScope,
-  type PlainChatTarget,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+  LocalModelStatus,
+  LocalRuntimeSwitch,
+  TokenSpeed,
+} from "../localModels/LocalRuntimeSwitch";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type {
+  LocalThinking,
+  LocalThinkingLevel,
+  PlainChatOptions,
+  PlainChatTarget,
+} from "@t3tools/contracts/localModels";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import { useGT, useMessages } from "gt-react";
+import {
+  isApiProvider,
+  isRoutingModelInstanceId,
+  routingModelMembers,
+} from "@t3tools/shared/autoMode";
 import { sameModelSlug, upstreamCustomModelId } from "@t3tools/shared/customModelSlug";
 import {
   ArrowUpIcon,
   CpuIcon,
+  EyeIcon,
   EyeOffIcon,
+  FileTextIcon,
   GaugeIcon,
   MessageCircleIcon,
   ChevronDownIcon,
   PlusIcon,
   SquareIcon,
+  XIcon,
 } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 
 import { useEnvironmentModelPreferences, useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -38,10 +51,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { WorkspaceFullPage } from "../WorkspaceFullPage";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { ComposerAttachButton } from "../chat/ComposerAttachmentStrip";
 import { ComposerControl } from "../chat/ComposerControl";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { ComposerSurface } from "../chat/ComposerSurface";
-import { ComposerContextBar } from "../chat/ComposerContextMeter";
 import { ComposerProviderLimit } from "../chat/ComposerProviderLimit";
 import { ReasoningSlider } from "../chat/TraitsPicker";
 import { MessageCopyButton } from "../chat/MessageCopyButton";
@@ -53,6 +66,15 @@ import {
 } from "../chat/TimelineRowParts";
 import ChatMarkdown from "../ChatMarkdown";
 import type { MarkdownExtensions } from "../../markdown/wordsHast";
+import {
+  type ChatFile,
+  chatFileOf,
+  MAX_CHAT_FILE_CHARACTERS,
+  MAX_CHAT_FILES,
+  splitChatFiles,
+  withChatFiles,
+} from "./chatFiles";
+import { chatImageOf, MAX_CHAT_IMAGES } from "./chatImages";
 import { type ChatMessage, type PlainChat, usePlainChats } from "./plainChatsStore";
 import { isLocalModelsProvider, LOCAL_MODELS_PROVIDER_NAME } from "../../localRuntimeLogos";
 
@@ -71,6 +93,19 @@ interface ModelOption {
   readonly instanceId: ProviderInstanceId;
   readonly slug: string;
   readonly target: PlainChatTarget;
+  /** Whether it understands images; undefined when nobody says. */
+  readonly vision: boolean | undefined;
+  /** A local model's own thinking levels; null when it has none to choose. */
+  readonly thinking: LocalThinking | null;
+}
+
+/** An API does not say which levels its models have; these three are the common ground. */
+const API_THINKING: LocalThinking = { levels: ["low", "medium", "high"], default: "medium" };
+
+/** The chat settings as this model understands them: a level it does not have is left out. */
+function settingsFor(settings: PlainChatOptions, thinking: LocalThinking | null): PlainChatOptions {
+  const { reasoningEffort, ...rest } = settings;
+  return reasoningEffort && thinking?.levels.includes(reasoningEffort) ? settings : rest;
 }
 
 const OPENAI_COMPATIBLE_DRIVER = ProviderDriverKind.make("openaiCompatible");
@@ -125,6 +160,10 @@ function useModelOptions(): {
     environmentId ?? ("" as never),
     (settings) => settings.providerInstances ?? {},
   );
+  const autoMode = useEnvironmentSettings(
+    environmentId ?? ("" as never),
+    (settings) => settings.autoMode,
+  );
   const { providerModelPreferences } = useEnvironmentModelPreferences(environmentId);
   const options: ModelOption[] = [];
   const snapshots: ServerProvider[] = [];
@@ -139,7 +178,12 @@ function useModelOptions(): {
   // through the gateway (which starts it on demand), then those of other runtimes already running.
   const localModels: Array<{ readonly id: string; readonly name: string }> = [];
   const addLocal = (
-    model: { readonly id: string; readonly name: string },
+    model: {
+      readonly id: string;
+      readonly name: string;
+      readonly vision?: boolean | undefined;
+      readonly thinking?: LocalThinking | undefined;
+    },
     slug: string,
     baseUrl: string,
   ) => {
@@ -153,6 +197,8 @@ function useModelOptions(): {
       instanceId: localInstanceId,
       slug,
       target: { baseUrl, model: model.id },
+      vision: model.vision,
+      thinking: model.thinking ?? null,
     });
   };
   if (gatewayUrl) {
@@ -194,6 +240,15 @@ function useModelOptions(): {
         baseUrl.startsWith(normalizeBase(runtime.baseUrl).replace(/\/v1$/, "")),
       );
     if (!baseUrl || seenBases.has(baseUrl) || isLocal || provider.models.length === 0) continue;
+    // A chat has no harness, so a routing model of coding agents alone cannot answer in it.
+    if (
+      isRoutingModelInstanceId(provider.instanceId) &&
+      !routingModelMembers(autoMode, provider.instanceId).some((member) =>
+        isApiProvider(instances, member.instanceId),
+      )
+    ) {
+      continue;
+    }
     // Models switched off in Settings stay out of chats, as they do in threads.
     const hidden = providerModelPreferences[provider.instanceId]?.hiddenModels ?? [];
     const models = provider.models.filter(
@@ -212,6 +267,8 @@ function useModelOptions(): {
         instanceId: provider.instanceId,
         slug: model.slug,
         target: { baseUrl, model: id, providerInstanceId: String(provider.instanceId) },
+        vision: undefined,
+        thinking: API_THINKING,
       });
     }
   }
@@ -267,7 +324,7 @@ function AnswerMeta(props: {
           {props.label}
         </span>
       ) : null}
-      <SpeedBadge speed={props.speed} />
+      <TokenSpeed speed={props.speed} />
       {props.copyText !== null ? (
         <span className="opacity-0 transition-opacity duration-150 group-hover/chat-answer:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100">
           <MessageCopyButton text={props.copyText} size="icon-xs" variant="ghost" />
@@ -277,14 +334,78 @@ function AnswerMeta(props: {
   );
 }
 
-function SpeedBadge({ speed }: { readonly speed: number | undefined }) {
+function MessageImages({ images }: { readonly images: ReadonlyArray<string> }) {
   const gt = useGT();
-  if (!speed) return null;
+  // Only the newest images are kept, see `withinImageBudget`.
+  if (images.length === 0)
+    return <p className="text-xs italic opacity-70">{gt`Image no longer saved`}</p>;
   return (
-    <span className="inline-flex items-center gap-1 text-2xs tabular-nums text-muted-foreground">
-      <GaugeIcon className="size-3" aria-hidden />
-      {gt`${{ speed: speed.toFixed(1) }} tokens/s`}
+    <div className="mb-2 flex flex-wrap gap-2">
+      {images.map((image, index) => (
+        <img
+          // oxlint-disable-next-line react/no-array-index-key -- the images of a sent message never change.
+          key={index}
+          src={image}
+          alt={gt`Attached image`}
+          className="max-h-60 max-w-full rounded-lg"
+        />
+      ))}
+    </div>
+  );
+}
+
+function FileChip({ name, onRemove }: { readonly name: string; readonly onRemove?: () => void }) {
+  const gt = useGT();
+  return (
+    <span className="flex h-7 max-w-56 min-w-0 items-center gap-1.5 rounded-lg border bg-background/60 px-2 text-xs text-foreground">
+      <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="truncate">{name}</span>
+      {onRemove ? (
+        <button
+          type="button"
+          aria-label={gt`Remove ${{ name }}`}
+          className="-me-1 grid size-5 shrink-0 place-items-center rounded text-muted-foreground hover:text-foreground"
+          onClick={onRemove}
+        >
+          <XIcon className="size-3" aria-hidden />
+        </button>
+      ) : null}
     </span>
+  );
+}
+
+function UserMessage({ message }: { readonly message: ChatMessage }) {
+  const gt = useGT();
+  const { files, text } = splitChatFiles(message.content);
+  return (
+    <div className="flex flex-col items-end">
+      <div
+        data-user-message-bubble=""
+        className="max-w-[80%] min-w-0 rounded-2xl bg-message p-3 text-message-foreground"
+      >
+        <MessageAuthorHeading>
+          {gt({ context: "author of the user's own message" })`You`}
+        </MessageAuthorHeading>
+        {message.images ? <MessageImages images={message.images} /> : null}
+        {files.length > 0 ? (
+          <div className={cn("flex flex-wrap gap-1.5", text && "mb-2")}>
+            {files.map((file, index) => (
+              // oxlint-disable-next-line react/no-array-index-key -- the files of a sent message never change.
+              <FileChip key={index} name={file.name} />
+            ))}
+          </div>
+        ) : null}
+        <ChatMarkdown
+          text={text}
+          cwd={undefined}
+          className="text-message-foreground user-message-markdown"
+          lineBreaks
+          parseRawHtml={false}
+          extensions={USER_MESSAGE_MARKDOWN}
+          headingLevelOffset={MESSAGE_HEADING_LEVEL}
+        />
+      </div>
+    </div>
   );
 }
 
@@ -315,6 +436,10 @@ export function ChatsPage() {
   const [addingProvider, setAddingProvider] = useState(false);
   const [targetKey, setTargetKey] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [images, setImages] = useState<ReadonlyArray<string>>([]);
+  const [files, setFiles] = useState<ReadonlyArray<ChatFile>>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   // The answer being written lives in the store, so it goes on while this page is closed.
   const streaming = active ? (pending[active.id] ?? null) : null;
   const error = active ? (errors[active.id] ?? null) : null;
@@ -328,17 +453,64 @@ export function ChatsPage() {
   const selectedEntry = selected
     ? (entries.find((entry) => entry.instanceId === selected.instanceId) ?? null)
     : null;
-  const selectedModel = selected
-    ? (modelsByInstance.get(selected.instanceId)?.find((model) => model.slug === selected.slug) ??
-      null)
-    : null;
+  const usesLocalModels = selected === null || isLocalModelsProvider(selected.group);
+  const lastSpeed = active?.messages.findLast(
+    (message) => message.modelLabel === selected?.label && message.tokensPerSecond,
+  )?.tokensPerSecond;
+
+  const blind = selected?.vision === false;
+  const canSend =
+    (draft.trim() !== "" || images.length > 0 || files.length > 0) && !(blind && images.length > 0);
+
+  const attach = async (picked: ReadonlyArray<File>) => {
+    if (picked.length === 0) return;
+    setAttachError(null);
+    const isImage = (file: File) => file.type.startsWith("image/") && file.type !== "image/svg+xml";
+    const pictures = picked.filter(isImage);
+    const others = picked.filter((file) => !isImage(file));
+    const [newImages, newFiles] = await Promise.all([
+      Promise.all(pictures.slice(0, MAX_CHAT_IMAGES).map(chatImageOf)),
+      Promise.all(others.slice(0, MAX_CHAT_FILES).map(chatFileOf)),
+    ]);
+    const readableImages = newImages.filter((image) => image !== null);
+    const readableFiles = newFiles.filter((file) => typeof file !== "string");
+    setImages((current) => [...current, ...readableImages].slice(0, MAX_CHAT_IMAGES));
+    const characters = [...files, ...readableFiles].reduce(
+      (sum, file) => sum + file.text.length,
+      0,
+    );
+    const fits = characters <= MAX_CHAT_FILE_CHARACTERS;
+    if (fits) setFiles((current) => [...current, ...readableFiles].slice(0, MAX_CHAT_FILES));
+    if (readableImages.length < newImages.length) {
+      setAttachError(gt`That image could not be read.`);
+    } else if (newFiles.includes("too-large") || !fits) {
+      setAttachError(gt`That file is too large for a chat.`);
+    } else if (newFiles.includes("unreadable")) {
+      setAttachError(gt`That file holds no text the model could read.`);
+    } else if (
+      images.length + readableImages.length > MAX_CHAT_IMAGES ||
+      files.length + readableFiles.length > MAX_CHAT_FILES ||
+      pictures.length > MAX_CHAT_IMAGES ||
+      others.length > MAX_CHAT_FILES
+    ) {
+      setAttachError(
+        gt`A message holds up to ${{ images: MAX_CHAT_IMAGES }} images and ${{ files: MAX_CHAT_FILES }} files.`,
+      );
+    }
+  };
+
+  const toggleTemporary = () => {
+    if (!active) return setTemporaryByDefault(!temporary);
+    const { temporary: _was, ...rest } = active;
+    upsert(temporary ? rest : { ...rest, temporary: true });
+  };
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || !selected || environmentId === null || streaming) return;
+    if (!canSend || !selected || environmentId === null || streaming) return;
     const base: PlainChat = active ?? {
       id: `chat-${timestamp()}`,
-      title: text.slice(0, 60),
+      title: text.slice(0, 60) || files[0]?.name || gt`Image`,
       targetKey: selected.key,
       messages: [],
       updatedAt: timestamp(),
@@ -346,11 +518,18 @@ export function ChatsPage() {
     };
     const messages: ReadonlyArray<ChatMessage> = [
       ...base.messages,
-      { role: "user" as const, content: text },
+      {
+        role: "user" as const,
+        content: withChatFiles(text, files),
+        ...(images.length > 0 ? { images } : {}),
+      },
     ];
     const chat: PlainChat = { ...base, targetKey: selected.key, messages, updatedAt: timestamp() };
     upsert(chat);
     setDraft("");
+    setImages([]);
+    setFiles([]);
+    setAttachError(null);
     // Everything below writes to the store only: it keeps running when the page unmounts.
     const store = usePlainChats.getState();
     store.setError(chat.id, null);
@@ -360,8 +539,13 @@ export function ChatsPage() {
       environmentId,
       input: {
         target: selected.target,
-        messages: messages.map(({ role, content }) => ({ role, content })),
-        options: usePlainChats.getState().settings,
+        // A model that sees nothing would refuse the whole chat because of an earlier image.
+        messages: messages.map(({ role, content, images: attached }) => ({
+          role,
+          content,
+          ...(attached?.length && !blind ? { images: attached } : {}),
+        })),
+        options: settingsFor(usePlainChats.getState().settings, selected.thinking),
       },
     });
     if (started._tag !== "Success") {
@@ -406,26 +590,25 @@ export function ChatsPage() {
     store.setPending(chat.id, null);
   };
 
-  // A rough count (four characters a token): what the conversation sends with each message.
-  const contextTokens = Math.round(
-    ((active?.messages ?? []).reduce((sum, message) => sum + message.content.length, 0) +
-      draft.length) /
-      4,
-  );
-
   return (
     <WorkspaceFullPage
       icon={<MessageCircleIcon className="size-4" aria-hidden />}
       title={active?.title ?? gt`New chat`}
+      actions={
+        <Button
+          size="icon-sm"
+          variant={temporary ? "secondary" : "ghost-muted"}
+          aria-pressed={temporary}
+          aria-label={gt`Temporary chat`}
+          title={gt`Temporary chat: it is not saved and is deleted when you open another chat.`}
+          onClick={toggleTemporary}
+        >
+          {temporary ? <EyeOffIcon aria-hidden /> : <EyeIcon aria-hidden />}
+        </Button>
+      }
     >
       <div className="flex items-start gap-6">
         <div className="mx-auto flex min-h-[calc(100dvh-9rem)] w-full min-w-0 max-w-(--chat-content-max-width) flex-col gap-3">
-          {temporary ? (
-            <p className="flex items-center gap-1.5 self-center rounded-full bg-muted/60 px-3 py-1 text-xs text-muted-foreground">
-              <EyeOffIcon className="size-3" aria-hidden />
-              {gt`Temporary chat: it is not saved and is deleted when you open another chat.`}
-            </p>
-          ) : null}
           {options.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {gt`No chat model yet. Start a local model (Settings, Local models) or add an API provider.`}
@@ -435,41 +618,19 @@ export function ChatsPage() {
             {(active?.messages ?? []).length === 0 && !streaming ? (
               <div className="grid flex-1 place-items-center text-center">
                 <div className="grid justify-items-center gap-2">
-                  <span className="grid size-10 place-items-center rounded-xl bg-muted text-muted-foreground">
-                    <MessageCircleIcon className="size-5" aria-hidden />
-                  </span>
-                  <p className="text-lg font-medium">{gt`What do you want to talk about?`}</p>
-                  <p className="text-sm text-muted-foreground">
-                    {gt`A plain chat: no tools, no files, no project.`}
-                  </p>
+                  <p className="text-xl font-medium">{gt`What do you want to talk about?`}</p>
+                  {temporary ? (
+                    <p className="text-sm text-muted-foreground">
+                      {gt`Temporary chat: it is not saved and is deleted when you open another chat.`}
+                    </p>
+                  ) : null}
                 </div>
               </div>
             ) : null}
             {(active?.messages ?? []).map((message, index) =>
               message.role === "user" ? (
-                <div
-                  // oxlint-disable-next-line react/no-array-index-key -- messages are only appended, never reordered.
-                  key={index}
-                  className="flex flex-col items-end"
-                >
-                  <div
-                    data-user-message-bubble=""
-                    className="max-w-[80%] min-w-0 rounded-2xl bg-message p-3 text-message-foreground"
-                  >
-                    <MessageAuthorHeading>
-                      {gt({ context: "author of the user's own message" })`You`}
-                    </MessageAuthorHeading>
-                    <ChatMarkdown
-                      text={message.content}
-                      cwd={undefined}
-                      className="text-message-foreground user-message-markdown"
-                      lineBreaks
-                      parseRawHtml={false}
-                      extensions={USER_MESSAGE_MARKDOWN}
-                      headingLevelOffset={MESSAGE_HEADING_LEVEL}
-                    />
-                  </div>
-                </div>
+                // oxlint-disable-next-line react/no-array-index-key -- messages are only appended, never reordered.
+                <UserMessage key={index} message={message} />
               ) : (
                 <div
                   // oxlint-disable-next-line react/no-array-index-key -- messages are only appended, never reordered.
@@ -510,7 +671,8 @@ export function ChatsPage() {
                 <AnswerMeta
                   label={selected?.label ?? null}
                   logo={selected?.logo ?? null}
-                  speed={streaming.speed}
+                  // It counts beside the send button until the answer is done.
+                  speed={undefined}
                   copyText={null}
                 />
               </div>
@@ -529,7 +691,69 @@ export function ChatsPage() {
           {/* The composer: the same card as a thread's, with the chat's own controls below. */}
           <ComposerSurface.Shell className="sticky bottom-3">
             <ComposerSurface.Host>
-              <div className="relative z-10">
+              <div
+                className="relative z-10"
+                onDragOver={(event) => {
+                  if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+                }}
+                onDrop={(event) => {
+                  const dropped = [...event.dataTransfer.files];
+                  if (dropped.length === 0) return;
+                  event.preventDefault();
+                  void attach(dropped);
+                }}
+              >
+                {images.length > 0 || files.length > 0 ? (
+                  <div className="flex flex-wrap items-end gap-2 px-4 pt-3.5">
+                    {images.map((image, index) => (
+                      // oxlint-disable-next-line react/no-array-index-key -- the same image may be attached twice.
+                      <div key={index} className="relative">
+                        <img
+                          src={image}
+                          alt={gt`Attached image`}
+                          className="size-16 rounded-lg border object-cover"
+                        />
+                        <button
+                          type="button"
+                          aria-label={gt`Remove image`}
+                          className="absolute -end-1.5 -top-1.5 grid size-5 place-items-center rounded-full border bg-background text-muted-foreground hover:text-foreground"
+                          onClick={() =>
+                            setImages((current) => current.filter((_, other) => other !== index))
+                          }
+                        >
+                          <XIcon className="size-3" aria-hidden />
+                        </button>
+                      </div>
+                    ))}
+                    {files.map((file, index) => (
+                      <FileChip
+                        // oxlint-disable-next-line react/no-array-index-key -- two files may share a name.
+                        key={index}
+                        name={file.name}
+                        onRemove={() =>
+                          setFiles((current) => current.filter((_, other) => other !== index))
+                        }
+                      />
+                    ))}
+                  </div>
+                ) : null}
+                {blind && images.length > 0 ? (
+                  <p className="px-4 pt-2 text-xs text-destructive">{gt`This model cannot see images. Choose one with vision.`}</p>
+                ) : attachError ? (
+                  <p role="alert" className="px-4 pt-2 text-xs text-destructive">
+                    {attachError}
+                  </p>
+                ) : null}
+                <input
+                  ref={fileInput}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    void attach([...(event.target.files ?? [])]);
+                    event.target.value = "";
+                  }}
+                />
                 <textarea
                   value={draft}
                   rows={2}
@@ -537,6 +761,12 @@ export function ChatsPage() {
                   className="block max-h-60 min-h-14 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-(length:--font-size-prompt) outline-none placeholder:text-placeholder"
                   placeholder={temporary ? gt`Message (temporary chat)` : gt`Ask anything`}
                   onChange={(event) => setDraft(event.target.value)}
+                  onPaste={(event) => {
+                    const pasted = [...event.clipboardData.files];
+                    if (pasted.length === 0) return;
+                    event.preventDefault();
+                    void attach(pasted);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" && !event.shiftKey) {
                       event.preventDefault();
@@ -545,6 +775,7 @@ export function ChatsPage() {
                   }}
                 />
                 <div className="flex flex-wrap items-center gap-1 px-2 pb-2">
+                  <ComposerAttachButton onOpenPicker={() => fileInput.current?.click()} />
                   {selected ? (
                     <ProviderModelPicker
                       environmentId={environmentId}
@@ -579,38 +810,33 @@ export function ChatsPage() {
                       ) : null}
                     </>
                   )}
-                  {selected === null || isLocalModelsProvider(selected.group) ? (
+                  {usesLocalModels ? (
                     <LocalRuntimeSwitch compact className="h-6 border-transparent" />
                   ) : null}
-                  <ChatEffortControl busy={streaming !== null} />
-                  <ComposerControl
-                    size="xs"
-                    aria-pressed={temporary}
-                    aria-label={gt`Temporary chat: deleted when you leave it`}
-                    onClick={() => {
-                      if (active) {
-                        const { temporary: _was, ...rest } = active;
-                        upsert(!temporary ? { ...rest, temporary: true } : rest);
-                      } else {
-                        setTemporaryByDefault(!temporary);
-                      }
-                    }}
-                  >
-                    <EyeOffIcon className="size-3.5" aria-hidden />
-                    <span data-composer-control-label>{gt`Temporary`}</span>
-                  </ComposerControl>
-                  <span className="ms-auto flex items-center gap-2">
-                    {streaming ? <SpeedBadge speed={streaming.speed} /> : null}
-                    <ComposerContextBar
-                      usage={{ usedTokens: contextTokens, maxTokens: null }}
-                      modelWindowTokens={selectedModel?.contextWindowTokens ?? null}
+                  {selected?.thinking ? (
+                    <ChatEffortControl
+                      busy={streaming !== null}
+                      thinking={selected.thinking}
+                      local={selected.local}
                     />
+                  ) : null}
+                  <span className="ms-auto flex items-center gap-2">
                     {selectedEntry ? (
                       <ComposerProviderLimit
                         usageLimits={selectedEntry.snapshot.usageLimits}
                         model={selected?.slug ?? null}
                       />
                     ) : null}
+                    {usesLocalModels ? (
+                      <LocalModelStatus
+                        model={selected?.target.model ?? null}
+                        speed={streaming?.speed}
+                        lastSpeed={lastSpeed}
+                        buttonClassName="size-8 rounded-(--control-radius) sm:size-7"
+                      />
+                    ) : (
+                      <TokenSpeed speed={streaming?.speed} />
+                    )}
                     {streaming ? (
                       <Button
                         size="icon-sm"
@@ -627,7 +853,7 @@ export function ChatsPage() {
                       <Button
                         size="icon-sm"
                         aria-label={gt`Send`}
-                        disabled={!draft.trim() || !selected}
+                        disabled={!canSend || !selected}
                         onClick={() => void send()}
                       >
                         <ArrowUpIcon className="size-4" aria-hidden />
@@ -668,21 +894,37 @@ function ChatThinking({ chatId }: { readonly chatId: string }) {
   );
 }
 
-const CHAT_EFFORTS = ["default", "low", "medium", "high"] as const;
-
 /** The reasoning effort for new answers, on the same slider as a thread's composer. */
-function ChatEffortControl({ busy }: { readonly busy: boolean }) {
+function ChatEffortControl({
+  busy,
+  thinking,
+  local,
+}: {
+  readonly busy: boolean;
+  readonly thinking: LocalThinking;
+  readonly local: boolean;
+}) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const settings = usePlainChats((state) => state.settings);
   const setSettings = usePlainChats((state) => state.setSettings);
-  const labels: Record<(typeof CHAT_EFFORTS)[number], string> = {
+  const labels: Record<LocalThinkingLevel | "default", string> = {
     default: gt`Default`,
+    off: gt({ context: "option state" })`Off`,
+    on: gt({ context: "option state" })`On`,
+    minimal: gt`Minimal`,
     low: gt`Low`,
     medium: gt`Medium`,
     high: gt`High`,
+    xhigh: gt`Extra High`,
+    max: gt`Max`,
   };
-  const value = settings.reasoningEffort ?? "default";
+  // A local model's own default is known; an API's is not, so it stays a choice of its own.
+  const fallback = local ? thinking.default : "default";
+  const choices: ReadonlyArray<LocalThinkingLevel | "default"> = local
+    ? thinking.levels
+    : ["default", ...thinking.levels];
+  const value = settingsFor(settings, thinking).reasoningEffort ?? fallback;
   return (
     <Popover open={open && !busy} onOpenChange={setOpen}>
       <PopoverTrigger
@@ -694,21 +936,18 @@ function ChatEffortControl({ busy }: { readonly busy: boolean }) {
       </PopoverTrigger>
       <PopoverPopup side="top" align="start" className="w-72">
         <ReasoningSlider
-          choices={CHAT_EFFORTS.map((id) => ({
+          choices={choices.map((id) => ({
             id,
             label: labels[id],
-            isDefault: id === "default",
+            isDefault: id === fallback,
           }))}
           value={value}
           disabled={busy}
           label={gt`Reasoning effort`}
           onChange={(next) => {
             const { reasoningEffort: _old, ...rest } = settings;
-            setSettings(
-              next === "low" || next === "medium" || next === "high"
-                ? { ...rest, reasoningEffort: next }
-                : rest,
-            );
+            const level = thinking.levels.find((entry) => entry === next);
+            setSettings(level && level !== fallback ? { ...rest, reasoningEffort: level } : rest);
           }}
         />
       </PopoverPopup>

@@ -2,16 +2,18 @@
 // Strata, Magnitude), their models with a plan for VRAM (hot), RAM (warm) and SSD (cold) and an
 // estimated speed, and a download store with top picks for this hardware. Running runtimes are added
 // as providers once, so their models show up in the model picker.
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  LocalCatalogModel,
+  LocalDownload,
+  LocalRuntime,
+  LocalTierPlan,
+} from "@t3tools/contracts/localModels";
 import {
-  type EnvironmentId,
-  type LocalCatalogModel,
-  type LocalDownload,
-  type LocalRuntime,
-  type LocalTierPlan,
   type ProviderInstanceConfig,
   ProviderDriverKind,
   ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
 import {
   deriveAvailableInstanceId,
   deriveInstanceId,
@@ -24,6 +26,7 @@ import {
   CheckIcon,
   CpuIcon,
   DownloadIcon,
+  EyeIcon,
   FolderOpenIcon,
   Trash2Icon,
   ExternalLinkIcon,
@@ -66,6 +69,7 @@ import {
   LOCAL_MODELS_PROVIDER_NAME,
   LOCAL_RUNTIME_LOGOS,
 } from "../../localRuntimeLogos";
+import { LocalModelUnload } from "../localModels/LocalRuntimeSwitch";
 import { SettingsPageContainer, SettingsSection } from "./settingsLayout";
 import { StoreLogoTile } from "./StorePreview";
 import { modelFamilyLogo } from "../../modelFamilyLogos";
@@ -111,8 +115,9 @@ function TierBar({ plan }: { readonly plan: LocalTierPlan }) {
   );
 }
 
-function Speed({ plan }: { readonly plan: LocalTierPlan }) {
+function Speed(props: { readonly plan: LocalTierPlan; readonly measured?: boolean | undefined }) {
   const gt = useGT();
+  const { plan, measured } = props;
   const tone =
     plan.tokensPerSecond >= 20
       ? "text-success"
@@ -121,10 +126,17 @@ function Speed({ plan }: { readonly plan: LocalTierPlan }) {
         : "text-destructive";
   return (
     <span className={cn("text-xs font-medium tabular-nums", tone)}>
-      {gt`~${{ speed: plan.tokensPerSecond }} tokens/s`}
+      {measured
+        ? gt`${{ speed: plan.tokensPerSecond }} tokens/s measured`
+        : gt`~${{ speed: plan.tokensPerSecond }} tokens/s`}
     </span>
   );
 }
+
+/** T5's own engines share the gateway, so together they are one provider. */
+const GATEWAY_RUNTIMES: ReadonlySet<string> = new Set(["t5engine", "ikllama", "openset"]);
+const providerKey = (runtime: LocalRuntime) =>
+  GATEWAY_RUNTIMES.has(runtime.id) ? "t5engine" : runtime.id;
 
 function useAutoAddRuntimes(
   environmentId: EnvironmentId | null,
@@ -176,7 +188,13 @@ function useAutoAddRuntimes(
       ),
     );
     const missing = runtimes.filter(
-      (runtime) => runtime.running && !added.has(runtime.id) && !configured.has(runtime.baseUrl),
+      (runtime, index) =>
+        runtime.running &&
+        !added.has(providerKey(runtime)) &&
+        !configured.has(runtime.baseUrl) &&
+        !runtimes
+          .slice(0, index)
+          .some((other) => other.running && providerKey(other) === providerKey(runtime)),
     );
     if (missing.length === 0) return;
     busy.current = true;
@@ -189,7 +207,7 @@ function useAutoAddRuntimes(
           ids,
         );
         ids.add(id);
-        const isGateway = runtime.id === "t5engine";
+        const isGateway = GATEWAY_RUNTIMES.has(runtime.id);
         const logo = isGateway ? LOCAL_MODELS_LOGO : RUNTIME_LOGO[runtime.id];
         const instance: ProviderInstanceConfig = {
           driver: OPENCODE_DRIVER,
@@ -205,7 +223,7 @@ function useAutoAddRuntimes(
           instance,
         });
         // Added once; removing it later in Providers keeps it removed.
-        if (result._tag === "Success") added.add(runtime.id);
+        if (result._tag === "Success") added.add(providerKey(runtime));
       }
       localStorage.setItem(AUTO_ADDED_KEY, JSON.stringify([...added]));
       busy.current = false;
@@ -822,6 +840,9 @@ export function LocalModelsSettingsPanel() {
                         {model.name}
                       </span>
                       {model.loaded ? <Badge variant="success">{gt`Loaded`}</Badge> : null}
+                      {model.loaded && model.engine ? (
+                        <LocalModelUnload className="size-7 sm:size-6" />
+                      ) : null}
                       {model.draftOnly ? (
                         <Badge
                           variant="warning"
@@ -836,9 +857,17 @@ export function LocalModelsSettingsPanel() {
                           show={strataInstalled}
                         />
                       )}
-                      <Badge variant="outline">{runtimeName(model.runtime)}</Badge>
+                      {model.vision ? (
+                        <Badge variant="info" className="shrink-0">
+                          <EyeIcon className="size-3" aria-hidden />
+                          {gt`Vision`}
+                        </Badge>
+                      ) : null}
+                      <Badge variant="outline">{runtimeName(model.engine ?? model.runtime)}</Badge>
                       <span className="text-xs text-muted-foreground">{gt`${{ gb: model.sizeGb }} GB`}</span>
-                      {model.draftOnly ? null : <Speed plan={model.plan} />}
+                      {model.draftOnly ? null : (
+                        <Speed plan={model.plan} measured={model.measured} />
+                      )}
                       {model.deletable ? (
                         <Button
                           size="icon-xs"
@@ -913,6 +942,8 @@ export function LocalModelsSettingsPanel() {
 
 const RUNTIME_ABOUT: Record<string, string> = {
   t5engine: "Runs every GGUF model, spreads it over VRAM, RAM and SSD",
+  ikllama: "Fastest without a graphics card: built for this processor, tuned per model",
+  openset: "Runs Bonsai models, which no other engine knows",
   strata: "Large mixture-of-experts models streamed from the SSD",
   magnitude: "Fast serving for big models",
   basalt: "NVIDIA RTX 50 only",
@@ -966,7 +997,9 @@ function RuntimeRow(props: {
             {RUNTIME_ABOUT[runtime.id] ?? runtime.baseUrl}
           </div>
         </div>
-        {ready || runtime.id === "lmstudio" || runtime.installable === false ? (
+        {runtime.automatic && ready ? (
+          <span className="shrink-0 text-xs text-muted-foreground">{gt`Used when needed`}</span>
+        ) : ready || runtime.id === "lmstudio" || runtime.installable === false ? (
           ready ? (
             <Button
               size="xs"

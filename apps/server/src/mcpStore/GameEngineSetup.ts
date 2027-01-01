@@ -12,7 +12,7 @@ import {
   type McpEngine,
   type McpEngineProject,
   type McpEngineProjectsResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/mcpStore";
 
 const UNITY_PACKAGE = "com.coplaydev.unity-mcp";
 const OPENUPM_URL = "https://package.openupm.com";

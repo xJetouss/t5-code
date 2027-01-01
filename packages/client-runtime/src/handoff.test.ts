@@ -1,11 +1,10 @@
-import {
-  ProviderInstanceId,
-  RunId,
-  type OrchestrationV2ThreadProjection,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  resolveHandoffEndpoints,
   resolveModelSwitchChange,
   resolvePendingHandoff,
   type HandoffTimelineRun,
@@ -48,6 +47,42 @@ describe("pending context handoff", () => {
     ).toBe("second");
     expect(resolvePendingHandoff(projection, { instanceId: from, model: "source" }, [])).toBeNull();
     expect(resolvePendingHandoff(projection, { instanceId: from, model: "other" }, [])).toBeNull();
+  });
+
+  it("stays one model while a routing model changes what it runs on", () => {
+    const routing = ProviderInstanceId.make("t5_auto_fast");
+    const routed = {
+      ...projection,
+      runs: [
+        {
+          ...projection.runs[0],
+          modelSelection: { instanceId: from, model: "source", routedBy: routing },
+        },
+      ],
+    } as unknown as typeof projection;
+    expect(
+      resolvePendingHandoff(routed, { instanceId: routing, model: "t5custom/auto" }, []),
+    ).toBeNull();
+    expect(resolvePendingHandoff(routed, { instanceId: from, model: "other" }, [])).toBeNull();
+    expect(
+      resolvePendingHandoff(routed, { instanceId: to, model: "first" }, [])?.from[0],
+    ).toMatchObject({ routedBy: routing });
+
+    // The recorded handoff names the routing model and only what it moved to.
+    const target = run("target", 2, to, "first");
+    const item = {
+      runId: target.id,
+      fromModelSelections: [{ instanceId: routing, model: "t5custom/auto" }],
+      fromProviderInstanceIds: [routing],
+      toModel: "first",
+      toProviderInstanceId: to,
+    };
+    expect(
+      resolveHandoffEndpoints(item, [
+        { ...target, modelSelection: { ...target.modelSelection, routedBy: routing } },
+      ]),
+    ).toEqual({ from: [], to: { instanceId: to, model: "first", routedBy: routing } });
+    expect(resolveHandoffEndpoints(item, [target]).from).toHaveLength(1);
   });
 
   it("is none for a fresh session until its run starts", () => {

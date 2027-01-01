@@ -2,7 +2,11 @@
 // logos, install counts and whether they are installed; one click installs a skill for every
 // agent. Below the store, every skill found on this computer, from the store or not (also the
 // ones Claude Code plugins bring).
-import { SKILL_CATALOG, type InstalledSkill, type SkillCatalogEntry } from "@t3tools/contracts";
+import {
+  SKILL_CATALOG,
+  type InstalledSkill,
+  type SkillCatalogEntry,
+} from "@t3tools/contracts/skillCatalog";
 import { useGT, useMessages } from "gt-react";
 import { BookOpenIcon, CheckIcon, DownloadIcon, StarIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";

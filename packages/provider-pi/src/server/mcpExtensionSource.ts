@@ -15,6 +15,8 @@ export const T3_MCP_BROWSER_TOOLS_ENV = "T3_MCP_BROWSER_TOOLS";
 
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
+// "1" for a model on this computer, which may read only some dozen tokens a second.
+export const T3_PI_SMALL_PROMPT_ENV = "T3_PI_SMALL_PROMPT";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
@@ -103,6 +105,9 @@ export const piMcpConfig = {
   URL_ENV: T3_MCP_URL_ENV,
   TOKEN_ENV: T3_MCP_BEARER_ENV,
   RUNTIME_MODE_ENV: T3_PI_RUNTIME_MODE_ENV,
+  SMALL_PROMPT_ENV: T3_PI_SMALL_PROMPT_ENV,
+  SMALL_PROMPT_INSTRUCTIONS:
+    "T5 Code runs this thread. Its own tools (browser preview, subagents, threads, scheduled tasks, pull requests) load through `tool_search`. Ordinary tasks need none of them.",
   EXTENSION_PATH_ENV: T3_PI_MCP_EXTENSION_PATH_ENV,
   BROWSER_TOOLS_ENV: T3_MCP_BROWSER_TOOLS_ENV,
   BROWSER_INSTRUCTIONS: T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),

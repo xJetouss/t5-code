@@ -1,21 +1,19 @@
+import { EDITORS, EditorId, REMOTE_CAPABLE_EDITOR_IDS } from "@t3tools/contracts/editor";
 import {
   ContextMenuItemSchema,
   ContextMenuSource,
   DesktopAppBrandingSchema,
-  DatabaseMigrationProgress,
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
   DesktopThemeSchema,
-  EDITORS,
-  EditorId,
   PickedThemeFileSchema,
   PickFolderOptionsSchema,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
-  REMOTE_CAPABLE_EDITOR_IDS,
   SystemSettingsPaneSchema,
   type DesktopEnvironmentBootstrap,
   type PickedThemeFile,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
+import { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 import {
   PROGRAM_ICON_EXTENSIONS,
   PROJECT_FAVICON_EXTENSIONS,
@@ -40,12 +38,18 @@ import * as DesktopCustomFrontend from "../../app/DesktopCustomFrontend.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as DesktopPrimaryPaste from "../../app/DesktopPrimaryPaste.ts";
+import {
+  describeSystemMonitorApp,
+  listSystemMonitorApps,
+  systemMonitorCommands,
+} from "../../app/systemMonitorApps.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopShellEnvironment from "../../shell/DesktopShellEnvironment.ts";
 import * as DesktopWslBackend from "../../wsl/DesktopWslBackend.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
 import * as ElectronApp from "../../electron/ElectronApp.ts";
 import * as ElectronAudio from "../../electron/ElectronAudio.ts";
+import * as ElectronClipboard from "../../electron/ElectronClipboard.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../../electron/ElectronMenu.ts";
 import * as ElectronShell from "../../electron/ElectronShell.ts";
@@ -272,12 +276,15 @@ function extractWslDistroFromEnvironmentId(envId: string): string | null {
 
 export const getLocalEnvironmentBearerToken = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_BEARER_TOKEN_CHANNEL,
-  payload: Schema.Void,
+  payload: Schema.UndefinedOr(Schema.String),
   result: Schema.String,
-  handler: Effect.fn("desktop.ipc.window.getLocalEnvironmentBearerToken")(function* () {
-    const localAuth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
-    return yield* localAuth.getBearerToken;
-  }),
+  handler: Effect.fn("desktop.ipc.window.getLocalEnvironmentBearerToken")(
+    function* (rejectedToken) {
+      const localAuth = yield* DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth;
+      if (rejectedToken !== undefined) yield* localAuth.forgetBearerToken(rejectedToken);
+      return yield* localAuth.getBearerToken;
+    },
+  ),
 });
 
 // Ask the distro: its automount root is configurable, so /mnt/<drive> is only the default.
@@ -288,10 +295,9 @@ const windowsPathToWsl = Effect.fn("desktop.ipc.window.windowsPathToWsl")(functi
   const linuxUncPath = wslUncPathToLinuxPath(windowsPath);
   if (linuxUncPath !== null) return Option.some(linuxUncPath);
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
-  return yield* wslEnvironment.windowsToWslPath(
-    extractDistroFromUncPath(windowsPath) ?? distro,
-    windowsPath,
-  );
+  return yield* wslEnvironment
+    .windowsToWslPath(extractDistroFromUncPath(windowsPath) ?? distro, windowsPath)
+    .pipe(Effect.orElseSucceed(() => Option.none<string>()));
 });
 
 // WSL-only mode runs the WSL backend as the primary instance, so a wsl:* target may not be pooled.
@@ -556,13 +562,7 @@ export const writeClipboardPng = DesktopIpc.makeIpcMethod({
   payload: Schema.Uint8Array,
   result: Schema.Void,
   handler: Effect.fn("desktop.ipc.window.writeClipboardPng")(function* (png) {
-    yield* Effect.promise(() =>
-      Electron.clipboard.write([
-        new Electron.ClipboardItem({
-          "image/png": new Blob([Uint8Array.from(png)], { type: "image/png" }),
-        }),
-      ]),
-    );
+    yield* ElectronClipboard.writeClipboardPng(png);
   }),
 });
 
@@ -585,23 +585,6 @@ export const openSystemSettings = DesktopIpc.makeIpcMethod({
   }),
 });
 
-/** T5 Code: the OS task manager, for the machine load rows. Linux tries common monitors in turn. */
-const SYSTEM_MONITOR_COMMANDS: Partial<Record<NodeJS.Platform, ReadonlyArray<readonly string[]>>> =
-  {
-    win32: [["taskmgr.exe"]],
-    darwin: [["open", "-a", "Activity Monitor"]],
-    linux: [
-      ["gnome-system-monitor"],
-      ["plasma-systemmonitor"],
-      ["ksysguard"],
-      ["xfce4-taskmanager"],
-      ["mate-system-monitor"],
-      ["omarchy-launch-tui", "btop"],
-      ["xdg-terminal-exec", "btop"],
-      ["xdg-terminal-exec", "htop"],
-    ],
-  };
-
 function launchDetached(commands: ReadonlyArray<readonly string[]>): Promise<boolean> {
   const [first, ...rest] = commands;
   if (!first) return Promise.resolve(false);
@@ -620,14 +603,137 @@ function launchDetached(commands: ReadonlyArray<readonly string[]>): Promise<boo
   });
 }
 
+/** Runs the user's own command line in their shell; `fallback` opens when it finds no such program. */
+export function launchShellCommand(
+  command: string,
+  cwd: string,
+  fallback: () => void,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = NodeChildProcess.spawn(command, {
+      shell: true,
+      cwd,
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.once("error", () => {
+      fallback();
+      resolve(false);
+    });
+    child.once("spawn", () => {
+      child.unref();
+      resolve(true);
+    });
+    // The shell itself always starts. 126 and 127 are its "cannot run" codes, 9009 is cmd's.
+    child.once("exit", (code) => {
+      if (code === 126 || code === 127 || code === 9009) fallback();
+    });
+  });
+}
+
 export const openSystemMonitor = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.OPEN_SYSTEM_MONITOR_CHANNEL,
   payload: Schema.Undefined,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.openSystemMonitor")(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
-    const commands = SYSTEM_MONITOR_COMMANDS[environment.platform] ?? [];
+    const { systemMonitor } = yield* (yield* DesktopAppSettings.DesktopAppSettings).get;
+    if (systemMonitor && "command" in systemMonitor) {
+      const automatic = yield* systemMonitorCommands(environment.platform, null);
+      return yield* Effect.promise(() =>
+        launchShellCommand(
+          systemMonitor.command,
+          environment.homeDirectory,
+          () => void launchDetached(automatic),
+        ),
+      );
+    }
+    const commands = yield* systemMonitorCommands(environment.platform, systemMonitor);
     return yield* Effect.promise(() => launchDetached(commands));
+  }),
+});
+
+const SystemMonitorAppSchema = Schema.Struct({ path: Schema.String, name: Schema.String });
+const SystemMonitorStateSchema = Schema.Struct({
+  selected: Schema.NullOr(SystemMonitorAppSchema),
+  command: Schema.NullOr(Schema.String),
+  apps: Schema.Array(SystemMonitorAppSchema),
+});
+
+const readSystemMonitorState = Effect.gen(function* () {
+  const { platform, homeDirectory } = yield* DesktopEnvironment.DesktopEnvironment;
+  const settings = yield* DesktopAppSettings.DesktopAppSettings;
+  const env = yield* HostProcess.Environment;
+  const apps = yield* listSystemMonitorApps({ platform, homeDirectory, env });
+  const { systemMonitor } = yield* settings.get;
+  return systemMonitor && "command" in systemMonitor
+    ? { selected: null, command: systemMonitor.command, apps }
+    : { selected: systemMonitor, command: null, apps };
+});
+
+export const getSystemMonitor = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.GET_SYSTEM_MONITOR_CHANNEL,
+  payload: Schema.Undefined,
+  result: SystemMonitorStateSchema,
+  handler: Effect.fn("desktop.ipc.window.getSystemMonitor")(function* () {
+    return yield* readSystemMonitorState;
+  }),
+});
+
+export const selectSystemMonitor = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SELECT_SYSTEM_MONITOR_CHANNEL,
+  payload: Schema.NullOr(Schema.String),
+  result: SystemMonitorStateSchema,
+  handler: Effect.fn("desktop.ipc.window.selectSystemMonitor")(function* (path) {
+    const state = yield* readSystemMonitorState;
+    const selected = path === null ? null : state.apps.find((app) => app.path === path);
+    if (selected === undefined) return state;
+    yield* (yield* DesktopAppSettings.DesktopAppSettings).setSystemMonitor(selected);
+    return { ...state, selected, command: null };
+  }),
+});
+
+export const setSystemMonitorCommand = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SET_SYSTEM_MONITOR_COMMAND_CHANNEL,
+  payload: Schema.String,
+  result: SystemMonitorStateSchema,
+  handler: Effect.fn("desktop.ipc.window.setSystemMonitorCommand")(function* (input) {
+    const command = input.trim();
+    yield* (yield* DesktopAppSettings.DesktopAppSettings).setSystemMonitor(
+      command === "" ? null : { command },
+    );
+    return yield* readSystemMonitorState;
+  }),
+});
+
+const SYSTEM_MONITOR_PICKER: Partial<
+  Record<NodeJS.Platform, { readonly directory?: string; readonly extensions: string[] }>
+> = {
+  win32: { extensions: ["exe"] },
+  darwin: { directory: "/Applications", extensions: ["app"] },
+  // Programs have no extension on Linux, so every file is offered.
+  linux: { directory: "/usr/share/applications", extensions: ["*"] },
+};
+
+export const pickSystemMonitor = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PICK_SYSTEM_MONITOR_CHANNEL,
+  payload: Schema.Undefined,
+  result: SystemMonitorStateSchema,
+  handler: Effect.fn("desktop.ipc.window.pickSystemMonitor")(function* () {
+    const { platform } = yield* DesktopEnvironment.DesktopEnvironment;
+    const dialog = yield* ElectronDialog.ElectronDialog;
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const picker = SYSTEM_MONITOR_PICKER[platform];
+    const [file] = yield* dialog.pickFiles({
+      owner: yield* electronWindow.focusedMainOrFirst,
+      defaultPath: Option.fromNullishOr(picker?.directory),
+      multiple: false,
+      filters: [{ name: m(msg("Programs")), extensions: picker?.extensions ?? ["*"] }],
+    });
+    const app = file === undefined ? null : yield* describeSystemMonitorApp(file);
+    if (app) yield* (yield* DesktopAppSettings.DesktopAppSettings).setSystemMonitor(app);
+    return yield* readSystemMonitorState;
   }),
 });
 
@@ -701,6 +807,18 @@ export const revealWindow = DesktopIpc.makeIpcMethod({
       return;
     }
     yield* electronWindow.reveal(window.value);
+  }),
+});
+
+export const flushLocalStorage = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.FLUSH_LOCAL_STORAGE_CHANNEL,
+  payload: Schema.Undefined,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.flushLocalStorage")(function* (_input, event) {
+    if (event === undefined) return;
+    yield* Effect.sync(() =>
+      Electron.webContents.fromId(event.sender.id)?.session.flushStorageData(),
+    );
   }),
 });
 

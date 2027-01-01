@@ -14,10 +14,9 @@ use t5_theme::Palette;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 
 use crate::text::{Fonts, Weight};
-use t5_client::markdown::{Block, Span};
 
 /// What the app asks of the platform.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     ShowKeyboard,
     HideKeyboard,
@@ -33,6 +32,10 @@ pub enum Request {
     /// Notify about questions while the app is closed; asks for the permission if needed.
     StartWatch,
     StopWatch,
+    /// Put the text on the clipboard.
+    Copy(String),
+    /// Open a web address or mail link in its app.
+    OpenLink(String),
 }
 
 /// Room taken by the status bar above and the navigation bar or keyboard below, in px.
@@ -60,12 +63,22 @@ enum Screen {
 enum Focus {
     None,
     PairField,
+    AddressField,
     Composer,
 }
 
 #[derive(Clone, Debug)]
 enum Action {
+    Copy(Rc<str>),
+    OpenLink(String),
     FocusPairField,
+    FocusAddressField,
+    /// Adds the address in the field of Settings.
+    AddTypedAddress,
+    AddAddress(String),
+    RemoveAddress(String),
+    /// Moves an address one place up.
+    RaiseAddress(String),
     Paste,
     ScanQr,
     Connect,
@@ -132,7 +145,12 @@ enum Action {
 }
 
 enum Background {
-    Paired(Result<Session, String>),
+    /// The new session and the computer's id, when it said one.
+    Paired(Result<(Session, Option<String>), String>),
+    /// The connection goes over this address now.
+    Reached(Session),
+    /// Whether an address in Settings answers.
+    Address(String, addresses::Reach),
     /// A picture for the file view: its path, then the decoded picture or why not.
     File(String, Result<Pixmap, String>),
     /// A provider logo from the web: its address, then the picture when it could be read.
@@ -175,6 +193,10 @@ struct Touch {
     last: (f32, f32),
     last_time: Instant,
     dragging: bool,
+    /// The wide table it began on and how far that scrolls.
+    table: Option<(u64, f32)>,
+    /// The touch scrolls the table, not the chat.
+    sideways: bool,
 }
 
 pub struct App {
@@ -190,6 +212,9 @@ pub struct App {
     busy: bool,
     failure: Option<String>,
     session: Option<Session>,
+    addresses: addresses::AddressState,
+    /// The connection stands.
+    online: bool,
     commands: Option<Sender<Command>>,
     /// Since when the app is off the screen; its connection closes after a while.
     hidden_since: Option<Instant>,
@@ -264,6 +289,10 @@ pub struct App {
     thinking: thinking::Thinking,
     folder_pictures: folder::FolderPictures,
     laid: laid::LaidMessages,
+    /// How far wide tables are scrolled sideways, by table.
+    table_offsets: std::collections::HashMap<u64, f32>,
+    /// The wide tables as last drawn.
+    wide_tables: Vec<markdown::WideTable>,
     background_line: background::BackgroundLine,
     question: questions::QuestionState,
     last_tick: Instant,
@@ -283,15 +312,21 @@ struct ComposerLines {
 }
 
 /// One drawn line of an answer.
+#[derive(Default)]
 struct Piece {
     height: f32,
+    /// Where the text starts.
     indent: f32,
+    /// Where the bands, icon, picture or table start: right of a quote's bar or a list's markers.
+    left: f32,
     size: f32,
     runs: Vec<Run>,
+    /// A list item's bullet, number or task box, left of the text.
+    marker: Option<String>,
     /// Code blocks: a shaded band behind the line.
     shaded: bool,
-    /// Quotes: a bar on the left.
-    quote: bool,
+    /// Quotes: a bar on the left for each, with its colour.
+    bars: Vec<(f32, u32)>,
     rule: bool,
     /// Diff lines: a coloured band behind the line.
     band: Option<u32>,
@@ -299,16 +334,24 @@ struct Piece {
     icon: Option<(&'static str, u32)>,
     /// A picture in place of text.
     picture: Option<t5_client::ImageAttachment>,
+    /// A table's row in place of text.
+    table: Option<markdown::TableRow>,
+    /// The head of a code block: its button copies this.
+    copy: Option<Rc<str>>,
 }
 
+#[derive(Default)]
 struct Run {
     text: String,
     weight: Weight,
     color: u32,
     underline: bool,
     strike: bool,
+    italic: bool,
+    /// Code in a sentence: a shaded box behind it.
+    chip: bool,
     /// A file or folder the run names (or an attached picture, as `attachment:<id>|<name>`):
-    /// tapping it opens the preview.
+    /// tapping it opens the preview. A web address opens in the browser.
     link: Option<String>,
 }
 
@@ -349,6 +392,7 @@ fn link_action(link: &str) -> Action {
         .and_then(|attached| attached.split_once('|'));
     match attached {
         Some((id, name)) => Action::OpenPicture(id.into(), name.into()),
+        None if markdown::is_web_link(link) => Action::OpenLink(link.into()),
         None => Action::OpenFile(link.into()),
     }
 }
@@ -362,6 +406,7 @@ fn worked_for(seconds: i64) -> String {
     }
 }
 
+pub(crate) mod addresses;
 mod attach;
 mod background;
 mod drafts;
@@ -371,6 +416,7 @@ mod icons;
 mod laid;
 mod logo_data;
 mod logos;
+mod markdown;
 mod pictures;
 mod plain;
 mod questions;
@@ -404,6 +450,8 @@ impl App {
             busy: false,
             failure: None,
             session: None,
+            addresses: addresses::AddressState::default(),
+            online: false,
             commands: None,
             hidden_since: None,
             background: channel(),
@@ -456,6 +504,8 @@ impl App {
             thinking: thinking::Thinking::default(),
             folder_pictures: folder::FolderPictures::default(),
             laid: laid::LaidMessages::default(),
+            table_offsets: Default::default(),
+            wide_tables: Vec::new(),
             background_line: background::BackgroundLine::default(),
             question: questions::QuestionState::default(),
             last_tick: Instant::now(),
@@ -474,6 +524,7 @@ impl App {
             .ok()
             .and_then(|text| Session::from_text(&text))
         {
+            app.load_addresses(&session);
             app.connect(session);
         }
         app
@@ -546,15 +597,31 @@ impl App {
             let _ = commands.send(Command::Disconnect);
         }
         self.client_events = None;
+        self.online = false;
     }
 
     fn link(&mut self, session: Session) {
         let (event_sender, events) = channel();
         let (commands, command_receiver) = channel();
-        let thread_session = session.clone();
+        let mut current = session.clone();
+        let addresses = self.addresses.list.clone();
+        let reached = self.background.0.clone();
         std::thread::spawn(move || {
+            // Where the connection broke soon after it began: another address goes first then.
+            let mut avoid: Option<String> = None;
             loop {
-                match t5_client::run(&thread_session, "mobile", &event_sender, &command_receiver) {
+                let known = addresses.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+                let mut lasted = false;
+                let ended = known.reach(&current, avoid.as_deref()).and_then(|session| {
+                    let _ = reached.send(Background::Reached(session.clone()));
+                    current = session;
+                    let started = Instant::now();
+                    let ended = t5_client::run(&current, "mobile", &event_sender, &command_receiver);
+                    lasted = started.elapsed() >= Duration::from_secs(20);
+                    avoid = (!lasted).then(|| current.origin.clone());
+                    ended
+                });
+                match ended {
                     Ok(Ended::Closed | Ended::SignedOut) => return,
                     Err(error) => {
                         if event_sender.send(Event::Status(error)).is_err() {
@@ -562,7 +629,10 @@ impl App {
                         }
                     }
                 }
-                std::thread::sleep(Duration::from_secs(3));
+                // A connection that stood looks for another way at once.
+                if !lasted {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
             }
         });
         self.session = Some(session);
@@ -600,7 +670,8 @@ impl App {
     pub fn tick(&mut self) -> bool {
         while let Ok(message) = self.background.1.try_recv() {
             match message {
-                Background::Paired(Ok(session)) => {
+                Background::Paired(Ok((session, id))) => {
+                    self.paired_addresses(&session.origin, id);
                     let _ = std::fs::write(self.session_file(), session.to_text());
                     self.busy = false;
                     self.pair_input.clear();
@@ -612,6 +683,12 @@ impl App {
                 Background::Paired(Err(error)) => {
                     self.busy = false;
                     self.failure = Some(error);
+                }
+                Background::Reached(session) => self.reached(session),
+                Background::Address(origin, reach) => {
+                    if let Some(shown) = self.addresses.reach.get_mut(&origin) {
+                        *shown = reach;
+                    }
                 }
                 Background::File(path, result) => self.file_loaded(path, result),
                 Background::Logo(url, pixmap) => self.logos.fetched(url, pixmap),
@@ -706,10 +783,12 @@ impl App {
     fn event(&mut self, event: Event) {
         match event {
             Event::Status(text) => {
-                self.status = text;
+                self.online = false;
+                self.status = crate::i18n::translated(&text).to_owned();
                 self.answer_failed();
             }
             Event::Connected => {
+                self.online = true;
                 self.status = t("Loading threads …").into();
                 // Provider logos and favourites, before a sheet asks for them.
                 self.request_settings();
@@ -765,7 +844,10 @@ impl App {
                 self.tabs.limits = limits;
                 self.tabs.limits_loaded = true;
             }
-            Event::Server(server) => self.tabs.server = server,
+            Event::Server(server) => {
+                self.know_computer(&server.environment_id);
+                self.tabs.server = server;
+            }
             Event::PlainChat(progress) => {
                 if let Some(error) = self.plain.progress(progress) {
                     self.failure = Some(error);
@@ -1122,7 +1204,7 @@ impl App {
                     ];
                 }
             }
-            "chat" | "chat-model" | "chat-reasoning" | "chat-mode" | "chat-usage" | "chat-context" => {
+            "chat" | "chat-markdown" | "chat-model" | "chat-reasoning" | "chat-mode" | "chat-usage" | "chat-context" => {
                 self.demo_tabs(false);
                 self.sheet = match screen {
                     "chat-model" => Some(sheets::Sheet::Model),
@@ -1149,6 +1231,13 @@ impl App {
                     ],
                     ..Chat::default()
                 });
+                if screen == "chat-markdown" && let Some(chat) = self.chat.as_mut() {
+                    let mut answer = chat.messages.pop().expect("the answer");
+                    answer.text = "# Heading 1\n\nText with **bold**, *italic*, ***both***, ~~struck~~, `code`, H<sub>2</sub>O, $E = mc^2$ and a [link](https://example.com)[^1].\n\n| Part | State | Note |\n|:--|:-:|--:|\n| Phone | **done** | 1 |\n| Desktop | `open` | a longer note that has to wrap in its cell |\n\n| File | Purpose | Changed | Reviewed | Lines |\n|---|---|---|---|--:|\n| `crates/t5-android/src/ui.rs` | Draws the chat on the phone | yesterday evening | not yet | 4091 |\n| `crates/t5-client/src/markdown.rs` | Parses answers | today | yes | 512 |\n\n- [x] Tables\n- [ ] Diagrams\n  1. nested\n\n     More of the *nested* item.\n\n> [!WARNING]\n> Look **here**:\n> - a list in a box\n\n> A quote\n>\n> > in a quote\n\n```rust\n// A comment\nfn main() {\n    let n = 42;\n    println!(\"hi {n}\");\n}\n```\n\n$$\nx = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$\n\n---\n\n[^1]: A footnote.".into();
+                    chat.messages = vec![answer];
+                    self.dirty = true;
+                    return;
+                }
                 self.composer = "Looks good".into();
                 self.demo_attachments();
                 self.focus = Focus::Composer;
@@ -1189,7 +1278,12 @@ impl App {
             && self.composer_rect.is_some_and(|rect| {
                 x >= rect.left() && x < rect.right() && y >= rect.top() && y < rect.bottom()
             });
+        let table = (self.sheet.is_none() && self.file.is_none() && !self.composer_touch)
+            .then(|| self.wide_table_at(x, y))
+            .flatten();
         self.touch = Some(Touch {
+            table,
+            sideways: false,
             started: Instant::now(),
             slider,
             start: (x, y),
@@ -1233,6 +1327,20 @@ impl App {
             self.reasoning_drag = Some(self.reasoning_ratio(x));
             self.dirty = true;
             self.touch = Some(touch);
+            return;
+        }
+        let (across, down) = ((x - touch.start.0).abs(), (y - touch.start.1).abs());
+        if !touch.dragging && touch.table.is_some() && across > slop && across > down {
+            touch.dragging = true;
+            touch.sideways = true;
+        }
+        if touch.sideways && let Some((key, max)) = touch.table {
+            let offset = self.table_offsets.entry(key).or_default();
+            *offset = (*offset - (x - touch.last.0)).clamp(0.0, max);
+            touch.last = (x, y);
+            touch.last_time = Instant::now();
+            self.touch = Some(touch);
+            self.dirty = true;
             return;
         }
         let zoomed = self.zoomed();
@@ -1337,11 +1445,22 @@ impl App {
                 self.caret = 0;
                 self.requests.push(Request::ShowKeyboard);
             }
+            Action::FocusAddressField => {
+                self.focus = Focus::AddressField;
+                self.caret = 0;
+                self.requests.push(Request::ShowKeyboard);
+            }
+            Action::AddTypedAddress => self.add_typed_address(),
+            Action::AddAddress(origin) => self.add_address(origin),
+            Action::RemoveAddress(origin) => self.remove_address(&origin),
+            Action::RaiseAddress(origin) => self.raise_address(&origin),
             Action::FocusComposer => {
                 self.focus = Focus::Composer;
                 self.chat_scroll.stick_to_bottom = true;
                 self.requests.push(Request::ShowKeyboard);
             }
+            Action::Copy(text) => self.requests.push(Request::Copy(text.to_string())),
+            Action::OpenLink(url) => self.requests.push(Request::OpenLink(url)),
             Action::Attach => self.requests.push(Request::PickFiles),
             Action::Detach(number) => self.detach(number),
             Action::PickChoice(choice) => self.pick_choice(choice),
@@ -1415,7 +1534,10 @@ impl App {
                 }
             }
             Action::StopBackground => self.stop_background(),
-            Action::SignOut => self.sign_out(),
+            Action::SignOut => {
+                self.sign_out();
+                self.forget_addresses();
+            }
             Action::OpenPlainChat(id) => self.open_plain_chat(id),
             Action::PickPlainModel(key) => {
                 self.plain.pick(&key, &self.data_dir);
@@ -1472,7 +1594,9 @@ impl App {
         self.failure = None;
         let sender = self.background.0.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(Background::Paired(Session::pair(&origin, &token)));
+            let paired = Session::pair(&origin, &token)
+                .map(|session| (session, t5_client::addresses::environment_id(&origin).ok()));
+            let _ = sender.send(Background::Paired(paired));
         });
     }
 
@@ -1649,6 +1773,7 @@ impl App {
     fn field(&mut self) -> Option<&mut String> {
         match self.focus {
             Focus::PairField => Some(&mut self.pair_input),
+            Focus::AddressField => Some(&mut self.addresses.input),
             Focus::Composer => Some(&mut self.composer),
             Focus::None => None,
         }
@@ -1658,6 +1783,7 @@ impl App {
     fn caret_start(&self) -> usize {
         let text = match self.focus {
             Focus::PairField => &self.pair_input,
+            Focus::AddressField => &self.addresses.input,
             _ => &self.composer,
         };
         let mut at = text.len().saturating_sub(self.caret);
@@ -1733,6 +1859,7 @@ impl App {
     pub fn enter(&mut self) {
         match self.focus {
             Focus::PairField => self.pair(),
+            Focus::AddressField => self.add_typed_address(),
             Focus::Composer => self.type_text("\n"),
             Focus::None => {}
         }
@@ -1744,6 +1871,7 @@ impl App {
     pub fn focused_text(&self) -> Option<(String, i32)> {
         let text = match self.focus {
             Focus::PairField => &self.pair_input,
+            Focus::AddressField => &self.addresses.input,
             Focus::Composer => &self.composer,
             Focus::None => return None,
         };
@@ -1785,6 +1913,7 @@ impl App {
     pub fn keyboard_action(&mut self) {
         match self.focus {
             Focus::PairField => self.pair(),
+            Focus::AddressField => self.add_typed_address(),
             Focus::Composer if self.plain.open => self.send_plain_chat(),
             Focus::Composer => self.send_message(),
             Focus::None => {}
@@ -1796,6 +1925,7 @@ impl App {
     pub fn paste(&mut self, text: &str) {
         match self.focus {
             Focus::Composer => self.type_text(text),
+            Focus::AddressField => self.type_text(text.trim()),
             _ => {
                 self.pair_input = text.trim().to_owned();
                 self.caret = 0;
@@ -1818,6 +1948,7 @@ impl App {
         self.reset_background_clock();
         self.hits.clear();
         self.long_hits.clear();
+        self.wide_tables.clear();
         self.reasoning_track = None;
         pixmap.fill(color(self.palette.background));
         let tabs = self.tabs_visible();
@@ -1876,57 +2007,8 @@ impl App {
         y += 24.0 * dp;
 
         let field = Rect::from_xywh(margin, y, content, 48.0 * dp).unwrap();
-        let focused = self.focus == Focus::PairField;
-        round_rect(pixmap, field, 10.0 * dp, p.card);
-        stroke_round_rect(
-            pixmap,
-            field,
-            10.0 * dp,
-            if focused { p.ring } else { p.border },
-            dp,
-        );
-        let size = 15.0 * dp;
-        // The part around the caret: what fits before it, then what still fits after it.
-        let room = content - 28.0 * dp;
-        let mut caret_offset = 0.0;
-        let (text, text_color) = if self.pair_input.is_empty() {
-            (FIELD_PLACEHOLDER.to_owned(), p.muted_foreground)
-        } else {
-            let at = if focused { self.caret_start() } else { self.pair_input.len() };
-            let mut text = self.tail_to_fit(&self.pair_input[..at], size, room);
-            caret_offset = self.fonts.width(&text, size, Weight::Regular);
-            let mut used = caret_offset;
-            for ch in self.pair_input[at..].chars() {
-                used += self.fonts.width(ch.encode_utf8(&mut [0; 4]), size, Weight::Regular);
-                if used > room {
-                    break;
-                }
-                text.push(ch);
-            }
-            (text, p.foreground)
-        };
-        let baseline = y + 24.0 * dp + self.fonts.ascent(size) / 2.0 - 2.0 * dp;
-        self.fonts.draw(
-            pixmap,
-            &text,
-            margin + 14.0 * dp,
-            baseline,
-            size,
-            Weight::Regular,
-            text_color,
-        );
-        if focused {
-            let caret_x = margin + 14.0 * dp + caret_offset;
-            fill_rect(
-                pixmap,
-                caret_x,
-                y + 13.0 * dp,
-                1.5 * dp,
-                22.0 * dp,
-                p.foreground,
-            );
-        }
-        self.hits.push((field, Action::FocusPairField));
+        let input = self.pair_input.clone();
+        self.text_field(pixmap, field, &input, FIELD_PLACEHOLDER, Focus::PairField, Action::FocusPairField);
         y += 64.0 * dp;
 
         let half = (content - 12.0 * dp) / 2.0;
@@ -2096,6 +2178,51 @@ impl App {
         self.hits.push((rect, action));
     }
 
+    /// A field of one line that shows `value` around the caret while it has `focus`.
+    #[allow(clippy::too_many_arguments)]
+    fn text_field(
+        &mut self,
+        pixmap: &mut Pixmap,
+        field: Rect,
+        value: &str,
+        placeholder: &str,
+        focus: Focus,
+        action: Action,
+    ) {
+        let dp = self.dp;
+        let p = self.palette;
+        let focused = self.focus == focus;
+        round_rect(pixmap, field, 10.0 * dp, p.card);
+        stroke_round_rect(pixmap, field, 10.0 * dp, if focused { p.ring } else { p.border }, dp);
+        let size = 15.0 * dp;
+        // The part around the caret: what fits before it, then what still fits after it.
+        let room = field.width() - 28.0 * dp;
+        let mut caret_offset = 0.0;
+        let (text, text_color) = if value.is_empty() {
+            (self.fonts.ellipsize(placeholder, size, Weight::Regular, room), p.muted_foreground)
+        } else {
+            let at = if focused { self.caret_start() } else { value.len() };
+            let mut text = self.tail_to_fit(&value[..at], size, room);
+            caret_offset = self.fonts.width(&text, size, Weight::Regular);
+            let mut used = caret_offset;
+            for ch in value[at..].chars() {
+                used += self.fonts.width(ch.encode_utf8(&mut [0; 4]), size, Weight::Regular);
+                if used > room {
+                    break;
+                }
+                text.push(ch);
+            }
+            (text, p.foreground)
+        };
+        let left = field.left() + 14.0 * dp;
+        let baseline = field.top() + 24.0 * dp + self.fonts.ascent(size) / 2.0 - 2.0 * dp;
+        self.fonts.draw(pixmap, &text, left, baseline, size, Weight::Regular, text_color);
+        if focused {
+            fill_rect(pixmap, left + caret_offset, field.top() + 13.0 * dp, 1.5 * dp, 22.0 * dp, p.foreground);
+        }
+        self.hits.push((field, action));
+    }
+
     /// Wrapped text from `y` (its top); returns the y below it.
     #[allow(clippy::too_many_arguments)]
     fn paragraph(
@@ -2211,294 +2338,6 @@ impl App {
         top + height
     }
 
-    /// A word wider than the line (a long path) in parts that fit; other words as they are.
-    fn break_word<'a>(&self, word: &'a str, size: f32, weight: Weight, max_width: f32) -> Vec<&'a str> {
-        if self.fonts.width(word, size, weight) <= max_width {
-            return vec![word];
-        }
-        let mut parts = Vec::new();
-        let (mut start, mut width) = (0, 0.0);
-        for (at, ch) in word.char_indices() {
-            let advance = self.fonts.width(&word[at..at + ch.len_utf8()], size, weight);
-            if width + advance > max_width && at > start {
-                parts.push(&word[start..at]);
-                (start, width) = (at, 0.0);
-            }
-            width += advance;
-        }
-        parts.push(&word[start..]);
-        parts
-    }
-
-    /// Breaks styled spans into lines of runs no wider than `max_width`.
-    fn wrap_spans(
-        &self,
-        spans: &[Span],
-        size: f32,
-        max_width: f32,
-        base: Weight,
-        color: u32,
-    ) -> Vec<Vec<Run>> {
-        let p = self.palette;
-        let mut lines: Vec<Vec<Run>> = vec![Vec::new()];
-        let mut width = 0.0;
-        for span in spans {
-            let weight = if span.code {
-                Weight::Mono
-            } else if span.bold {
-                Weight::Bold
-            } else {
-                base
-            };
-            // Links and code spans that name a local file open it when tapped.
-            let link = if self.plain.open {
-                None
-            } else if let Some(target) = &span.link {
-                if target.starts_with(t5_client::markdown::ATTACHMENT_LINK) {
-                    Some(format!("{target}|{}", span.text))
-                } else {
-                    files::link_target(target)
-                }
-            } else if span.code {
-                files::path_target(&span.text)
-            } else {
-                None
-            };
-            let underline = span.link.is_some() || link.is_some();
-            let run_color = if underline {
-                p.primary
-            } else if span.code {
-                p.foreground
-            } else {
-                color
-            };
-            let run_size = if span.code { size * 0.9 } else { size };
-            for (index, part) in span.text.split('\n').enumerate() {
-                if index > 0 {
-                    lines.push(Vec::new());
-                    width = 0.0;
-                }
-                for word in part
-                    .split_inclusive(' ')
-                    .flat_map(|word| self.break_word(word, run_size, weight, max_width))
-                {
-                    let word_width = self.fonts.width(word, run_size, weight);
-                    if width + word_width > max_width && width > 0.0 {
-                        lines.push(Vec::new());
-                        width = 0.0;
-                    }
-                    let line = lines.last_mut().expect("a line");
-                    match line.last_mut() {
-                        Some(last)
-                            if last.weight == weight
-                                && last.color == run_color
-                                && last.underline == underline
-                                && last.link == link
-                                && last.strike == span.strike =>
-                        {
-                            last.text.push_str(word)
-                        }
-                        _ => line.push(Run {
-                            text: word.to_owned(),
-                            weight,
-                            color: run_color,
-                            underline,
-                            strike: span.strike,
-                            link: link.clone(),
-                        }),
-                    }
-                    width += word_width;
-                }
-            }
-        }
-        lines
-    }
-
-    fn layout_markdown(&self, blocks: &[Block], width: f32) -> Vec<Piece> {
-        let dp = self.dp;
-        let p = self.palette;
-        let body = 15.0 * dp;
-        let mut pieces = Vec::new();
-        let text_piece = |runs: Vec<Run>, size: f32, indent: f32| Piece {
-            height: self.fonts.line_height(size) + 2.0 * dp,
-            indent,
-            size,
-            runs,
-            shaded: false,
-            quote: false,
-            rule: false,
-            band: None,
-            icon: None,
-            picture: None,
-        };
-        let gap = |height: f32| Piece {
-            height,
-            indent: 0.0,
-            size: body,
-            runs: Vec::new(),
-            shaded: false,
-            quote: false,
-            rule: false,
-            band: None,
-            icon: None,
-            picture: None,
-        };
-        for (index, block) in blocks.iter().enumerate() {
-            if index > 0 {
-                let list_after_list = matches!(block, Block::ListItem { .. })
-                    && matches!(blocks[index - 1], Block::ListItem { .. });
-                pieces.push(gap(if list_after_list { 2.0 * dp } else { 10.0 * dp }));
-            }
-            match block {
-                Block::Paragraph(spans) => {
-                    for runs in self.wrap_spans(spans, body, width, Weight::Regular, p.foreground) {
-                        pieces.push(text_piece(runs, body, 0.0));
-                    }
-                }
-                Block::Heading(level, spans) => {
-                    let size = match level {
-                        1 => 20.0,
-                        2 => 18.0,
-                        _ => 16.0,
-                    } * dp;
-                    for runs in self.wrap_spans(spans, size, width, Weight::Bold, p.foreground) {
-                        pieces.push(text_piece(runs, size, 0.0));
-                    }
-                }
-                Block::ListItem {
-                    marker,
-                    depth,
-                    spans,
-                } => {
-                    let indent = (*depth as f32 * 18.0 + 20.0) * dp;
-                    let mut lines =
-                        self.wrap_spans(spans, body, width - indent, Weight::Regular, p.foreground);
-                    if lines.is_empty() {
-                        lines.push(Vec::new());
-                    }
-                    for (line_index, runs) in lines.into_iter().enumerate() {
-                        let mut piece = text_piece(runs, body, indent);
-                        if line_index == 0 {
-                            // The marker hangs left of the text.
-                            let marker_width = self.fonts.width(marker, body, Weight::Regular);
-                            piece.runs.insert(
-                                0,
-                                Run {
-                                    text: marker.clone(),
-                                    weight: Weight::Regular,
-                                    color: p.muted_foreground,
-                                    underline: false,
-                                    strike: false,
-                                    link: None,
-                                },
-                            );
-                            piece.indent = indent - marker_width - 6.0 * dp;
-                            // Keep the text where it would be without the marker.
-                            piece.runs[0].text.push(' ');
-                        }
-                        pieces.push(piece);
-                    }
-                }
-                Block::Quote(spans) => {
-                    for runs in self.wrap_spans(
-                        spans,
-                        body,
-                        width - 16.0 * dp,
-                        Weight::Regular,
-                        p.muted_foreground,
-                    ) {
-                        let mut piece = text_piece(runs, body, 14.0 * dp);
-                        piece.quote = true;
-                        pieces.push(piece);
-                    }
-                }
-                Block::Code { text, .. } => {
-                    let size = 13.0 * dp;
-                    pieces.push(Piece {
-                        shaded: true,
-                        ..gap(8.0 * dp)
-                    });
-                    for line in text.split('\n') {
-                        // Long code lines wrap at the band's edge.
-                        for wrapped in self.fonts.wrap(line, size, Weight::Mono, width - 24.0 * dp)
-                        {
-                            let mut piece = text_piece(
-                                vec![Run {
-                                    text: wrapped,
-                                    weight: Weight::Mono,
-                                    color: p.foreground,
-                                    underline: false,
-                                    strike: false,
-                                    link: None,
-                                }],
-                                size,
-                                12.0 * dp,
-                            );
-                            piece.shaded = true;
-                            pieces.push(piece);
-                        }
-                    }
-                    pieces.push(Piece {
-                        shaded: true,
-                        ..gap(8.0 * dp)
-                    });
-                }
-                Block::Image { alt, url } => {
-                    if let Some(picture) = self.chat_picture(alt, url) {
-                        let (_, shown_height) = self.picture_size(&picture.id, width);
-                        pieces.push(Piece {
-                            picture: Some(picture),
-                            ..gap(shown_height + 6.0 * dp)
-                        });
-                    }
-                    let name = Span {
-                        text: alt.clone(),
-                        link: Some(url.clone()),
-                        ..Span::default()
-                    };
-                    let size = 13.0 * dp;
-                    let room = width - STEP_INDENT * dp;
-                    for (index, runs) in self
-                        .wrap_spans(&[name], size, room, Weight::Regular, p.foreground)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        let mut piece = text_piece(runs, size, STEP_INDENT * dp);
-                        piece.icon = (index == 0).then_some(("image", p.muted_foreground));
-                        pieces.push(piece);
-                    }
-                }
-                Block::Rule => pieces.push(Piece {
-                    rule: true,
-                    ..gap(12.0 * dp)
-                }),
-                Block::Table(rows) => {
-                    for (row_index, row) in rows.iter().enumerate() {
-                        let mut spans = Vec::new();
-                        for (cell_index, cell) in row.iter().enumerate() {
-                            if cell_index > 0 {
-                                spans.push(Span {
-                                    text: "  │  ".into(),
-                                    ..Span::default()
-                                });
-                            }
-                            spans.extend(cell.iter().cloned().map(|span| Span {
-                                bold: span.bold || row_index == 0,
-                                ..span
-                            }));
-                        }
-                        for runs in
-                            self.wrap_spans(&spans, 14.0 * dp, width, Weight::Regular, p.foreground)
-                        {
-                            pieces.push(text_piece(runs, 14.0 * dp, 0.0));
-                        }
-                    }
-                }
-            }
-        }
-        pieces
-    }
-
     /// A message as a block; an edited file's row opens the file when tapped.
     fn lay_message(
         &mut self,
@@ -2552,15 +2391,9 @@ impl App {
                 .into_iter()
                 .map(|runs| Piece {
                     height: line_height,
-                    indent: 0.0,
                     size,
                     runs,
-                    shaded: false,
-                    quote: false,
-                    rule: false,
-                    band: None,
-                    icon: None,
-                    picture: None,
+                    ..Piece::default()
                 })
                 .collect();
             let height = lines.len() as f32 * line_height + 20.0 * dp;
@@ -2572,22 +2405,20 @@ impl App {
         } else if message.role == "reasoning" {
             // The model's thinking: greyed, so it reads apart from answers.
             let parsed = t5_client::markdown::parse(text);
-            let mut pieces = self.layout_markdown(&parsed, content_width - STEP_INDENT * dp);
-            if let Some(first) = pieces.first_mut() {
-                first.icon = Some(("brain", p.muted_foreground));
-            }
+            let mut pieces = self.layout_markdown(&parsed, content_width - STEP_INDENT * dp, false);
             for piece in &mut pieces {
                 piece.shaded = false;
-                piece.indent += STEP_INDENT * dp;
-                for run in &mut piece.runs {
-                    run.color = p.muted_foreground;
-                }
+                piece.shift(STEP_INDENT * dp);
+                piece.recolor(p.muted_foreground);
             }
+            // Its own line without height, so it stands left of whatever comes first.
+            let brain = Piece { size: 15.0 * dp, icon: Some(("brain", p.muted_foreground)), ..Piece::default() };
+            pieces.insert(0, brain);
             let height = pieces.iter().map(|piece| piece.height).sum();
             blocks.push((Laid::Answer(pieces), height, None));
         } else {
             let parsed = t5_client::markdown::parse(text);
-            let pieces = self.layout_markdown(&parsed, content_width);
+            let pieces = self.layout_markdown(&parsed, content_width, true);
             let height = pieces.iter().map(|piece| piece.height).sum();
             blocks.push((Laid::Answer(pieces), height, None));
         }
@@ -2609,9 +2440,7 @@ impl App {
             text,
             weight: Weight::Regular,
             color: p.muted_foreground,
-            underline: false,
-            strike: false,
-            link: None,
+            ..Run::default()
         };
         let piece = Piece {
             height: self.fonts.line_height(size) + 12.0 * dp,
@@ -2626,12 +2455,7 @@ impl App {
                     "  ›".into()
                 }),
             ],
-            shaded: false,
-            quote: false,
-            rule: false,
-            band: None,
-            icon: None,
-            picture: None,
+            ..Piece::default()
         };
         let height = piece.height;
         (
@@ -2651,21 +2475,14 @@ impl App {
             text,
             weight,
             color,
-            underline: false,
-            strike: false,
-            link: None,
+            ..Run::default()
         };
         let line = |runs: Vec<Run>, size: f32| Piece {
             height: self.fonts.line_height(size) + 4.0 * dp,
             indent: 0.0,
             size,
             runs,
-            shaded: false,
-            quote: false,
-            rule: false,
-            band: None,
-            icon: None,
-            picture: None,
+            ..Piece::default()
         };
         // The step's own icon, as on the desktop: red when it failed, bright while it runs.
         let tone = if tool.failed() {
@@ -2817,61 +2634,6 @@ impl App {
         pieces
     }
 
-    fn draw_piece(&mut self, pixmap: &mut Pixmap, piece: &Piece, x: f32, top: f32, width: f32) {
-        let dp = self.dp;
-        let p = self.palette;
-        if piece.shaded {
-            fill_rect(pixmap, x, top, width, piece.height, p.muted);
-        }
-        if let Some(band) = piece.band {
-            fill_rect(pixmap, x, top, width, piece.height, band);
-        }
-        if piece.rule {
-            fill_rect(pixmap, x, top + piece.height / 2.0, width, dp, p.border);
-        }
-        if piece.quote {
-            fill_rect(pixmap, x, top, 3.0 * dp, piece.height, p.border);
-        }
-        if let Some(picture) = &piece.picture {
-            self.draw_chat_picture(pixmap, picture, x, top, width);
-        }
-        let baseline = top + self.fonts.ascent(piece.size) + dp;
-        if let Some((icon, tone)) = piece.icon {
-            let cy = baseline - self.fonts.ascent(piece.size) * 0.36;
-            self.draw_step_icon(pixmap, icon, x + 8.0 * dp, cy, 16.0 * dp, tone);
-        }
-        let mut pen = x + piece.indent;
-        for run in &piece.runs {
-            let size = if run.weight == Weight::Mono && !piece.shaded {
-                piece.size * 0.9
-            } else {
-                piece.size
-            };
-            let drawn = self.fonts.draw(
-                pixmap, &run.text, pen, baseline, size, run.weight, run.color,
-            );
-            if run.underline {
-                fill_rect(pixmap, pen, baseline + 2.0 * dp, drawn, dp, run.color);
-            }
-            if let Some(path) = &run.link
-                && let Some(rect) = Rect::from_xywh(pen - 4.0 * dp, top, drawn + 8.0 * dp, piece.height)
-            {
-                self.hits.push((rect, link_action(path)));
-            }
-            if run.strike {
-                fill_rect(
-                    pixmap,
-                    pen,
-                    baseline - piece.size * 0.3,
-                    drawn,
-                    dp,
-                    run.color,
-                );
-            }
-            pen += drawn;
-        }
-    }
-
     fn host_text(&self) -> String {
         let Some(host) = self.host else {
             return String::new();
@@ -2909,8 +2671,7 @@ impl App {
             Settled(usize),
         }
         // As the desktop sidebar: unsent prompts on top, then each project with its threads.
-        // Subagents and side chats stay out; threads that are done (settled by hand, or idle,
-        // seen and quiet for three hours) go to Settled at the end.
+        // Subagents and side chats stay out; settled and snoozed threads go to Settled at the end.
         let now = now_seconds();
         let open = self.open_thread.clone();
         let is_settled = |thread: &t5_client::ThreadSummary| {

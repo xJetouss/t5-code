@@ -307,6 +307,14 @@ pub(super) fn chevron(pixmap: &mut Pixmap, cx: f32, cy: f32, dp: f32, rgba: u32,
     pen.draw(pixmap, rgba, dp);
 }
 
+/// lucide "arrow-up".
+pub(super) fn arrow_up(pixmap: &mut Pixmap, cx: f32, cy: f32, dp: f32, rgba: u32) {
+    let mut pen = Pen::new(cx, cy, dp);
+    pen.m(5.0, 12.0).l(12.0, 5.0).l(19.0, 12.0);
+    pen.m(12.0, 19.0).l(12.0, 5.0);
+    pen.draw(pixmap, rgba, dp);
+}
+
 pub(super) fn plus(pixmap: &mut Pixmap, cx: f32, cy: f32, dp: f32, rgba: u32) {
     let mut pen = Pen::new(cx, cy, dp);
     pen.m(5.0, 12.0).l(19.0, 12.0);

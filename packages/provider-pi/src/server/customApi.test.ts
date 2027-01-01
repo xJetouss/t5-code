@@ -12,6 +12,7 @@ import { PiSettings } from "../settings.ts";
 
 const decodePiSettings = Schema.decodeSync(PiSettings);
 
+import { piModelCapabilities } from "./modelCapabilities.ts";
 import {
   normalizeCustomApiBaseUrl,
   CUSTOM_API_KEY_ENV,
@@ -43,6 +44,73 @@ describe("Pi custom API", () => {
       "https://api.groq.com/openai/v1",
     );
   });
+  it.effect("offers only the Cloudflare Workers AI models the account can call", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const agentDir = yield* fileSystem.makeTempDirectoryScoped();
+      const base = "https://api.cloudflare.com/client/v4/accounts/acc123/ai";
+      const config = decodePiSettings({
+        customProviderBaseUrl: `${base}/v1`,
+        customProviderApiKey: "cf-key",
+      });
+      const statuses: Record<string, number> = {
+        "@cf/openai/gpt-oss-120b": 200,
+        "@cf/zai-org/glm-5.3": 403,
+        "@cf/cloudflare/clef": 400,
+        "@cf/openai/gpt-oss-20b": 429,
+      };
+      const listings: Array<string> = [];
+      const tested: Array<string> = [];
+      const client = HttpClient.make((request) => {
+        assert.equal(request.headers.authorization, "Bearer cf-key");
+        const answer = (body: unknown, status: number) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(request, new Response(JSON.stringify(body), { status })),
+          );
+        if (request.method === "GET") {
+          listings.push(request.url);
+          const result = Object.keys(statuses).map((name) => ({
+            name,
+            properties: [{ property_id: "context_window", value: 128000 }],
+          }));
+          return answer({ success: true, result }, 200);
+        }
+        assert.equal(request.url, `${base}/v1/chat/completions`);
+        assert.equal(request.body._tag, "Uint8Array");
+        const body = JSON.parse(
+          new TextDecoder().decode((request.body as { readonly body: Uint8Array }).body),
+        );
+        assert.lengthOf(body.tools, 1);
+        tested.push(body.model);
+        return answer({}, statuses[body.model]!);
+      });
+      const sync = Effect.gen(function* () {
+        const failure = yield* syncCustomApiModels({ agentDir, config }).pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+        );
+        assert.isUndefined(failure);
+        const written = JSON.parse(
+          yield* fileSystem.readFileString(path.join(agentDir, "models.json")),
+        );
+        return written.providers[CUSTOM_API_PROVIDER].models.map(
+          (model: { readonly id: string }) => model.id,
+        );
+      });
+
+      // Refused models go; one that is only rate limited stays.
+      const usable = ["@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b"];
+      assert.deepEqual(yield* sync, usable);
+      assert.equal(listings[0], `${base}/models/search?task=Text%20Generation&per_page=500`);
+      assert.sameMembers(tested, Object.keys(statuses));
+
+      // The same day only the model without a clear answer is tried again.
+      tested.length = 0;
+      assert.deepEqual(yield* sync, usable);
+      assert.deepEqual(tested, ["@cf/openai/gpt-oss-20b"]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it("writes the key reference each CLI resolves from the environment", () => {
     const pi = customApiModelsFile({
       ohMyPi: false,
@@ -95,6 +163,58 @@ describe("Pi custom API", () => {
       contextWindow: 32768,
     });
     assert.deepEqual(customApiModelEntry("deepseek-r1"), { id: "deepseek-r1", reasoning: true });
+  });
+
+  it("offers image input only where the listing names it", () => {
+    const details = parseModelDetails({
+      data: [
+        { id: "sees", architecture: { input_modalities: ["text", "image"] } },
+        { id: "blind", architecture: { input_modalities: ["text"] } },
+      ],
+    });
+    assert.deepEqual(customApiModelEntry("sees", details.get("sees")).input, ["text", "image"]);
+    assert.isUndefined(customApiModelEntry("blind", details.get("blind")).input);
+  });
+
+  it("gives Pi a local model's own thinking levels, a plain switch as off and on", () => {
+    const details = parseModelDetails({
+      data: [
+        {
+          id: "levels",
+          reasoning_levels: ["off", "low", "high", "xhigh"],
+          reasoning_default: "high",
+        },
+        { id: "switch", reasoning_levels: ["off", "on"], reasoning_default: "off" },
+        { id: "none", reasoning_levels: [] },
+      ],
+    });
+    assert.deepEqual(customApiModelEntry("levels", details.get("levels")).thinkingLevelMap, {
+      off: "off",
+      minimal: null,
+      low: "low",
+      medium: null,
+      high: "default:high",
+      xhigh: "xhigh",
+      max: null,
+    });
+    const onOff = customApiModelEntry("switch", details.get("switch"));
+    assert.deepEqual(
+      Object.entries(onOff.thinkingLevelMap ?? {}).filter(([, value]) => value !== null),
+      [
+        ["off", "default:off"],
+        ["high", "on"],
+      ],
+    );
+    assert.deepEqual(
+      piModelCapabilities({ provider: "t5custom", ...onOff }, "medium")
+        .optionDescriptors?.flatMap((option) => (option.type === "select" ? option.options : []))
+        .map((choice) => [choice.label, choice.isDefault]),
+      [
+        ["Off", true],
+        ["On", undefined],
+      ],
+    );
+    assert.deepEqual(customApiModelEntry("none", details.get("none")), { id: "none" });
   });
 
   it("reads OpenAI-style and bare model listings", () => {

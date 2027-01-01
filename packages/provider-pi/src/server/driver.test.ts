@@ -1,7 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { AUTO_MODE_BASE_URL } from "@t3tools/shared/autoMode";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -270,6 +272,31 @@ it.layer(layerTest)("PiDriver custom API", (it) => {
       const models = yield* fileSystem.readFileString(path.join(agentDir, "models.yml"));
       assert.notInclude(models, "sk-test");
       assert.include(models, '"id": "m1"');
+    }),
+  );
+
+  it.effect("shows a routing model under its own name", () =>
+    Effect.gen(function* () {
+      const { spawner } = yield* makePiSpawner({
+        models: [{ provider: "t5custom", id: "auto", name: "auto" }],
+      });
+      const instance = yield* create({ customProviderBaseUrl: AUTO_MODE_BASE_URL }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response('{"data":[{"id":"auto"}]}')),
+            ),
+          ),
+        ),
+      );
+      yield* instance.snapshot.refresh;
+      const { models } = yield* instance.snapshot.getSnapshot;
+      assert.deepEqual(
+        models.map((model) => model.name),
+        ["My Pi"],
+      );
     }),
   );
 });

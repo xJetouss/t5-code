@@ -1,6 +1,6 @@
 // T5 Code: shares the Chats tab's saved conversations with the phone through the server's
 // `plainChats` store. Temporary chats stay on this device. The newer copy of a chat wins.
-import type { SyncedPlainChat } from "@t3tools/contracts";
+import type { SyncedPlainChat } from "@t3tools/contracts/composerDrafts";
 
 import { type ChatMessage, type PlainChat, usePlainChats } from "./plainChatsStore";
 
@@ -21,12 +21,21 @@ function isMessage(value: unknown): value is ChatMessage {
   );
 }
 
-function fromRemote(remote: SyncedPlainChat): PlainChat {
+/** Images stay on this device: every client asks for all chats every few seconds. */
+const withoutImages = (message: ChatMessage): ChatMessage =>
+  message.images?.length ? { ...message, images: [] } : message;
+
+function fromRemote(remote: SyncedPlainChat, mine: PlainChat | undefined): PlainChat {
   return {
     id: remote.id,
     title: remote.title,
     targetKey: remote.targetKey ?? null,
-    messages: remote.messages.filter(isMessage),
+    messages: remote.messages.filter(isMessage).map((message, index) => {
+      const own = mine?.messages[index];
+      return own?.images?.length && own.role === message.role && own.content === message.content
+        ? { ...message, images: own.images }
+        : message;
+    }),
     updatedAt: remote.updatedAt,
   };
 }
@@ -51,7 +60,7 @@ export function startPlainChatSync(port: PlainChatSyncPort, now: () => number): 
         id: chat.id,
         title: chat.title,
         targetKey: chat.targetKey,
-        messages: chat.messages,
+        messages: chat.messages.map(withoutImages),
         updatedAt: chat.updatedAt,
       });
       if (stored && stored.updatedAt > chat.updatedAt) apply(stored);
@@ -81,7 +90,7 @@ export function startPlainChatSync(port: PlainChatSyncPort, now: () => number): 
     }
     if (mine && mine.updatedAt >= remote.updatedAt) return;
     synced.set(remote.id, remote.updatedAt);
-    store.applyRemote(fromRemote(remote));
+    store.applyRemote(fromRemote(remote, mine));
   }
 
   const poll = async () => {

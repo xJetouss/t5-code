@@ -1,11 +1,10 @@
-import {
-  OrchestrationV2UserInputQuestion,
-  RuntimeRequestId,
-  ThreadId,
-  type BackgroundPolicySnapshot,
-  type QuestionAlert,
-  type QuestionAlerts,
-} from "@t3tools/contracts";
+import type {
+  BackgroundPolicySnapshot,
+  QuestionAlert,
+  QuestionAlerts,
+} from "@t3tools/contracts/background";
+import { RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";

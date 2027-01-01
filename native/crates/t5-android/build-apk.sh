@@ -9,6 +9,11 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 native="$(cd "$here/../.." && pwd)"
 out="${1:-$native/target/T5-Code-android.apk}"
+# On Linux: SDK in ~/Android/Sdk, JDK in ~/Android/jdk.
+if [[ "$(uname -s)" == "Linux" ]]; then
+  export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+  [[ -x "$HOME/Android/jdk/bin/javac" ]] && export JAVA_HOME="$HOME/Android/jdk" PATH="$HOME/Android/jdk/bin:$PATH"
+fi
 sdk="${ANDROID_HOME:-${LOCALAPPDATA:-$HOME/AppData/Local}/Android/Sdk}"
 sdk="${sdk//\\//}"
 ndk="$(ls -d "$sdk"/ndk/* | sort -V | tail -1)"

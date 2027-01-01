@@ -1,7 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
-import type { ContextMenuSource } from "@t3tools/contracts";
+import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import { ChevronDownIcon, FolderIcon, FolderOpenIcon, PinIcon, PlusIcon } from "lucide-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -143,9 +143,15 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
       >
         {folderIcons ? (
           collapsed ? (
-            <FolderIcon className="pointer-events-none size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <FolderIcon
+              className="pointer-events-none size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
           ) : (
-            <FolderOpenIcon className="pointer-events-none size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <FolderOpenIcon
+              className="pointer-events-none size-4 shrink-0 text-muted-foreground"
+              aria-hidden
+            />
           )
         ) : (
           <ProjectFavicon

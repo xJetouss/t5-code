@@ -1,7 +1,7 @@
 // T5 Code: benchmark scores of open-weight models (and the three best closed ones, for scale), as
 // Artificial Analysis publishes them on its model pages. Only published numbers: a missing score
 // stays missing. The T5 score folds them into one number; see `t5Score`.
-import type { LocalCatalogModel, LocalHardware } from "@t3tools/contracts";
+import type { LocalCatalogModel, LocalHardware } from "@t3tools/contracts/localModels";
 
 export const BENCHMARKS_SOURCE_URL = "https://artificialanalysis.ai/models/open-source";
 /** When these numbers were read from Artificial Analysis. */

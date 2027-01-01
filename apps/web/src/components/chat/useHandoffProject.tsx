@@ -1,14 +1,12 @@
-import type {
-  EnvironmentId,
-  ProjectId,
-  ScopedThreadRef,
-  ThreadHandoffProjectChoice,
-} from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadHandoffProjectChoice } from "@t3tools/contracts/rpc";
+import { useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { useAddProjectTargets } from "~/hooks/useAddProjectTargets";
 import { useLogicalProjectEnvironments } from "~/hooks/useLogicalProjectEnvironments";
+import { ensureProjectOnMachine } from "~/lib/projectTransfer";
 import { useProject, useProjects, useThreadWorkspace } from "~/state/entities";
 import { openAddProjectToMachine } from "../AddProjectToMachineDialog";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -21,6 +19,7 @@ export function useHandoffProject(
   projectChoices?: ReadonlyArray<ThreadHandoffProjectChoice>,
 ) {
   const gt = useGT();
+  const m = useMessages();
   const workspace = useThreadWorkspace(threadRef);
   const source = useProject(
     workspace ? { environmentId: threadRef.environmentId, projectId: workspace.projectId } : null,
@@ -48,18 +47,34 @@ export function useHandoffProject(
       (candidate) => picked?.environmentId === targetId && picked?.projectId === candidate.id,
     ) ?? (matches.length === 1 ? matches[0] : undefined);
 
+  const cloneTarget = cloneTargets.find((target) => target.environmentId === targetId);
   const clone =
     needsProject &&
     project === undefined &&
     source !== null &&
-    cloneTargets.some((target) => target.environmentId === targetId) &&
+    cloneTarget !== undefined &&
     targetId !== undefined
-      ? (onReady: (projectId: ProjectId) => void) =>
+      ? (onReady: (projectId: ProjectId) => void) => {
+          if (cloneTarget.transfer) {
+            void ensureProjectOnMachine(
+              {
+                source: { projectId: source.id, environmentId: source.environmentId },
+                target: { environmentId: targetId, projectId: null },
+                title: source.title,
+                machine: cloneTarget.label,
+              },
+              m,
+            ).then((projectId) => {
+              if (projectId !== null) onReady(projectId);
+            });
+            return;
+          }
           openAddProjectToMachine({
             projectRef: { projectId: source.id, environmentId: source.environmentId },
             targetEnvironmentId: targetId,
             onReady: (target) => onReady(target.projectId),
-          })
+          });
+        }
       : undefined;
 
   return {

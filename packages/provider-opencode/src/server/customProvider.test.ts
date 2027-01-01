@@ -10,6 +10,8 @@ import { OpenCodeSettings } from "../settings.ts";
 import {
   creditsFreeOnly,
   customProviderConfigContent,
+  type CustomProviderCheck,
+  withOwnThinkingLevels,
   customProviderUsageLimits,
   parseCredits,
   parseModels,
@@ -215,6 +217,80 @@ describe("custom provider", () => {
       ["allam-2-7b", "ready", false],
       ["meta-llama/llama-prompt-guard-2-22m", "notChat", false],
       ["x/y", "ready", true],
+    ]);
+  });
+
+  it("lets OpenCode send images only to models whose listing takes them", () => {
+    const models = parseModels(
+      {
+        data: [
+          { id: "sees", architecture: { input_modalities: ["text", "image"] } },
+          { id: "blind", architecture: { input_modalities: ["text"] } },
+        ],
+      },
+      false,
+    );
+    const config = JSON.parse(
+      customProviderConfigContent({ name: "Local", baseUrl: "http://127.0.0.1:1/v1", models }),
+    ) as { provider: Record<string, { models: Record<string, { modalities?: unknown }> }> };
+    const [provider] = Object.values(config.provider);
+    expect(provider?.models.sees?.modalities).toEqual({
+      input: ["text", "image"],
+      output: ["text"],
+    });
+    expect(provider?.models.blind?.modalities).toBeUndefined();
+  });
+
+  it("gives OpenCode a local model's own thinking levels instead of its low, medium, high", () => {
+    const models = parseModels(
+      { data: [{ id: "switch", context_length: 32768, reasoning_levels: ["off", "on"] }] },
+      false,
+    );
+    const config = JSON.parse(
+      customProviderConfigContent({ name: "Local", baseUrl: "http://127.0.0.1:1/v1", models }),
+    ) as { provider: Record<string, { models: Record<string, { variants?: unknown }> }> };
+    expect(Object.values(config.provider)[0]?.models.switch?.variants).toEqual({
+      low: { disabled: true },
+      medium: { disabled: true },
+      high: { disabled: true },
+      off: { reasoningEffort: "off" },
+      on: { reasoningEffort: "on" },
+    });
+  });
+
+  it("hides the levels OpenCode adds to a local model that does not have them", () => {
+    const check = {
+      models: parseModels(
+        { data: [{ id: "switch", context_length: 32768, reasoning_levels: ["off", "on"] }] },
+        false,
+      ),
+    } as unknown as CustomProviderCheck;
+    const choice = (id: string) => ({ id, label: id });
+    const [model] = withOwnThinkingLevels(
+      [
+        {
+          slug: "t3custom/switch",
+          name: "switch",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "variant",
+                label: "Reasoning",
+                type: "select",
+                options: ["t3:default", "low", "medium", "high", "on", "off"].map(choice),
+              },
+            ],
+          },
+        },
+      ],
+      check,
+    );
+    const variant = model?.capabilities?.optionDescriptors?.[0];
+    expect(variant?.type === "select" && variant.options.map((option) => option.id)).toEqual([
+      "t3:default",
+      "off",
+      "on",
     ]);
   });
 });

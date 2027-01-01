@@ -1,6 +1,7 @@
 // T5 Code: the chat's context window, always on the right of the composer bar next to the
 // provider limit. The ring fills as the conversation uses context; hovering lists the numbers.
-import type { ModelSelection, ServerProviderModel } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { getProviderOptionCurrentValue } from "@t3tools/shared/model";
 import { useGT } from "gt-react";

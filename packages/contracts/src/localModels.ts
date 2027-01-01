@@ -6,6 +6,8 @@ import * as Schema from "effect/Schema";
 
 export const LocalRuntimeId = Schema.Literals([
   "t5engine",
+  "ikllama",
+  "openset",
   "basalt",
   "ollama",
   "lmstudio",
@@ -58,8 +60,29 @@ export const LocalRuntime = Schema.Struct({
   tiered: Schema.Boolean,
   /** Whether T5 can install it on this computer; else its website says how. */
   installable: Schema.optional(Schema.Boolean),
+  /** T5 uses it by itself for the models that need it, so there is nothing to choose. */
+  automatic: Schema.optional(Schema.Boolean),
 });
 export type LocalRuntime = typeof LocalRuntime.Type;
+
+export const LocalThinkingLevel = Schema.Literals([
+  "off",
+  "on",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+export type LocalThinkingLevel = typeof LocalThinkingLevel.Type;
+
+/** The thinking levels a model really has, weakest first; just off and on for a plain switch. */
+export const LocalThinking = Schema.Struct({
+  levels: Schema.Array(LocalThinkingLevel),
+  default: LocalThinkingLevel,
+});
+export type LocalThinking = typeof LocalThinking.Type;
 
 export const LocalModel = Schema.Struct({
   /** The id the runtime's API takes. */
@@ -78,6 +101,14 @@ export const LocalModel = Schema.Struct({
   deletable: Schema.optional(Schema.Boolean),
   /** A speculative-decoding drafter without its model: no chat model, only taking space. */
   draftOnly: Schema.optional(Schema.Boolean),
+  /** Whether it understands images; missing when the runtime does not say. */
+  vision: Schema.optional(Schema.Boolean),
+  /** T5's own engine that runs it: t5engine (llama.cpp), ikllama or openset. */
+  engine: Schema.optional(LocalRuntimeId),
+  /** The speed in `plan` was measured on this computer, not estimated. */
+  measured: Schema.optional(Schema.Boolean),
+  /** Missing when the model does not think, or its thinking cannot be chosen. */
+  thinking: Schema.optional(LocalThinking),
 });
 export type LocalModel = typeof LocalModel.Type;
 
@@ -128,12 +159,22 @@ export const LocalEngineStatus = Schema.Struct({
   plan: Schema.NullOr(Schema.String),
   lastError: Schema.NullOr(Schema.String),
   /**
-   * The runtime behind the T5 Engine provider: "t5engine" (its own llama.cpp) or another
+   * The runtime behind the T5 Engine provider: "t5engine" (its own llama.cpp), "ikllama" or another
    * runtime's id (strata, magnitude, basalt, ollama, lmstudio, jan). Switching keeps one provider.
    */
   backend: Schema.optional(Schema.String),
 });
 export type LocalEngineStatus = typeof LocalEngineStatus.Type;
+
+/** What T5's own engine holds in memory right now; cheap enough to ask every few seconds. */
+export const LocalEngineLoad = Schema.Struct({
+  model: Schema.NullOr(Schema.String),
+  loading: Schema.Boolean,
+  answering: Schema.Boolean,
+  /** Tokens per second by lowercase model id: of the answer being written, else the last one. */
+  speeds: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
+});
+export type LocalEngineLoad = typeof LocalEngineLoad.Type;
 
 export const LocalModelsSnapshot = Schema.Struct({
   engine: LocalEngineStatus,
@@ -161,6 +202,10 @@ export type LocalModelActionResult = typeof LocalModelActionResult.Type;
 export const PlainChatMessage = Schema.Struct({
   role: Schema.Literals(["system", "user", "assistant"]),
   content: Schema.String.check(Schema.isMaxLength(400_000)),
+  /** Images of the message as data URLs, for models with vision. */
+  images: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(8_000_000))).check(Schema.isMaxLength(8)),
+  ),
 });
 export type PlainChatMessage = typeof PlainChatMessage.Type;
 
@@ -178,8 +223,8 @@ export const PlainChatOptions = Schema.Struct({
   temperature: Schema.optional(Schema.Number),
   topP: Schema.optional(Schema.Number),
   maxTokens: Schema.optional(Schema.Number),
-  /** For reasoning models: low, medium or high. */
-  reasoningEffort: Schema.optional(Schema.Literals(["low", "medium", "high"])),
+  /** For reasoning models: low, medium or high; a local model takes the levels it lists. */
+  reasoningEffort: Schema.optional(LocalThinkingLevel),
 });
 export type PlainChatOptions = typeof PlainChatOptions.Type;
 

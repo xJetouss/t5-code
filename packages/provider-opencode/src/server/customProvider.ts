@@ -2,8 +2,12 @@
 // Fork feature: an OpenCode instance can serve one OpenAI-compatible API (FreeLLMAPI, OpenRouter,
 // Cohere, ...) as its own provider. OpenCode supplies tools and skills; this module decides which of
 // the API's models this key can actually use and reads the API's own limits.
-import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
+import type {
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+} from "@t3tools/contracts/providerUsageLimits";
 
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -57,8 +61,12 @@ export interface CustomModel {
   readonly maxOutput?: number | undefined;
   /** Accepts a reasoning effort; only these models get the effort picker. */
   readonly reasoning?: boolean | undefined;
+  /** T5 Code: the thinking levels a local model really has, from T5's own gateway. */
+  readonly reasoningLevels?: ReadonlyArray<string> | undefined;
   /** T5 Code: makes images instead of chatting; OpenCode offers it to its generate_image tool. */
   readonly output?: "image" | undefined;
+  /** T5 Code: the listing says it understands images. */
+  readonly vision?: boolean | undefined;
   /** T5 Code: the listing says it calls tools (true) or cannot (false). */
   readonly tools?: boolean | undefined;
   /** T5 Code: a router (FreeLLMAPI auto, fusion, model aliases) that picks a model per request. */
@@ -244,6 +252,8 @@ const REASONING_ID =
 
 /** OpenRouter lists `supported_parameters`; elsewhere the model id decides. */
 export function modelReasons(id: string, model: Json): boolean {
+  // T5's own gateway names the levels of every local model, none for one that does not think.
+  if (Array.isArray(model.reasoning_levels)) return model.reasoning_levels.length > 0;
   if (Array.isArray(model.supported_parameters)) {
     return model.supported_parameters.some(
       (parameter) => parameter === "reasoning" || parameter === "include_reasoning",
@@ -259,6 +269,16 @@ function modelMakesImages(model: Json): boolean {
     isObject(architecture) &&
     Array.isArray(architecture.output_modalities) &&
     architecture.output_modalities.includes("image")
+  );
+}
+
+/** T5 Code: whether a listed model understands images: its input modalities say so. */
+export function modelSeesImages(model: Json): boolean {
+  const architecture = model.architecture;
+  return (
+    isObject(architecture) &&
+    Array.isArray(architecture.input_modalities) &&
+    architecture.input_modalities.includes("image")
   );
 }
 
@@ -357,7 +377,7 @@ function markLearnedTooSmall(
 }
 
 /** `https://api.cloudflare.com/client/v4/accounts/<id>` for a Workers AI base URL, else null. */
-function cloudflareAccountBase(base: string): string | null {
+export function cloudflareAccountBase(base: string): string | null {
   const match = /^(https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[^/]+)\/ai\/v1$/i.exec(
     base.replace(/\/+$/, ""),
   );
@@ -368,7 +388,7 @@ function cloudflareAccountBase(base: string): string | null {
  * Workers AI has no OpenAI-style model list; its model search names the text models, their
  * context window and whether they call functions. Shaped like an OpenAI listing for parseModels.
  */
-function cloudflareListing(body: unknown): unknown {
+export function cloudflareListing(body: unknown): unknown {
   const result = isObject(body) && Array.isArray(body.result) ? body.result : [];
   return {
     data: result.flatMap((entry) => {
@@ -429,7 +449,11 @@ export function parseModels(body: unknown, freeOnly: boolean): ReadonlyArray<Cus
       contextLength,
       maxOutput,
       reasoning: modelReasons(id, entry),
+      ...(Array.isArray(entry.reasoning_levels) && entry.reasoning_levels.length > 0
+        ? { reasoningLevels: entry.reasoning_levels.filter((level) => typeof level === "string") }
+        : {}),
       ...(makesImages ? { output: "image" as const } : {}),
+      ...(modelSeesImages(entry) ? { vision: true } : {}),
     });
   }
   return models;
@@ -858,6 +882,44 @@ export function customImageModelSlugs(check: CustomProviderCheck): ReadonlySet<s
   );
 }
 
+/** What OpenCode's config takes from a model that can change under the same id. */
+export const customModelKey = (model: CustomModel): string =>
+  [model.id, ...(model.reasoningLevels ?? [])].join(":");
+
+/** OpenCode adds its low, medium and high to every reasoning model; a local one keeps its own. */
+export function withOwnThinkingLevels(
+  models: ReadonlyArray<ServerProviderModel>,
+  check: CustomProviderCheck | undefined,
+): ReadonlyArray<ServerProviderModel> {
+  if (!check?.models.some((model) => model.reasoningLevels)) return models;
+  const levelsOf = new Map(check.models.map((model) => [model.id, model.reasoningLevels]));
+  return models.map((model) => {
+    const levels = levelsOf.get(model.slug.slice(CUSTOM_PROVIDER_ID.length + 1));
+    const descriptors = model.capabilities?.optionDescriptors;
+    if (!levels || !descriptors) return model;
+    return {
+      ...model,
+      capabilities: {
+        ...model.capabilities,
+        optionDescriptors: descriptors.map((descriptor) =>
+          descriptor.id === "variant" && descriptor.type === "select"
+            ? {
+                ...descriptor,
+                options: [
+                  // First is Default, which leaves the choice to the model.
+                  ...descriptor.options.slice(0, 1),
+                  ...levels.flatMap(
+                    (level) => descriptor.options.find((option) => option.id === level) ?? [],
+                  ),
+                ],
+              }
+            : descriptor,
+        ),
+      },
+    };
+  });
+}
+
 /** OpenCode config that registers the API as the only provider of this instance. */
 export function customProviderConfigContent(input: {
   readonly name: string;
@@ -888,10 +950,21 @@ export function customProviderConfigContent(input: {
       },
       // Without reasoning OpenCode offers no effort levels, so the picker only shows where it works.
       reasoning: model.reasoning === true,
+      // OpenCode makes up low, medium and high; a local model may have others, or only off and on.
+      ...(model.reasoningLevels
+        ? {
+            variants: Object.fromEntries([
+              ...["low", "medium", "high"].map((level) => [level, { disabled: true }] as const),
+              ...model.reasoningLevels.map((level) => [level, { reasoningEffort: level }] as const),
+            ]),
+          }
+        : {}),
       // An image model goes to OpenCode's generate_image tool, never to chat.
       ...(model.output === "image"
         ? { modalities: { input: ["text", "image"], output: ["image"] } }
-        : {}),
+        : model.vision
+          ? { attachment: true, modalities: { input: ["text", "image"], output: ["text"] } }
+          : {}),
     };
   }
   const imageModel = input.models.find((model) => model.output === "image");

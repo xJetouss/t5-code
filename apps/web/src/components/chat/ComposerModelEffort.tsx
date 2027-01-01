@@ -4,11 +4,8 @@ import {
   isReasoningControl,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
-import type {
-  ProviderInteractionMode,
-  ProviderOptionDescriptor,
-  RuntimeMode,
-} from "@t3tools/contracts";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
 import { mSource as m, msg, useGT, useMessages } from "gt-react";
@@ -225,9 +222,13 @@ function OptionChoiceText(props: {
   return (
     <span className="flex w-full min-w-0 items-center gap-3">
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate">{props.label}</span>
+        <span dir="auto" className="truncate">
+          {props.label}
+        </span>
         {props.description ? (
-          <span className="line-clamp-2 text-muted-foreground text-xs">{props.description}</span>
+          <span dir="auto" className="line-clamp-2 text-muted-foreground text-xs">
+            {props.description}
+          </span>
         ) : null}
       </span>
       {props.isDefault ? (

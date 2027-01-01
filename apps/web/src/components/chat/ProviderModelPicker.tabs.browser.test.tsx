@@ -1,4 +1,5 @@
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { useEffect, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -150,4 +151,36 @@ it("replaces a long list with a short one", async () => {
   await page.getByRole("button", { name: "Local models", exact: true }).click();
   await expect.element(page.getByRole("option", { name: /local-a/ })).toBeVisible();
   await expectOneListOf(["local-a", "local-b", "local-c", "local-d"]);
+});
+
+it("shows no favorite star on a routing model", async () => {
+  const auto = ProviderInstanceId.make("t5_auto");
+  await using _screen = await render(
+    <ProviderModelPicker
+      environmentId={null}
+      activeInstanceId={auto}
+      model="auto"
+      lockedProvider={null}
+      instanceEntries={deriveProviderInstanceEntries([
+        snapshot(auto, "pi", "Auto", ["auto"]),
+        snapshot(openCode, "opencode", "OpenCode", openCodeModels),
+      ])}
+      modelOptionsByInstance={
+        new Map([
+          [auto, [{ slug: "auto", name: "Auto" }]],
+          [openCode, openCodeModels.map((slug) => ({ slug, name: slug }))],
+        ])
+      }
+      triggerAriaLabel="Choose model"
+      onInstanceModelChange={() => {}}
+    />,
+  );
+  const star = page.getByRole("button", { name: /favorites$/, includeHidden: true });
+  await page.getByRole("button", { name: "Choose model" }).click();
+  const autoRow = page.getByRole("option", { name: /Auto/ });
+  await expect.element(autoRow).toBeVisible();
+  expect(autoRow.getByRole("button", { includeHidden: true }).elements()).toEqual([]);
+  await page.getByRole("button", { name: "OpenCode", exact: true }).click();
+  await expect.element(page.getByRole("option", { name: /Big Pickle/ })).toBeVisible();
+  expect(star.elements()).toHaveLength(openCodeModels.length);
 });

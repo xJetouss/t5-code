@@ -13,7 +13,7 @@ import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { BACKGROUND_WORK_TOOLTIP } from "./threadDetailsPanelStyles";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { useAtomValue } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { scopeThreadRef, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { environmentThreadDetails } from "../../state/threads";
 import {
@@ -23,6 +23,7 @@ import {
 } from "../../state/server";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import ChatMarkdown from "../ChatMarkdown";
+import { routedModelLabel } from "./routedModel";
 import { sliceThoughtPreviewSource } from "./TimelineWorkEntryRow.logic";
 import * as DateTime from "effect/DateTime";
 import { TimelineRowCtx } from "./timelineRowContext";
@@ -37,20 +38,18 @@ import {
   formatSubagentDisplayTitle,
   subagentCardDetail,
 } from "@t3tools/client-runtime/state/subagent-display";
-import {
-  ProviderDriverKind,
-  type OrchestrationV2ModelSwitch,
-  type OrchestrationV2Notification,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2RemoteTaskChild,
-  type OrchestrationV2Subagent,
-  type ProviderInstanceId,
-  type ServerProvider,
-  type ThreadId,
-  type EnvironmentId,
-  type NodeId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { ThreadId, EnvironmentId, NodeId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  OrchestrationV2ModelSwitch,
+  OrchestrationV2Notification,
+  OrchestrationV2ThreadReference,
+  OrchestrationV2TurnItem,
+  OrchestrationV2RemoteTaskChild,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   BotIcon,
@@ -77,12 +76,14 @@ import { formatShortTimestamp } from "../../timestampFormat";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
+import { ThreadNameLink } from "./ThreadNameLink";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 
 /** No instance settings: every provider shows without its colour badge, as by default. */
 const NO_PROVIDER_INSTANCE_SETTINGS = { providerInstances: {} };
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import { Button, InlineButton } from "../ui/button";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { T3Wordmark } from "../T3Wordmark";
 
 export type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
@@ -93,6 +94,8 @@ export function V2LifecycleRow(props: {
   readonly resourceSummary?: boolean | undefined;
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
   readonly onRetryWorkspacePreparation?: (() => void) | undefined;
+  /** The thread whose agent stopped the run, when a person did not. */
+  readonly stoppedBy?: OrchestrationV2ThreadReference | undefined;
   readonly onOpenThread: (
     threadId: ThreadId,
     environmentId?: EnvironmentId,
@@ -116,6 +119,16 @@ export function V2LifecycleRow(props: {
           <span className="wrap-anywhere">
             {gt`Run interrupted`}
             {reason ? <span className="whitespace-pre-wrap opacity-70"> {reason}</span> : null}
+            {props.stoppedBy ? (
+              <>
+                {" "}
+                <ThreadNameLink
+                  environmentId={props.environmentId}
+                  reference={props.stoppedBy}
+                  onOpenThread={props.onOpenThread}
+                />
+              </>
+            ) : null}
           </span>
         }
         trailing={
@@ -583,7 +596,10 @@ function SubagentTimelineLink(props: {
               {props.title}
             </span>
             {showDetail ? (
-              <span className="truncate text-xs font-normal text-muted-foreground/60 max-sm:hidden">
+              <span
+                dir="auto"
+                className="truncate text-xs font-normal text-muted-foreground/60 max-sm:hidden"
+              >
                 {detail}
               </span>
             ) : null}
@@ -722,7 +738,8 @@ function SubagentTimelineTooltip(
       : null;
   const child = useThreadShell(childRef)?.source;
   const modelSelection =
-    props.modelSelection ?? (props.origin === "app_owned" ? child?.modelSelection : undefined);
+    props.modelSelection ??
+    (props.origin === "app_owned" && !props.model?.trim() ? child?.modelSelection : undefined);
   const providerInstanceId = modelSelection?.instanceId ?? props.providerInstanceId;
   const parentProject = useProject(
     parent ? scopeProjectRef(environmentId, parent.projectId) : null,
@@ -790,6 +807,17 @@ export function useModelSwitchNote(
   );
 }
 
+/** Ends a thread that a fork was merged into, until the next message takes the context along. */
+export function PendingMergeBackRow() {
+  const gt = useGT();
+  return (
+    <TimelineSystemDivider
+      label={gt`Context merged back. Your next message will include it.`}
+      icon={PullRequestGlyph.merged}
+    />
+  );
+}
+
 export function HandoffRow(props: {
   readonly environmentId: EnvironmentId;
   readonly endpoints: HandoffEndpoints;
@@ -821,6 +849,7 @@ export function HandoffRow(props: {
                 entries={entries}
                 instanceId={endpoint.instanceId}
                 model={endpoint.model}
+                routedBy={endpoint.routedBy}
               />
               {index < fromEndpoints.length - 1 ? (
                 <span aria-hidden="true" className="ml-0.5">
@@ -833,7 +862,12 @@ export function HandoffRow(props: {
             {fromEndpoints.length > 0 ? (
               <ArrowRightIcon aria-hidden="true" className="size-3 shrink-0" />
             ) : null}
-            <HandoffEndpoint entries={entries} instanceId={to.instanceId} model={to.model} />
+            <HandoffEndpoint
+              entries={entries}
+              instanceId={to.instanceId}
+              model={to.model}
+              routedBy={to.routedBy}
+            />
           </span>
         </span>
       }
@@ -845,9 +879,17 @@ function HandoffEndpoint(props: {
   readonly entries: ReadonlyArray<ProviderInstanceEntry>;
   readonly instanceId: ProviderInstanceId;
   readonly model?: string | undefined;
+  readonly routedBy?: ProviderInstanceId | undefined;
 }) {
-  const entry = props.entries.find((candidate) => candidate.instanceId === props.instanceId);
-  const model = props.model?.trim();
+  // T5 Code: a routing model keeps its own name; what it runs on stands small beside it.
+  const routing =
+    props.routedBy === undefined
+      ? undefined
+      : props.entries.find((candidate) => candidate.instanceId === props.routedBy);
+  const entry =
+    routing ?? props.entries.find((candidate) => candidate.instanceId === props.instanceId);
+  const model = routing ? undefined : props.model?.trim();
+  const runsOn = routing ? routedModelLabel(props.entries, props) : null;
   const providerModel =
     model === undefined || model.length === 0
       ? undefined
@@ -882,11 +924,14 @@ function HandoffEndpoint(props: {
           >
             {label}
           </span>
+          {runsOn ? (
+            <span className="min-w-0 wrap-anywhere text-2xs text-muted-foreground">{runsOn}</span>
+          ) : null}
         </span>
       }
       label={
         <>
-          {entry?.displayName ?? props.instanceId} · {label}
+          {entry?.displayName ?? props.instanceId} · {runsOn ?? label}
         </>
       }
     />

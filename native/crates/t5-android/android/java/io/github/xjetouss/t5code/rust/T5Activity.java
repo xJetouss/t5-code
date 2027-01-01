@@ -3,6 +3,7 @@ package io.github.xjetouss.t5code.rust;
 import android.Manifest;
 import android.app.NativeActivity;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -190,6 +191,28 @@ public class T5Activity extends NativeActivity {
     /** Called from the Rust thread when the text or caret changed there (sent, pasted, tapped). */
     public void setInputText(final String text, final int caret) {
         runOnUiThread(() -> setText(text, caret));
+    }
+
+    /** Called from the Rust thread: a code block's copy button. */
+    public void copyText(final String text) {
+        runOnUiThread(
+                () -> {
+                    ClipboardManager clipboard =
+                            (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    clipboard.setPrimaryClip(ClipData.newPlainText("T5 Code", text));
+                });
+    }
+
+    /** Called from the Rust thread: a web address or mail link tapped in a chat. */
+    public void openLink(final String url) {
+        runOnUiThread(
+                () -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    } catch (RuntimeException error) {
+                        // No app opens it.
+                    }
+                });
     }
 
     /** Called from the Rust thread: Android's file picker, for any number of files. */

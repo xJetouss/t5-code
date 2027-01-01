@@ -1,7 +1,7 @@
 // T5 Code: which T3 Code release this build is based on, and whether a newer stable one exists.
 
 /** The newest T3 Code release merged into this build. The build reads it from Git's tags. */
-export const T3_BASE_VERSION: string = import.meta.env.T3_BASE_VERSION || "0.1.17";
+export const T3_BASE_VERSION: string = import.meta.env.T3_BASE_VERSION || "0.1.18";
 
 const LATEST_RELEASE_URL = "https://api.github.com/repos/pingdotgg/t3code/releases/latest";
 

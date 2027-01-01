@@ -283,9 +283,9 @@ impl App {
         )];
         if !self.question.collapsed {
             let text = |rows: &mut Vec<(Row, f32)>, text: &str, indent: f32| {
-                let mut pieces = self.layout_markdown(&t5_client::markdown::parse(text), inner - indent);
+                let mut pieces = self.layout_markdown(&t5_client::markdown::parse(text), inner - indent, false);
                 for piece in &mut pieces {
-                    piece.indent += indent;
+                    piece.shift(indent);
                 }
                 let height = pieces.iter().map(|piece| piece.height).sum::<f32>() + 8.0 * dp;
                 rows.push((Row::Text(pieces), height));

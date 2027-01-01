@@ -33,6 +33,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Restarts the server, as an update does.
   [WS_METHODS.serverReclaimDatabaseSpace]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
+  [WS_METHODS.serverSetTelemetryTier]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckSecretSource]: AuthSettingsWriteScope,
   // The agent's commands can read the stored key, as they can read what a sent message names.
   [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
@@ -72,6 +73,14 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectCloneStart]: AuthSourceControlWriteScope,
   [WS_METHODS.projectCloneCancel]: AuthSourceControlWriteScope,
   [WS_METHODS.projectCloneRetry]: AuthSourceControlWriteScope,
+  // Moving a whole project reads or replaces every file and branch in it.
+  [WS_METHODS.projectTransferState]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectTransferPack]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectTransferRead]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectTransferWrite]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectTransferApply]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectTransferRemember]: AuthSourceControlWriteScope,
+  [WS_METHODS.projectTransferDiscard]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsPull]: AuthSourceControlWriteScope,
   [WS_METHODS.gitRunStackedAction]: AuthSourceControlWriteScope,
   [WS_METHODS.gitPreparePullRequestThread]: AuthSourceControlWriteScope,

@@ -12,7 +12,7 @@ use gpui::{
     IntoElement, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement,
     StrikethroughStyle, Styled, StyledText, TextRun, div, prelude::FluentBuilder, px, relative,
 };
-use t5_client::markdown::{Block, Span};
+use t5_client::markdown::{Alert, Align, Block, Span};
 use t5_client::{Chat, ChatMessage, DiffLine, ToolCall, ToolKind};
 
 use crate::theme::{P, c};
@@ -555,7 +555,10 @@ fn spans_text(id: String, spans: &[Span], color: u32, weight: FontWeight) -> Any
 /// An answer's Markdown, sized like `.chat-markdown`: 14 px text at `leading-relaxed`, 0.65 rem
 /// between blocks, headings at 20 / 18 / 16 / 14 px, code blocks with a language line.
 pub(crate) fn markdown_view(id: &str, text: &str) -> AnyElement {
-    let body = P.foreground & 0xffff_ffe6;
+    blocks_view(id, &parsed(text), P.foreground & 0xffff_ffe6)
+}
+
+fn blocks_view(id: &str, blocks: &[Block], body: u32) -> AnyElement {
     let mut column = div()
         .flex()
         .flex_col()
@@ -563,7 +566,6 @@ pub(crate) fn markdown_view(id: &str, text: &str) -> AnyElement {
         .text_size(px(14.))
         .line_height(px(23.))
         .text_color(c(body));
-    let blocks = parsed(text);
     for (index, block) in blocks.iter().enumerate() {
         let first = index == 0;
         let gap = |el: gpui::Div, top: f32| if first { el } else { el.mt(px(top)) };
@@ -616,16 +618,43 @@ pub(crate) fn markdown_view(id: &str, text: &str) -> AnyElement {
                     )))
                     .into_any_element()
             }
-            Block::Quote(spans) => gap(div(), 10.)
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(c(P.border))
-                .child(spans_text(
-                    key,
-                    spans,
-                    P.muted_foreground,
-                    FontWeight::NORMAL,
-                ))
+            Block::Quote { alert, blocks } => {
+                let tone = alert.map(|alert| match alert {
+                    Alert::Note => P.info,
+                    Alert::Tip => P.success,
+                    Alert::Important => P.primary,
+                    Alert::Warning => P.warning,
+                    Alert::Caution => P.destructive,
+                });
+                gap(div(), 10.)
+                    .pl(px(12.))
+                    .border_l_2()
+                    .border_color(c(tone.unwrap_or(P.border)))
+                    .when_some(alert.zip(tone), |el, (alert, tone)| {
+                        el.child(
+                            div()
+                                .text_color(c(tone))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(alert.label()),
+                        )
+                    })
+                    .child(blocks_view(
+                        &key,
+                        blocks,
+                        if alert.is_some() { body } else { P.muted_foreground },
+                    ))
+                    .into_any_element()
+            }
+            Block::Indented { depth, block } => gap(div(), 10.)
+                .pl(px(*depth as f32 * 20. + 20.))
+                .child(blocks_view(&key, std::slice::from_ref(&**block), body))
+                .into_any_element(),
+            Block::Math(text) => gap(div(), 10.)
+                .flex()
+                .flex_col()
+                .items_center()
+                .italic()
+                .children(text.lines().map(|line| div().child(line.to_owned())))
                 .into_any_element(),
             Block::Code { language, text } => gap(div(), 10.)
                 .flex()
@@ -682,7 +711,7 @@ pub(crate) fn markdown_view(id: &str, text: &str) -> AnyElement {
                 .h(px(1.))
                 .bg(c(P.border))
                 .into_any_element(),
-            Block::Table(rows) => {
+            Block::Table { align, rows } => {
                 let mut table = gap(div(), 10.)
                     .flex()
                     .flex_col()
@@ -698,7 +727,13 @@ pub(crate) fn markdown_view(id: &str, text: &str) -> AnyElement {
                             el.border_t_1().border_color(c(P.border))
                         });
                     for (cell_index, cell) in row.iter().enumerate() {
-                        line = line.child(div().flex_1().min_w_0().px(px(10.)).py(px(5.)).child(
+                        line = line.child(div().flex_1().min_w_0().px(px(10.)).py(px(5.)).map(|el| {
+                            match align.get(cell_index) {
+                                Some(Align::Center) => el.text_center(),
+                                Some(Align::Right) => el.text_right(),
+                                _ => el,
+                            }
+                        }).child(
                             spans_text(
                                 format!("{key}-{row_index}-{cell_index}"),
                                 cell,

@@ -2,7 +2,7 @@
 // T5 Code: connectors the shared catalog does not list yet. They install as custom MCP servers
 // named `t5-<id>`, so the server needs no catalog change. `${NAME}` in an argument is filled from
 // the field of that name and is not passed as an environment variable.
-import type { McpCatalogEntry } from "@t3tools/contracts";
+import type { McpCatalogEntry } from "@t3tools/contracts/mcpStore";
 
 const avatar = (owner: string) => `https://github.com/${owner}.png?size=96`;
 

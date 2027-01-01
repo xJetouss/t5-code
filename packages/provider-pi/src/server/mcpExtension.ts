@@ -658,7 +658,12 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   // Tool exposure arrived with registerMcpServer in Pi 0.99. Keep the HTTP
   // bridge as the credential owner: mcp.json overrides native registrations.
   const supportsExposure = "registerMcpServer" in pi && typeof pi.registerMcpServer === "function";
-  const directTools = new Set(["orchestrator_capabilities", "delegate_task", "task_status"]);
+  // T3's hundred schemas are some 18k tokens: minutes of silence on a local model, or more than
+  // its whole context. There every tool waits for tool_search.
+  const smallPrompt = supportsExposure && env(piMcpConfig.SMALL_PROMPT_ENV) === "1";
+  const directTools = new Set(
+    smallPrompt ? [] : ["orchestrator_capabilities", "delegate_task", "task_status"],
+  );
   const ALIAS_PREFIX = "mcp__t3_code__";
   let deferOptionalTools = supportsExposure;
   const isDeferred = (name: string) => deferOptionalTools && !directTools.has(name);
@@ -778,7 +783,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     // in history or guidance. Eagerly load T3 schemas, including after tree
     // restores, while retaining deferred exposure for Pi's allowlist rules.
     // Pi still applies --tools/--exclude-tools to this active loadout.
-    const eagerSchemas = ctx?.model?.api === "openai-completions";
+    const eagerSchemas = !smallPrompt && ctx?.model?.api === "openai-completions";
     const required = [
       ...(hasToolSearch ? ["tool_search"] : []),
       ...(eagerSchemas ? catalog.map((tool) => "mcp__t3-code__" + tool.name) : []),
@@ -844,10 +849,14 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       ? piMcpConfig.ORCHESTRATION_INSTRUCTIONS
       : piMcpConfig.DELEGATE_ONLY_INSTRUCTIONS;
     const instructions =
-      orchestration +
-      "\n\n" +
-      piMcpConfig.PULL_REQUEST_LINKING_INSTRUCTIONS +
-      (env(piMcpConfig.BROWSER_TOOLS_ENV) === "1" ? "\n\n" + piMcpConfig.BROWSER_INSTRUCTIONS : "");
+      smallPrompt && deferOptionalTools
+        ? piMcpConfig.SMALL_PROMPT_INSTRUCTIONS
+        : orchestration +
+          "\n\n" +
+          piMcpConfig.PULL_REQUEST_LINKING_INSTRUCTIONS +
+          (env(piMcpConfig.BROWSER_TOOLS_ENV) === "1"
+            ? "\n\n" + piMcpConfig.BROWSER_INSTRUCTIONS
+            : "");
     const sections = event.systemPromptOptions?.sections;
     if (
       sections &&

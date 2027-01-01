@@ -1,5 +1,5 @@
 // T5 Code: Settings → General rows for the thinking animation and the changing words.
-import { THINKING_ANIMATIONS, type ThinkingAnimation } from "@t3tools/contracts";
+import { THINKING_ANIMATIONS, type ThinkingAnimation } from "@t3tools/contracts/settings";
 import { msg, T, useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 

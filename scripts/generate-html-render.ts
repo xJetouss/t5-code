@@ -6,7 +6,8 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Command, Flag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 import { build } from "esbuild";
 import { format } from "vite-plus/fmt";
 
@@ -35,7 +36,14 @@ export const generateHtmlRender = Effect.fn("generateHtmlRender")(function* (che
     try: () =>
       build({
         absWorkingDir: directory,
-        entryPoints: ["base.css", "bootstrap.js", "escape.js", "filePreviewScroll.js"],
+        entryPoints: [
+          "base.css",
+          "bootstrap.js",
+          "escape.js",
+          "filePreviewScroll.js",
+          "nativeOpenImage.js",
+          "selection.js",
+        ],
         outdir: "dist",
         write: false,
         bundle: true,

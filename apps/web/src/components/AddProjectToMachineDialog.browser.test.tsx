@@ -1,4 +1,5 @@
-import { EnvironmentId, ProjectId, type ProjectCloneSnapshot } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -89,6 +90,7 @@ vi.mock(import("../hooks/useAddProjectTargets"), async (original) => ({
       environmentId: EnvironmentId.make("environment-2"),
       label: "Remote machine",
       machine: "linux",
+      transfer: false,
     },
   ],
 }));

@@ -1,4 +1,4 @@
-import type { ProviderDriverKind } from "@t3tools/contracts";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type * as Effect from "effect/Effect";
 
 export interface ProviderMaintenanceCapabilities {
@@ -18,6 +18,8 @@ export interface ProviderMaintenanceCapabilities {
    */
   readonly refreshLatestVersionSource?: {
     readonly key: string;
+    /** The update lock of the installation `run` writes to. */
+    readonly lockKey: string;
     readonly run: Effect.Effect<void>;
   };
   /** Separates installer release channels that share an update command. */
@@ -37,6 +39,8 @@ export interface ProviderMaintenanceCapabilities {
 
 export interface ProviderMaintenanceManagedAction {
   readonly lockKey: string;
+  /** The desktop asks the user for a password, so it only runs when they started it. */
+  readonly asksForPassword?: true;
   /** Completes once the new runtime is installed. `onProgress` takes each step's status line. */
   readonly run: (
     onProgress: (message: string) => Effect.Effect<void>,

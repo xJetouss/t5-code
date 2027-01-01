@@ -47,6 +47,12 @@ describe("versionSkew", () => {
     expect(resolveVersionMismatch("9.9.9")).toBeNull();
   });
 
+  it("does not compare T5 Code versions with T3 Code versions", () => {
+    expect(resolveVersionMismatch("0.1.18", "0.1.1356")).toBeNull();
+    expect(resolveVersionMismatch("0.1.1356", "0.1.18")).toBeNull();
+    expect(resolveVersionMismatch("0.1.1300", "0.1.1356")).not.toBeNull();
+  });
+
   it.each(["0.0.34-nightly.20260823.1124"])(
     "warns when nightly server %s is behind a nightly client on the same release",
     (serverVersion) => {

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ManagedPolicyLimits } from "@t3tools/contracts";
+import type { ManagedPolicyLimits } from "@t3tools/contracts/managedPolicy";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ManagedPolicyFileError } from "@t3tools/shared/managedPolicyFile";
 import * as FileSystem from "effect/FileSystem";
@@ -36,6 +36,7 @@ import * as DesktopIpc from "../DesktopIpc.ts";
 import {
   getLocalEnvironmentBootstraps,
   installRelayTelemetryEnabled,
+  launchShellCommand,
   pickFolder,
   probeRemoteEditors,
   readMedia,
@@ -94,6 +95,32 @@ const backendConfigurationLayer = Layer.succeed(
 
 const bootstrapsLayer = (instances: ReadonlyArray<DesktopBackendManager.DesktopBackendInstance>) =>
   Layer.merge(DesktopBackendPool.layerTest([...instances]), backendConfigurationLayer);
+
+describe("launchShellCommand", () => {
+  it.effect("falls back only when the command does not exist", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const missed = yield* Effect.promise(
+        () =>
+          new Promise<string>((resolve) => {
+            void launchShellCommand("t5-no-such-program --flag", cwd, () => resolve("fallback"));
+          }),
+      );
+      assert.equal(missed, "fallback");
+
+      const fallback = vi.fn();
+      assert.isTrue(
+        yield* Effect.promise(() =>
+          launchShellCommand('echo "a b" > part && mv part done', cwd, fallback),
+        ),
+      );
+      yield* fs.exists(`${cwd}/done`).pipe(Effect.repeat({ until: (exists) => exists }));
+      assert.equal((yield* fs.readFileString(`${cwd}/done`)).trim(), "a b");
+      assert.equal(fallback.mock.calls.length, 0);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
 
 describe("getLocalEnvironmentBootstraps", () => {
   it.effect("hands out the current window's token to a backend launched with the secret", () =>

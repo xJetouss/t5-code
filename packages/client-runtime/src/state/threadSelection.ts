@@ -9,6 +9,100 @@ export type ThreadSelectionState =
       readonly selectedKeys: ReadonlySet<string>;
     };
 
+export const IDLE_THREAD_SELECTION: ThreadSelectionState = { active: false };
+
+export function threadSelectionKey(
+  thread: Pick<EnvironmentThreadShell, "environmentId" | "id">,
+): string {
+  return `${thread.environmentId}:${thread.id}`;
+}
+
+export function enterThreadSelection(initialKey?: string): ThreadSelectionState {
+  return {
+    active: true,
+    phase: "selecting",
+    selectedKeys: initialKey === undefined ? new Set<string>() : new Set<string>([initialKey]),
+  };
+}
+
+export function exitThreadSelection(): ThreadSelectionState {
+  return IDLE_THREAD_SELECTION;
+}
+
+export function beginThreadSelectionDelete(state: ThreadSelectionState): ThreadSelectionState {
+  if (!state.active || state.phase === "deleting") return state;
+  return { active: true, phase: "deleting", selectedKeys: state.selectedKeys };
+}
+
+export function finishThreadSelectionDelete(
+  state: ThreadSelectionState,
+  deletedKeys: ReadonlySet<string>,
+  availableKeys?: ReadonlySet<string>,
+): ThreadSelectionState {
+  if (!state.active) return state;
+  const base = availableKeys === undefined ? state : pruneThreadSelection(state, availableKeys);
+  if (!base.active) return base;
+  if (deletedKeys.size === 0) {
+    return base.phase === "selecting"
+      ? base
+      : { active: true, phase: "selecting", selectedKeys: base.selectedKeys };
+  }
+  const remaining = new Set<string>();
+  for (const key of base.selectedKeys) {
+    if (!deletedKeys.has(key)) remaining.add(key);
+  }
+  return remaining.size === 0
+    ? IDLE_THREAD_SELECTION
+    : { active: true, phase: "selecting", selectedKeys: remaining };
+}
+
+export function toggleThreadSelection(
+  state: ThreadSelectionState,
+  key: string,
+): ThreadSelectionState {
+  if (!state.active || state.phase === "deleting") return state;
+  const next = new Set(state.selectedKeys);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return { active: true, phase: "selecting", selectedKeys: next };
+}
+
+export function areAllVisibleThreadsSelected(
+  state: ThreadSelectionState,
+  visibleKeys: ReadonlyArray<string>,
+): boolean {
+  return (
+    state.active &&
+    visibleKeys.length > 0 &&
+    visibleKeys.every((key) => state.selectedKeys.has(key))
+  );
+}
+
+export function toggleSelectAllThreads(
+  state: ThreadSelectionState,
+  visibleKeys: ReadonlyArray<string>,
+): ThreadSelectionState {
+  if (!state.active || state.phase === "deleting") return state;
+  if (areAllVisibleThreadsSelected(state, visibleKeys)) {
+    return { active: true, phase: "selecting", selectedKeys: new Set() };
+  }
+  return { active: true, phase: "selecting", selectedKeys: new Set(visibleKeys) };
+}
+
+export function pruneThreadSelection(
+  state: ThreadSelectionState,
+  availableKeys: ReadonlySet<string>,
+): ThreadSelectionState {
+  if (!state.active || state.selectedKeys.size === 0) return state;
+  let changed = false;
+  const next = new Set<string>();
+  for (const key of state.selectedKeys) {
+    if (availableKeys.has(key)) next.add(key);
+    else changed = true;
+  }
+  return changed ? { active: true, phase: state.phase, selectedKeys: next } : state;
+}
+
 export type BulkPrimaryThreadAction = "settle" | "unsettle" | "archive" | null;
 export type BulkSecondaryThreadAction = "snooze" | "unsnooze";
 

@@ -1,5 +1,5 @@
-import { WS_METHODS } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Atom from "effect/reactivity/Atom";
 
 import {
   createAtomCommandScheduler,
@@ -96,6 +96,34 @@ export function createSourceControlEnvironmentAtoms<R, E>(
     projectClones: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:source-control:project-clones",
       tag: WS_METHODS.subscribeProjectClones,
+    }),
+    projectTransferState: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:source-control:project-transfer-state",
+      tag: WS_METHODS.projectTransferState,
+    }),
+    projectTransferPack: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:source-control:project-transfer-pack",
+      tag: WS_METHODS.projectTransferPack,
+    }),
+    projectTransferRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:source-control:project-transfer-read",
+      tag: WS_METHODS.projectTransferRead,
+    }),
+    projectTransferWrite: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:source-control:project-transfer-write",
+      tag: WS_METHODS.projectTransferWrite,
+    }),
+    projectTransferApply: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:source-control:project-transfer-apply",
+      tag: WS_METHODS.projectTransferApply,
+    }),
+    projectTransferRemember: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:source-control:project-transfer-remember",
+      tag: WS_METHODS.projectTransferRemember,
+    }),
+    projectTransferDiscard: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:source-control:project-transfer-discard",
+      tag: WS_METHODS.projectTransferDiscard,
     }),
     publishRepository: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:source-control:publish-repository",

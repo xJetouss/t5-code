@@ -82,6 +82,31 @@ fn file(data_dir: &Path) -> PathBuf {
     data_dir.join("plain-chats.json")
 }
 
+/// A message as it is shown: files attached on the computer sit in front of the text as
+/// `<file name="…" length="…">` blocks (`chatFiles.ts`, lengths in UTF-16 units) and show as names.
+fn shown_text(content: &str) -> String {
+    let mut names = String::new();
+    let mut rest = content;
+    while let Some((name, after)) = file_block(rest) {
+        names.push_str(&format!("📎 {name}\n"));
+        rest = after;
+    }
+    names + rest
+}
+
+fn file_block(text: &str) -> Option<(&str, &str)> {
+    let (name, text) = text
+        .strip_prefix("<file name=\"")?
+        .split_once("\" length=\"")?;
+    let (length, text) = text.split_once("\">\n")?;
+    let mut left: usize = length.parse().ok()?;
+    let mut chars = text.chars();
+    while left > 0 {
+        left = left.checked_sub(chars.next()?.len_utf16())?;
+    }
+    Some((name, chars.as_str().strip_prefix("\n</file>\n")?))
+}
+
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -337,7 +362,7 @@ impl PlainState {
                     .map(|(index, message)| t5_client::ChatMessage {
                         id: format!("plain-{id}-{index}"),
                         role: message.role.clone(),
-                        text: message.content.clone(),
+                        text: shown_text(&message.content),
                         streaming: false,
                         created_at: String::new(),
                         tool: None,
@@ -712,6 +737,24 @@ impl App {
             width,
             height - view_bottom,
             p.background,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown_text;
+
+    #[test]
+    fn attached_files_show_as_names() {
+        assert_eq!(
+            shown_text("<file name=\"a.md\" length=\"3\">\n😀b\n</file>\nHi"),
+            "📎 a.md\nHi"
+        );
+        assert_eq!(shown_text("<file> is a tag"), "<file> is a tag");
+        assert_eq!(
+            shown_text("<file name=\"a\" length=\"99\">\nb"),
+            "<file name=\"a\" length=\"99\">\nb"
         );
     }
 }

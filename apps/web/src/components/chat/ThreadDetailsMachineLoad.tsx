@@ -1,19 +1,27 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, HostPressureLevel, HostResourcesSnapshot } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
-import { useGT, plural, part } from "gt-react";
-import { use, useState, useSyncExternalStore } from "react";
-
-import { formatBytes } from "../../lib/formatBytes";
-import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
-import { usePrimaryEnvironmentId } from "../../state/environments";
-import { serverEnvironment } from "../../state/server";
-import { HiddenThreadContext } from "./backgroundThread";
 import {
   type HostStorageSummary,
   percentOf,
   summarizeHostStorage,
-} from "./ThreadDetailsMachineLoad.logic";
+} from "@t3tools/client-runtime/host-storage";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  HostPressureLevel,
+  HostResourcesSnapshot,
+} from "@t3tools/contracts/resourceTelemetry";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { useGT, plural, part } from "gt-react";
+import { Fragment, type ReactNode, use, useState, useSyncExternalStore } from "react";
+
+import { useClientSettings } from "../../hooks/useSettings";
+import { formatBytes } from "../../lib/formatBytes";
+import { environmentHostPressureAtom, environmentPresentations } from "../../state/presentation";
+import { usePrimaryEnvironmentId } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { systemMonitorBridge } from "../../systemMonitor";
+import { HiddenThreadContext } from "./backgroundThread";
+import { machineLoadItems, type MachineLoadItemId, machineReports } from "./machineLoadItems";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { UsageRow, type UsageTone } from "./ThreadDetailsUsage";
 
@@ -33,11 +41,8 @@ function readDocumentVisible(): boolean {
 
 const readServerDocumentVisible = () => true;
 
-/** The desktop app's way to open the OS task manager; absent in a browser. */
 function systemMonitorOpener(): (() => void) | undefined {
-  if (typeof window === "undefined") return undefined;
-  const monitor = (window as { t5SystemMonitor?: { open: () => Promise<boolean> } })
-    .t5SystemMonitor;
+  const monitor = systemMonitorBridge();
   return monitor ? () => void monitor.open() : undefined;
 }
 
@@ -56,9 +61,6 @@ function DiskTooltip({
   const gt = useGT();
   const primaryFree = formatBytes(storage.primary.freeBytes);
   const primaryTotal = formatBytes(storage.primary.totalBytes);
-  const totalUsed = formatBytes(storage.usedAllBytes);
-  const totalCapacity = formatBytes(storage.totalAllBytes);
-  const totalFree = formatBytes(storage.freeAllBytes);
   const diskCount = storage.disks.length;
   const hasWarning = diskPressure === "severe" || diskPressure === "elevated";
   const warningFreeBytes =
@@ -77,7 +79,10 @@ function DiskTooltip({
 
   let summaryHeadline: string;
   let summaryDetail: string;
-  if (diskCount > 1) {
+  if (diskCount > 1 && storage.combined !== null) {
+    const totalUsed = formatBytes(storage.combined.usedBytes);
+    const totalCapacity = formatBytes(storage.combined.totalBytes);
+    const totalFree = formatBytes(storage.combined.freeBytes);
     summaryHeadline = gt`${{ free: totalFree }} free across ${plural(
       { count: diskCount },
       {
@@ -85,10 +90,10 @@ function DiskTooltip({
         other: part`${{ count: diskCount }} disks`,
       },
     )}`;
-    summaryDetail = gt`${{ used: totalUsed }} / ${{ total: totalCapacity }} used (${{ percent: storage.allUsedPercent }}%)`;
+    summaryDetail = gt`${{ used: totalUsed }} / ${{ total: totalCapacity }} used (${{ percent: storage.combined.usedPercent }}%)`;
   } else if (singleDiskMatchesGauge) {
-    summaryHeadline = gt`${{ free: totalFree }} free of ${{ total: totalCapacity }}`;
-    summaryDetail = gt`${{ percent: storage.allUsedPercent }}% used · 1 disk · ${{ name: storage.disks[0]!.displayName }}`;
+    summaryHeadline = gt`${{ free: primaryFree }} free of ${{ total: primaryTotal }}`;
+    summaryDetail = gt`${{ percent: storage.primary.usedPercent }}% used · 1 disk · ${{ name: storage.disks[0]!.displayName }}`;
   } else {
     summaryHeadline = gt`${{ free: primaryFree }} free of ${{ total: primaryTotal }}`;
     summaryDetail = gt`${{ percent: storage.primary.usedPercent }}% used`;
@@ -129,7 +134,12 @@ function DiskTooltip({
           {storage.disks.map((disk) => (
             <div key={disk.mount} className="col-span-3 grid grid-cols-subgrid items-baseline">
               <span className="flex min-w-0 items-baseline gap-1.5">
-                <span className="truncate text-foreground">{disk.displayName}</span>
+                <span
+                  dir={disk.displayName === disk.mount ? "ltr" : "auto"}
+                  className="truncate text-foreground"
+                >
+                  {disk.displayName}
+                </span>
                 {disk.isT3Storage ? (
                   <span className="shrink-0 text-3xs text-muted-foreground">T3</span>
                 ) : null}
@@ -148,7 +158,7 @@ function DiskTooltip({
   );
 }
 
-/** CPU, memory and disk on the machine the thread runs on, colored by whether work there stalls. */
+/** CPU, memory, disk and graphics card on the machine the thread runs on, colored by whether work there stalls. */
 export function ThreadDetailsMachineLoad({
   environmentId,
 }: {
@@ -156,6 +166,9 @@ export function ThreadDetailsMachineLoad({
 }) {
   const gt = useGT();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const storedItems = useClientSettings((settings) => settings.machineLoadItems);
+  const storedOrder = useClientSettings((settings) => settings.machineLoadOrder);
+  const items = machineLoadItems({ machineLoadItems: storedItems, machineLoadOrder: storedOrder });
   const hiddenThread = use(HiddenThreadContext);
   const documentVisible = useSyncExternalStore(
     subscribeDocumentVisibility,
@@ -189,6 +202,169 @@ export function ThreadDetailsMachineLoad({
   const cpuTone = toneOf(pressure?.cpu);
   const ioTone = toneOf(pressure?.io);
   const ioDetail = gt`Some tasks are waiting for disk reads or writes.`;
+  // Threads are not cores: a processor with 8 cores and 16 threads is sold and known as an 8-core one.
+  const cores = snapshot.cpuCoreCount;
+  const cpuSize =
+    cores === undefined
+      ? gt`${plural(
+          { count: snapshot.cpuCount },
+          {
+            one: part`${{ count: snapshot.cpuCount }} thread`,
+            other: part`${{ count: snapshot.cpuCount }} threads`,
+          },
+        )}`
+      : gt`${plural(
+          { count: cores },
+          { one: part`${{ count: cores }} core`, other: part`${{ count: cores }} cores` },
+        )}`;
+  const gpus = snapshot.gpus ?? [];
+  // Numbered only when there is more than one; the tooltip names each.
+  const gpuLabel = (label: string, index: number) =>
+    gpus.length > 1 ? `${label} ${index + 1}` : label;
+  const temperatureTone = (celsius: number): UsageTone =>
+    celsius >= 95 ? "error" : celsius >= 85 ? "warning" : null;
+  const rows: Record<MachineLoadItemId, ReactNode> = {
+    cpu: (
+      <UsageRow
+        label={gt({ context: "machine load row label" })`CPU`}
+        fill={snapshot.cpuUtilization === null ? null : percentOf(snapshot.cpuUtilization)}
+        tone={cpuTone}
+        muted
+        onActivate={openMonitor}
+        value={
+          snapshot.cpuUtilization === null
+            ? gt`Unavailable`
+            : `${percentOf(snapshot.cpuUtilization)}%`
+        }
+        tooltip={
+          <span className="text-foreground">
+            {cpuTone === null
+              ? [snapshot.cpuModel, cpuSize].filter(Boolean).join(" · ")
+              : gt`Some tasks are waiting for a free CPU.`}
+          </span>
+        }
+      />
+    ),
+    cpuTemperature:
+      snapshot.cpuTemperatureC === undefined ? null : (
+        <UsageRow
+          label={gt({ context: "machine load row label, keep it short" })`CPU temp`}
+          fill={Math.min(100, Math.max(0, snapshot.cpuTemperatureC))}
+          tone={temperatureTone(snapshot.cpuTemperatureC)}
+          muted
+          onActivate={openMonitor}
+          value={`${snapshot.cpuTemperatureC} °C`}
+          tooltip={
+            <span className="text-foreground">{snapshot.cpuModel ?? gt`CPU temperature`}</span>
+          }
+        />
+      ),
+    memory: (
+      <UsageRow
+        label={gt({ context: "machine load row label" })`Memory`}
+        fill={
+          snapshot.totalMemoryBytes > 0 ? percentOf(usedMemory / snapshot.totalMemoryBytes) : null
+        }
+        tone={toneOf(pressure?.memory)}
+        muted
+        onActivate={openMonitor}
+        value={`${formatBytes(usedMemory)} / ${formatBytes(snapshot.totalMemoryBytes)}`}
+        tooltip={
+          <span className="text-foreground">
+            {pressure?.memory === undefined || pressure.memory === "none"
+              ? gt`${{ available: formatBytes(snapshot.availableMemoryBytes) }} available`
+              : gt`Agents keep waiting while the system frees up memory.`}
+          </span>
+        }
+      />
+    ),
+    gpu: gpus.map((gpu, index) => (
+      <UsageRow
+        // oxlint-disable-next-line react/no-array-index-key -- two equal cards share a name.
+        key={index}
+        label={gpuLabel(gt({ context: "machine load row label" })`GPU`, index)}
+        fill={gpu.utilization === null ? null : percentOf(gpu.utilization)}
+        tone={null}
+        muted
+        onActivate={openMonitor}
+        value={gpu.utilization === null ? gt`Unavailable` : `${percentOf(gpu.utilization)}%`}
+        tooltip={<span className="text-foreground">{gpu.name}</span>}
+      />
+    )),
+    gpuTemperature: gpus.map((gpu, index) =>
+      gpu.temperatureC === undefined ? null : (
+        <UsageRow
+          // oxlint-disable-next-line react/no-array-index-key -- two equal cards share a name.
+          key={index}
+          label={gpuLabel(
+            gt({ context: "machine load row label, keep it short" })`GPU temp`,
+            index,
+          )}
+          fill={Math.min(100, Math.max(0, gpu.temperatureC))}
+          tone={temperatureTone(gpu.temperatureC)}
+          muted
+          onActivate={openMonitor}
+          value={`${gpu.temperatureC} °C`}
+          tooltip={<span className="text-foreground">{gpu.name}</span>}
+        />
+      ),
+    ),
+    gpuMemory: gpus.map((gpu, index) => (
+      <UsageRow
+        // oxlint-disable-next-line react/no-array-index-key -- two equal cards share a name.
+        key={index}
+        label={gpuLabel(
+          gt({ context: "machine load row label: graphics card memory, keep it short" })`VRAM`,
+          index,
+        )}
+        fill={
+          gpu.memoryTotalBytes > 0 ? percentOf(gpu.memoryUsedBytes / gpu.memoryTotalBytes) : null
+        }
+        tone={null}
+        muted
+        onActivate={openMonitor}
+        value={`${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)}`}
+        tooltip={<span className="text-foreground">{gpu.name}</span>}
+      />
+    )),
+    disk:
+      storage === null ? null : (
+        <UsageRow
+          label={gt({ context: "machine load row label" })`Disk`}
+          fill={storage.primary.usedPercent}
+          tone={toneOf(pressure?.disk)}
+          muted
+          onActivate={openMonitor}
+          value={`${formatBytes(storage.primary.usedBytes)} / ${formatBytes(storage.primary.totalBytes)}`}
+          ariaValue={gt`${{ used: formatBytes(storage.primary.usedBytes) }} of ${{ total: formatBytes(storage.primary.totalBytes) }} used, ${{ free: formatBytes(storage.primary.freeBytes) }} free`}
+          tooltip={
+            <DiskTooltip
+              storage={storage}
+              diskPressure={pressure?.disk}
+              pressureFreeBytes={pressure?.diskFreeBytes}
+            />
+          }
+        />
+      ),
+    diskIo:
+      ioTone === null ? null : (
+        <UsageRow
+          label={gt({ context: "machine load row label" })`Disk I/O`}
+          fill={null}
+          tone={ioTone}
+          value={
+            ioTone === "error"
+              ? gt({ context: "disk I/O wait time" })`High wait time`
+              : gt({ context: "disk I/O wait time" })`Elevated wait time`
+          }
+          description={[ioDetail]}
+          tooltip={ioDetail}
+          onActivate={openMonitor}
+        />
+      ),
+  };
+  const shown = items.filter((item) => item.visible && machineReports(snapshot, item.id));
+  if (shown.length === 0) return null;
   return (
     <ThreadDetailsSection
       headingId="thread-details-machine-load-heading"
@@ -197,81 +373,9 @@ export function ThreadDetailsMachineLoad({
       data-thread-details-compact-rows
     >
       <div className="grid grid-cols-[auto_minmax(1.5rem,1fr)_auto] gap-x-3 text-xs">
-        <UsageRow
-          label={gt({ context: "machine load row label" })`CPU`}
-          fill={snapshot.cpuUtilization === null ? null : percentOf(snapshot.cpuUtilization)}
-          tone={cpuTone}
-          muted
-          onActivate={openMonitor}
-          value={
-            snapshot.cpuUtilization === null
-              ? gt`Unavailable`
-              : `${percentOf(snapshot.cpuUtilization)}%`
-          }
-          tooltip={
-            <span className="text-foreground">
-              {cpuTone === null
-                ? gt`${plural(
-                    { count: snapshot.cpuCount },
-                    {
-                      one: part`${{ count: snapshot.cpuCount }} CPU`,
-                      other: part`${{ count: snapshot.cpuCount }} CPUs`,
-                    },
-                  )}`
-                : gt`Some tasks are waiting for a free CPU.`}
-            </span>
-          }
-        />
-        <UsageRow
-          label={gt({ context: "machine load row label" })`Memory`}
-          fill={
-            snapshot.totalMemoryBytes > 0 ? percentOf(usedMemory / snapshot.totalMemoryBytes) : null
-          }
-          tone={toneOf(pressure?.memory)}
-          muted
-          onActivate={openMonitor}
-          value={`${formatBytes(usedMemory)} / ${formatBytes(snapshot.totalMemoryBytes)}`}
-          tooltip={
-            <span className="text-foreground">
-              {pressure?.memory === undefined || pressure.memory === "none"
-                ? gt`${{ available: formatBytes(snapshot.availableMemoryBytes) }} available`
-                : gt`Agents keep waiting while the system frees up memory.`}
-            </span>
-          }
-        />
-        {storage !== null ? (
-          <UsageRow
-            label={gt({ context: "machine load row label" })`Disk`}
-            fill={storage.primary.usedPercent}
-            tone={toneOf(pressure?.disk)}
-            muted
-            onActivate={openMonitor}
-            value={`${formatBytes(storage.primary.usedBytes)} / ${formatBytes(storage.primary.totalBytes)}`}
-            ariaValue={gt`${{ used: formatBytes(storage.primary.usedBytes) }} of ${{ total: formatBytes(storage.primary.totalBytes) }} used, ${{ free: formatBytes(storage.primary.freeBytes) }} free`}
-            tooltip={
-              <DiskTooltip
-                storage={storage}
-                diskPressure={pressure?.disk}
-                pressureFreeBytes={pressure?.diskFreeBytes}
-              />
-            }
-          />
-        ) : null}
-        {ioTone !== null ? (
-          <UsageRow
-            label={gt({ context: "machine load row label" })`Disk I/O`}
-            fill={null}
-            tone={ioTone}
-            value={
-              ioTone === "error"
-                ? gt({ context: "disk I/O wait time" })`High wait time`
-                : gt({ context: "disk I/O wait time" })`Elevated wait time`
-            }
-            description={[ioDetail]}
-            tooltip={ioDetail}
-            onActivate={openMonitor}
-          />
-        ) : null}
+        {shown.map((item) => (
+          <Fragment key={item.id}>{rows[item.id]}</Fragment>
+        ))}
       </div>
     </ThreadDetailsSection>
   );

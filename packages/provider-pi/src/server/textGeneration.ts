@@ -4,7 +4,8 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { ProviderDriverKind, TextGenerationError } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import {
   brokenVersionDetail,
@@ -18,6 +19,7 @@ import { makePiRpcConnection, piRecordField, piRecordString, resolvePiModelSlug 
 import { buildPiRpcLaunch, resolvePiLaunchArgs } from "./mcpInjection.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import { isPiThinkingLevel } from "./modelCapabilities.ts";
+import { isLocalModelsBaseUrl } from "./customApi.ts";
 import { runPiVersionCommand } from "./status.ts";
 
 const PI_TIMEOUT_MS = 180_000;
@@ -123,11 +125,13 @@ export const makePiTextGeneration = Effect.fn("makePiTextGeneration")(function* 
           );
       }
 
-      if (thinking !== undefined && isPiThinkingLevel(thinking)) {
+      // One slot serves the whole computer: a title that thinks first holds up the thread it names.
+      const level = isLocalModelsBaseUrl(piSettings.customProviderBaseUrl) ? "off" : thinking;
+      if (level !== undefined && isPiThinkingLevel(level)) {
         // Pi rejects xhigh/max for models without a thinkingLevelMap entry; a stale saved
         // level falls back to Pi's default instead of failing the whole generation.
         yield* connection
-          .request({ type: "set_thinking_level", level: thinking })
+          .request({ type: "set_thinking_level", level })
           .pipe(Effect.catchTags({ PiRpcError: () => Effect.void }));
       }
 

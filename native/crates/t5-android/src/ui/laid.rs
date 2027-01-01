@@ -118,7 +118,7 @@ mod tests {
         app.draw(&mut pixmap, Insets::default());
         assert_eq!(blocks(&app, "m1"), first);
         let shown = |app: &App| app.laid.by_id["m4"].blocks.iter().any(|(laid, ..)| {
-            matches!(laid, super::super::Laid::Answer(pieces) if pieces.iter().flat_map(|piece| &piece.runs).any(|run| run.text.contains("Watch")))
+            matches!(laid, super::super::Laid::Answer(pieces) if pieces.iter().flat_map(|piece| piece.all_runs()).any(|run| run.text.contains("Watch")))
         });
         assert!(shown(&app));
 

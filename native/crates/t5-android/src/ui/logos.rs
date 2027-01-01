@@ -83,15 +83,16 @@ pub(super) fn logo_source(instance: &Value, driver: &str, dark: bool) -> Option<
     if base.contains(":11435") {
         return Some(logo_data::LOCAL_MODELS.into());
     }
-    if base.contains("auto.t5code.invalid") {
-        return Some(logo_data::AUTO_MODE.into());
-    }
     let own = instance["logoUrl"]
         .as_str()
         .map(str::trim)
         .filter(|url| url.starts_with("data:image/") || url.starts_with("https://"))
         .map(str::to_owned);
     let website = || favicon(host_of(instance["websiteUrl"].as_str()?)?);
+    // A routing model: the icon chosen for it, else Auto's.
+    if base.contains("auto.t5code.invalid") {
+        return own.or_else(|| Some(logo_data::AUTO_MODE.into()));
+    }
     if !base.is_empty() {
         let bundled = || logo_data::api_logo(host_of(base)?).map(str::to_owned);
         return own.or_else(bundled).or_else(website).or_else(|| api_source(base));

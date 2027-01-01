@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { UNITY_MCP_VERSION } from "@t3tools/contracts";
+import { UNITY_MCP_VERSION } from "@t3tools/contracts/mcpStore";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { type EngineHost, listEngineProjects, setupEngineProject } from "./GameEngineSetup.ts";

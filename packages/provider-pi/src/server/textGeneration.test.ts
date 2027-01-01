@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -178,9 +178,17 @@ it.effect("keeps the reply when Pi answers after a failed attempt", () =>
 it.effect.each([
   { model: "demo/demo-model", thinking: "off", expected: "off", version: "0.84.3" },
   { model: "demo/demo-model", thinking: undefined, expected: undefined, version: "0.84.3" },
+  // A model on this computer never thinks about a title.
+  {
+    model: "demo/demo-model",
+    thinking: "high",
+    expected: "off",
+    version: "0.84.3",
+    baseUrl: "http://127.0.0.1:11435/v1",
+  },
 ])(
   "handles thinking=$thinking for $model on Pi $version",
-  ({ model, thinking, expected, version }) =>
+  ({ model, thinking, expected, version, baseUrl }) =>
     Effect.gen(function* () {
       const pi = yield* makeFakePi(
         JSON.stringify({ subject: "Update README", body: "" }),
@@ -194,7 +202,7 @@ it.effect.each([
           enabled: true,
           binaryPath: "pi",
           launchArgs: "",
-          customProviderBaseUrl: "",
+          customProviderBaseUrl: baseUrl ?? "",
           customProviderApiKey: "",
           freeModelsOnly: true,
           customModels: [],

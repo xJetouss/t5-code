@@ -1,7 +1,7 @@
 //! The native half of `T5Watch`: asks the computer once for the questions due now.
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use jni::JNIEnv;
@@ -46,11 +46,13 @@ pub extern "system" fn Java_io_github_xjetouss_t5code_rust_T5Watch_nativeCheck<'
     _class: JClass<'a>,
     data_dir: JString<'a>,
 ) -> jni::sys::jobjectArray {
-    let Some(session) = env
-        .get_string(&data_dir)
+    let Some(dir) = env.get_string(&data_dir).ok().map(|dir| PathBuf::from(String::from(dir))) else {
+        return std::ptr::null_mut();
+    };
+    let Some(session) = std::fs::read_to_string(dir.join("session.txt"))
         .ok()
-        .and_then(|dir| std::fs::read_to_string(Path::new(&String::from(dir)).join("session.txt")).ok())
         .and_then(|text| Session::from_text(&text))
+        .and_then(|session| crate::ui::addresses::load(&dir).reach(&session, None).ok())
     else {
         return std::ptr::null_mut();
     };

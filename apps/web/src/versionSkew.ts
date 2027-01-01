@@ -1,9 +1,9 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
-  ServerConfig,
   ServerInstallation,
   ServerSelfUpdateCapability,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environment";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as Schema from "effect/Schema";
@@ -46,6 +46,12 @@ function versionCore(version: string): string {
   return version.replace(/[-+].*$/, "");
 }
 
+/** T5 Code and T3 Code count their releases separately; T5 Code's start at 0.1.1000. */
+function isT5CodeVersion(version: string): boolean {
+  const parsed = parseSemver(version);
+  return parsed?.major === 0 && parsed.minor === 1 && parsed.patch >= 1000;
+}
+
 export function resolveVersionMismatch(
   serverVersion: string | null | undefined,
   clientVersion: string = APP_VERSION,
@@ -54,6 +60,10 @@ export function resolveVersionMismatch(
   const normalizedClientVersion = normalizeVersion(clientVersion);
   const normalizedServerVersion = normalizeVersion(serverVersion);
   if (!normalizedClientVersion || !normalizedServerVersion) {
+    return null;
+  }
+  // Neither is behind the other, and one's update command would replace the other app.
+  if (isT5CodeVersion(normalizedClientVersion) !== isT5CodeVersion(normalizedServerVersion)) {
     return null;
   }
 

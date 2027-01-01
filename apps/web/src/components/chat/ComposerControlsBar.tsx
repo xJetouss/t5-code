@@ -7,15 +7,11 @@ import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
 import { ComposerModelPicker, type RuntimeModeOption } from "./ComposerFooterControls";
-import {
-  type EnvironmentId,
-  type ModelSelection,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { cn } from "~/lib/utils";
 import { resolveComposerTraitsInput } from "./composerProviderState";
@@ -23,6 +19,7 @@ import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { ComposerEffortModeMenu, type EffortModeMenuProps } from "./ComposerModelEffort";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
+import { routedModelLabel } from "./routedModel";
 
 /**
  * The composer footer controls: the model picker, the effort and mode menu beside it, and the
@@ -47,6 +44,7 @@ export function ComposerControlsBar(props: {
   selectedProviderModels: ServerProvider["models"];
   composerModelOptions: ReturnType<typeof useComposerProviderModel>["composerModelOptions"];
   reportedModelSelection: ChatComposerProps["reportedModelSelection"];
+  routedModelSelection: ChatComposerProps["routedModelSelection"];
   promptUltrathink: PromptUltrathink;
   onPromptEdit: (edit: (prompt: string) => string) => void;
   effortDisplay: EffortDisplay;
@@ -95,6 +93,7 @@ export function ComposerControlsBar(props: {
     selectedProviderModels,
     composerModelOptions,
     reportedModelSelection,
+    routedModelSelection,
     promptUltrathink,
     onPromptEdit,
     compatibleRuntimeMode,
@@ -190,6 +189,10 @@ export function ComposerControlsBar(props: {
       ),
     },
   ];
+  const routedLabel =
+    multipleModelSelections === null && routedModelSelection?.routedBy === selectedInstanceId
+      ? routedModelLabel(providerInstanceEntries, routedModelSelection)
+      : null;
   // Its own element, so typing (which rebuilds the controls around it) leaves it cached.
   const composerModelPicker = (
     <ComposerModelPicker
@@ -227,6 +230,16 @@ export function ComposerControlsBar(props: {
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
       )}
       terminalOpen={terminalOpen}
+      {...(routedLabel
+        ? {
+            triggerDetail: routedLabel,
+            triggerSuffix: composerControlsCollapsed ? null : (
+              <span className="max-w-56 min-w-0 truncate text-2xs text-muted-foreground">
+                {routedLabel}
+              </span>
+            ),
+          }
+        : {})}
       open={modelPickerOpen}
       instanceIndicatorBackground={
         composerControlsCollapsed

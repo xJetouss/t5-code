@@ -23,7 +23,7 @@ import {
   type MarketPluginChangeInput,
   type MarketPluginChangeResult,
   type MarketPluginsResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/mcpStore";
 import * as Effect from "effect/Effect";
 
 import { listEngineProjects, setupEngineProject } from "./GameEngineSetup.ts";

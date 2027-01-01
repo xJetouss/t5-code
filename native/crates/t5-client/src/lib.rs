@@ -7,8 +7,10 @@
 //! The connection runs on the caller's thread ([`run`]); the UI sends [`Command`]s and receives
 //! [`Event`]s over channels.
 
+pub mod addresses;
 pub mod local;
 pub mod markdown;
+mod math;
 pub mod qr_code;
 pub mod agents;
 pub mod alerts;
@@ -219,8 +221,7 @@ pub struct ThreadSummary {
 const LIVE_STATUSES: [&str; 5] = ["preparing", "queued", "starting", "running", "waiting"];
 
 impl ThreadSummary {
-    /// Whether it belongs under Settled now, as the desktop sidebar decides it (`isQuietThread`):
-    /// settled by hand, or idle, seen and untouched for three hours. `now` in epoch seconds.
+    /// Whether it belongs under Settled now: settled or snoozed. `now` in epoch seconds.
     pub fn is_settled(&self, now_seconds: i64) -> bool {
         if self.working || self.needs_you || self.unseen_done {
             return false;
@@ -230,16 +231,10 @@ impl ThreadSummary {
             Some("active") => return false,
             _ => {}
         }
-        if self
-            .snoozed_until
+        self.snoozed_until
             .as_deref()
             .and_then(iso_millis)
             .is_some_and(|until| until > now_seconds * 1000)
-        {
-            return true;
-        }
-        iso_millis(&self.last_activity)
-            .is_some_and(|at| now_seconds * 1000 - at > 3 * 60 * 60 * 1000)
     }
 }
 
@@ -355,6 +350,14 @@ pub fn with_reasoning(selection: &Value, id: &str, value: &str) -> Value {
     options.push(json!({ "id": id, "value": value }));
     selection["options"] = Value::Array(options);
     selection
+}
+
+/// What a thread's model shows as: a routing model in place of the member it picked.
+fn shown_model(selection: &Value) -> Value {
+    match selection["routedBy"].as_str() {
+        Some(routing_id) => json!({ "instanceId": routing_id, "model": "auto" }),
+        None => selection.clone(),
+    }
 }
 
 impl ModelChoice {
@@ -1164,6 +1167,8 @@ pub struct ServerInfo {
     pub version: String,
     pub platform: String,
     pub environment_id: String,
+    /// Where it says it can be reached: home network and Tailscale, as origins.
+    pub addresses: Vec<String>,
 }
 
 fn parse_server_info(config: &Value) -> ServerInfo {
@@ -1178,6 +1183,13 @@ fn parse_server_info(config: &Value) -> ServerInfo {
             .unwrap_or_default()
             .to_owned(),
         environment_id: text(&environment["environmentId"]),
+        addresses: config["directEndpoints"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|endpoint| endpoint["httpBaseUrl"].as_str())
+            .map(|url| url.trim_end_matches('/').to_owned())
+            .collect(),
     }
 }
 
@@ -1239,8 +1251,10 @@ fn parse_host(value: &Value) -> Option<HostLoad> {
 }
 
 const SHELL_REQUEST: &str = "1";
-const PING_EVERY: Duration = Duration::from_secs(10);
+const PING_EVERY: Duration = Duration::from_secs(5);
 const HOST_EVERY: Duration = Duration::from_secs(5);
+/// How long a ping may go unanswered. Without this a phone that left the Wi-Fi waits for minutes.
+const SILENCE: Duration = Duration::from_secs(10);
 /// Thread events other than text deltas reload the chat, at most this often.
 const RELOAD_AFTER: Duration = Duration::from_millis(700);
 
@@ -1356,6 +1370,8 @@ pub fn run(
         }),
     )?;
     let mut last_ping = Instant::now();
+    // From the first ping nothing was heard after.
+    let mut unanswered: Option<Instant> = None;
     let mut last_host = Instant::now() - HOST_EVERY;
     loop {
         loop {
@@ -1371,6 +1387,7 @@ pub fn run(
         if last_ping.elapsed() >= PING_EVERY {
             connection.send(json!({ "_tag": "Ping" }))?;
             last_ping = Instant::now();
+            unanswered.get_or_insert(last_ping);
         }
         if last_host.elapsed() >= HOST_EVERY {
             let id = connection.fresh_id();
@@ -1405,10 +1422,14 @@ pub fn run(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
+                if unanswered.is_some_and(|since| since.elapsed() >= SILENCE) {
+                    return Err("Connection lost: the computer went quiet.".into());
+                }
                 continue;
             }
             Err(error) => return Err(format!("Connection lost: {error}")),
         };
+        unanswered = None;
         let Message::Text(text) = message else {
             continue;
         };
@@ -2255,7 +2276,7 @@ impl ShellState {
                 model: thread
                     .get("modelSelection")
                     .filter(|value| value.is_object())
-                    .cloned(),
+                    .map(shown_model),
                 runtime_mode: thread["runtimeMode"]
                     .as_str()
                     .unwrap_or("full-access")
@@ -2304,12 +2325,12 @@ mod tests {
             last_activity: "2026-01-01T08:00:00.000Z".into(),
             ..Default::default()
         };
-        assert!(old.is_settled(now));
-        let recent = ThreadSummary {
-            last_activity: "2026-01-01T11:00:00.000Z".into(),
-            ..Default::default()
+        assert!(!old.is_settled(now));
+        let snoozed = ThreadSummary {
+            snoozed_until: Some("2026-01-01T13:00:00.000Z".into()),
+            ..old.clone()
         };
-        assert!(!recent.is_settled(now));
+        assert!(snoozed.is_settled(now));
         let pinned = ThreadSummary {
             settled_override: Some("active".into()),
             ..old.clone()
@@ -2317,12 +2338,12 @@ mod tests {
         assert!(!pinned.is_settled(now));
         let settled = ThreadSummary {
             settled_override: Some("settled".into()),
-            ..recent.clone()
+            ..old.clone()
         };
         assert!(settled.is_settled(now));
         let unseen = ThreadSummary {
             unseen_done: true,
-            ..old.clone()
+            ..snoozed.clone()
         };
         assert!(!unseen.is_settled(now));
     }
@@ -2442,6 +2463,18 @@ mod tests {
         );
         assert_eq!(tool.diff[0], DiffLine::Hunk("@@ -1,2 +1,2 @@".into()));
         assert_eq!(entries[2].text, "Done **now**");
+    }
+
+    #[test]
+    fn shows_the_routing_model_instead_of_its_pick() {
+        let own = json!({"instanceId": "claudeAgent", "model": "claude-opus-5-6"});
+        assert_eq!(shown_model(&own), own);
+        let mut routed = own.clone();
+        routed["routedBy"] = json!("t5_auto_fast");
+        assert_eq!(
+            shown_model(&routed),
+            json!({"instanceId": "t5_auto_fast", "model": "auto"})
+        );
     }
 
     #[test]

@@ -1,13 +1,9 @@
 // T5 Code: shares composer prompts with the other clients of the primary environment (the phone)
 // through the server's `composerDrafts` store. Files the phone attached show here too; what is
 // attached here stays here.
-import type {
-  EnvironmentId,
-  ModelSelection,
-  SyncedComposerDraft,
-  SyncedDraftAttachment,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SyncedComposerDraft, SyncedDraftAttachment } from "@t3tools/contracts/composerDrafts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { parseScopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 
 import { DraftId, useComposerDraftStore } from "./composerDraftStore";

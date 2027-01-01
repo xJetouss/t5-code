@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { apiKeyLabel, joinApiKeys } from "@t3tools/shared/apiKeys";
 import { T, useGT } from "gt-react";
 import { EyeIcon, PlusIcon, Trash2Icon } from "lucide-react";

@@ -1,15 +1,14 @@
-import { AUTO_MODE_INSTANCE_ID } from "@t3tools/shared/autoMode";
+import { isRoutingModelInstanceId } from "@t3tools/shared/autoMode";
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import { sameModelSlug } from "@t3tools/shared/customModelSlug";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  ProviderInstanceId,
-  type EnvironmentId,
-  type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/keybindings";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import { ProviderInstanceId, type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -80,7 +79,7 @@ import {
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
-import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
+import { providerModelKey, sortProviderModelItems } from "@t3tools/client-runtime/model-ordering";
 import { hasRuntimeModelCatalog } from "../../providerModels";
 
 type ModelPickerItem = {
@@ -97,6 +96,7 @@ type ModelPickerItem = {
   acpRegistryIconUrl?: string | undefined;
   continuationGroupKey?: string | undefined;
   isLegacy?: boolean | undefined;
+  notice?: string;
   isUnavailable?: boolean | undefined;
 };
 
@@ -180,7 +180,6 @@ function adjacentModelPickerProvider(input: {
   ]!;
 }
 
-const AUTO_INSTANCE = ProviderInstanceId.make(AUTO_MODE_INSTANCE_ID);
 const EMPTY_MODEL_JUMP_LABELS = new Map<string, string>();
 const MODEL_LIST_ESTIMATED_ITEM_SIZE = 32;
 // Rendered heights in `--spacing` units. Chrome is the search box and list padding, plus a 1px border.
@@ -476,14 +475,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const [selectedInstanceId, setSelectedInstanceId] = useState<ProviderInstanceId | "favorites">(
     () => {
       if (
-        (props.lockedProvider !== null && props.activeInstanceId !== AUTO_MODE_INSTANCE_ID) ||
+        (props.lockedProvider !== null && !isRoutingModelInstanceId(props.activeInstanceId)) ||
         activeInstanceHasSelectableUnavailableModel ||
         activeInstanceNeedsSetup
       ) {
         return props.activeInstanceId;
       }
-      // Auto has no tab of its own.
-      if (props.activeInstanceId === AUTO_MODE_INSTANCE_ID) return "favorites";
+      // Routing models have no tab of their own.
+      if (isRoutingModelInstanceId(props.activeInstanceId)) return "favorites";
       const hasPickableFavorite = favorites.some((favorite) => {
         const entry = instanceEntries.find((entry) => entry.instanceId === favorite.provider);
         return (
@@ -508,11 +507,16 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     gitCwd: props.workspaceCwd ?? null,
     instanceId: selectedInstanceId === "favorites" ? undefined : selectedInstanceId,
   });
-  // Auto is always a favorite: it is listed nowhere else.
+  // Routing models are always favorites: they are listed nowhere else.
+  const routingInstanceIds = instanceEntries
+    .map((entry) => entry.instanceId)
+    .filter(isRoutingModelInstanceId);
   const favoritesSet = new Set([
     ...favorites.map((fav) => providerModelKey(fav.provider, fav.model)),
-    ...(modelOptionsByInstance.get(AUTO_INSTANCE) ?? []).map((option) =>
-      providerModelKey(AUTO_INSTANCE, option.slug),
+    ...routingInstanceIds.flatMap((instanceId) =>
+      (modelOptionsByInstance.get(instanceId) ?? []).map((option) =>
+        providerModelKey(instanceId, option.slug),
+      ),
     ),
   ]);
   const [expandedLegacyInstances, setExpandedLegacyInstances] = useState(
@@ -684,6 +688,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           ...(model.subProvider ? { subProvider: model.subProvider } : {}),
           ...(model.badge ? { badge: model.badge } : {}),
           ...(model.isLegacy ? { isLegacy: true } : {}),
+          ...(model.notice ? { notice: model.notice } : {}),
           ...(model.isUnavailable ? { isUnavailable: true } : {}),
           instanceId,
           driverKind: entry.driverKind,
@@ -750,7 +755,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   })();
   const sidebarInstanceEntries = (() => {
     const enabledEntries = instanceEntries.filter(
-      (entry) => isProviderInstancePickerVisible(entry) && entry.instanceId !== AUTO_INSTANCE,
+      (entry) =>
+        isProviderInstancePickerVisible(entry) && !isRoutingModelInstanceId(entry.instanceId),
     );
     if (!isLocked) {
       return enabledEntries;
@@ -768,10 +774,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   })();
   const showSidebar = !isSearching && sidebarInstanceEntries.length > 0;
   const instanceOrder = [
-    AUTO_INSTANCE,
+    ...routingInstanceIds,
     ...instanceEntries
       .map((entry) => entry.instanceId)
-      .filter((instanceId) => instanceId !== AUTO_INSTANCE),
+      .filter((instanceId) => !isRoutingModelInstanceId(instanceId)),
   ];
 
   const filteredModels = (() => {
@@ -1099,6 +1105,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           inline
           items={allItemKeys}
           filteredItems={filteredItemKeys}
+          inputValue={searchQuery}
           filter={null}
           autoHighlight
           open
@@ -1339,9 +1346,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                       providerBadgeText={badgeTextByInstanceId.get(model.instanceId)}
                       showNewBadge={model.badge === "new"}
                       unavailable={model.isUnavailable === true}
+                      notice={model.notice}
                       jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
                       disabledReason={disabledReason}
-                      onToggleFavorite={toggleFavorite}
+                      onToggleFavorite={
+                        isRoutingModelInstanceId(model.instanceId) ? undefined : toggleFavorite
+                      }
                     />
                   );
                 }}

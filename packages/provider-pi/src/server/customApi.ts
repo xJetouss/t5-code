@@ -1,16 +1,20 @@
 // T5 Code: a Pi instance can serve one OpenAI-compatible API. Pi (or Oh My Pi) runs with an agent
 // dir of its own whose models file names that API; the key only ever lives in the environment.
-import type { ResolvedProviderInstanceEnvironment } from "@t3tools/contracts";
-import { settingsSecretLiteral } from "@t3tools/contracts";
+import type { ResolvedProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
+import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
 import { isApiKeyFailoverStatus, parseApiKeys } from "@t3tools/shared/apiKeys";
 import { modelIsFree } from "@t3tools/shared/modelPricing";
 import {
   cachedCustomProviderCheck,
+  cloudflareAccountBase,
+  cloudflareListing,
   knownPaidModels,
   modelReasons,
+  modelSeesImages,
   usableModels,
 } from "@t3tools/provider-opencode/server/customProvider";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as FileSystem from "effect/FileSystem";
@@ -21,6 +25,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import type { PiSettings } from "../settings.ts";
+import { PI_OWN_DEFAULT_PREFIX, PI_THINKING_LEVELS } from "./modelCapabilities.ts";
 
 export const CUSTOM_API_PROVIDER = "t5custom";
 export const CUSTOM_API_KEY_ENV = "T5_CUSTOM_PROVIDER_API_KEY";
@@ -45,18 +50,52 @@ export const customApiAgentDir = (path: Path.Path, stateDir: string, instanceId:
 export interface CustomApiModelDetail {
   readonly reasoning: boolean;
   readonly contextWindow?: number | undefined;
+  /** The listing says it understands images; Pi leaves them out for every other model. */
+  readonly vision?: boolean | undefined;
+  /** The thinking levels T5's gateway read from a local model; `["off", "on"]` for a switch. */
+  readonly thinkingLevels?: ReadonlyArray<string> | undefined;
+  /** Which of them the model takes when nobody chooses. */
+  readonly thinkingDefault?: string | undefined;
+}
+
+/**
+ * Pi's levels as the model has them: null hides one. Pi knows no "on", so a plain switch is its
+ * "high" under that value, which the model picker shows as On. The model's own default is marked in
+ * the value, the one field Pi hands back; the gateway reads any unknown word as that default.
+ */
+function thinkingLevelMap(
+  levels: ReadonlyArray<string>,
+  own: string | undefined,
+): Record<string, string | null> {
+  return Object.fromEntries(
+    PI_THINKING_LEVELS.map((level) => {
+      const value = level === "high" && levels.includes("on") ? "on" : level;
+      if (!levels.includes(value)) return [level, null];
+      return [level, value === own ? `${PI_OWN_DEFAULT_PREFIX}${value}` : value];
+    }),
+  );
 }
 
 /** A models-file entry. `reasoning` makes Pi request thinking and offer thinking levels. */
 export function customApiModelEntry(
   id: string,
   detail?: CustomApiModelDetail,
-): { readonly id: string; readonly reasoning?: true; readonly contextWindow?: number } {
+): {
+  readonly id: string;
+  readonly reasoning?: true;
+  readonly contextWindow?: number;
+  readonly input?: ReadonlyArray<"text" | "image">;
+  readonly thinkingLevelMap?: Record<string, string | null>;
+} {
   const reasoning = detail?.reasoning ?? modelReasons(id, {});
   return {
     id,
     ...(reasoning ? { reasoning: true as const } : {}),
     ...(detail?.contextWindow ? { contextWindow: detail.contextWindow } : {}),
+    ...(detail?.vision ? { input: ["text", "image"] as const } : {}),
+    ...(reasoning && detail?.thinkingLevels?.length
+      ? { thinkingLevelMap: thinkingLevelMap(detail.thinkingLevels, detail.thinkingDefault) }
+      : {}),
   };
 }
 
@@ -167,7 +206,10 @@ export const isLoopbackBaseUrl = (baseUrl: string): boolean =>
 
 /** T5's own gateway to the models on this computer (`T5Engine.ts` owns the port). */
 export const isLocalModelsBaseUrl = (baseUrl: string | undefined): boolean =>
-  baseUrl !== undefined && isLoopbackBaseUrl(baseUrl) && /:11435(?:\/|$)/.test(baseUrl.trim());
+  baseUrl !== undefined &&
+  isLoopbackBaseUrl(baseUrl) &&
+  // The same override the engine reads.
+  new URL(baseUrl.trim()).port === (process.env.T5_ENGINE_PORT ?? "11435");
 
 /** The model ids an existing models file names, so a failed listing can keep them. */
 function modelsFileModelIds(content: string): ReadonlyArray<string> {
@@ -279,7 +321,12 @@ const fetchModelIds = Effect.fn("PiCustomApi.fetchModelIds")(function* (
   apiKeys: ReadonlyArray<string>,
   freeOnly: boolean,
 ) {
-  const url = `${baseUrl.trim().replace(/\/+$/, "")}/models`;
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  // Workers AI has no OpenAI-style `/models` listing; its model search names the text models.
+  const cloudflare = cloudflareAccountBase(base);
+  const url = cloudflare
+    ? `${cloudflare}/ai/models/search?task=Text%20Generation&per_page=500`
+    : `${base}/models`;
   const [firstKey = "", ...otherKeys] = apiKeys;
   // A key that is out of quota or refused must not hide the models the other keys can list.
   const listing = yield* otherKeys.reduce(
@@ -292,11 +339,121 @@ const fetchModelIds = Effect.fn("PiCustomApi.fetchModelIds")(function* (
       ),
     requestListing(url, firstKey),
   );
+  const raw = cloudflare ? cloudflareListing(listing) : listing;
   const google = /generativelanguage\.googleapis\.com/i.test(baseUrl);
   // Google's OpenAI-compatible listing names models `models/<id>`; chat calls take the bare id.
   const bare = (id: string) => (google ? id.replace(/^models\//, "") : id);
-  const ids = parseModelIds(listing, freeOnly, knownPaidModels(baseUrl)).map(bare);
-  return { ids, details: parseModelDetails(listing, bare) };
+  const ids = parseModelIds(raw, freeOnly, knownPaidModels(baseUrl)).map(bare);
+  return { ids, details: parseModelDetails(raw, bare) };
+});
+
+const USABLE_MODELS_FILE = "usable-models.json";
+const MODEL_TEST_TIMEOUT = "20 seconds";
+
+interface UsableModelsCache {
+  readonly baseUrl: string;
+  /** Per model id, the UTC day of its last clear answer and whether the API took the call. */
+  readonly models: Record<string, { readonly day: string; readonly usable: boolean }>;
+}
+
+function parseUsableModelsCache(content: string, baseUrl: string): UsableModelsCache["models"] {
+  try {
+    const parsed = JSON.parse(content) as Partial<UsableModelsCache> | null;
+    return parsed?.baseUrl === baseUrl && parsed.models ? parsed.models : {};
+  } catch {
+    return {};
+  }
+}
+
+const usableModelsFile = (cache: UsableModelsCache): string =>
+  `${JSON.stringify(cache, null, 2)}\n`;
+
+/** One tiny call shaped like Pi's own, with a tool: true or false when the API's answer is clear. */
+const testModel = Effect.fn("PiCustomApi.testModel")(function* (
+  base: string,
+  apiKey: string,
+  model: string,
+) {
+  const httpClient = yield* HttpClient.HttpClient;
+  const response = yield* httpClient.execute(
+    HttpClientRequest.post(`${base}/chat/completions`).pipe(
+      HttpClientRequest.bearerToken(apiKey),
+      HttpClientRequest.bodyJsonUnsafe({
+        model,
+        messages: [{ role: "user", content: "ok" }],
+        max_tokens: 1,
+        tools: [
+          {
+            type: "function",
+            function: {
+              name: "read",
+              description: "Read a file",
+              parameters: {
+                type: "object",
+                properties: { path: { type: "string" } },
+                required: ["path"],
+              },
+            },
+          },
+        ],
+      }),
+    ),
+  );
+  yield* Effect.ignore(response.text);
+  if (response.status < 300) return true;
+  // A bad key, a used-up daily allowance and server trouble say nothing about the model.
+  return [400, 402, 403, 404, 405, 410, 422].includes(response.status) ? false : undefined;
+}, Effect.timeout(MODEL_TEST_TIMEOUT));
+
+/**
+ * Cloudflare's model search also names models this account cannot call: not on the Workers Free
+ * plan, needing a licence or beta access, not made for chat, or without tools. Nothing in the
+ * listing says so, so each model is tried once a day and the refused ones are left out. Without a
+ * clear answer the last one counts; a model never answered for stays listed.
+ */
+const withoutRefusedModels = Effect.fn("PiCustomApi.withoutRefusedModels")(function* (input: {
+  readonly agentDir: string;
+  readonly baseUrl: string;
+  readonly apiKeys: ReadonlyArray<string>;
+  readonly ids: ReadonlyArray<string>;
+}) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const base = input.baseUrl.trim().replace(/\/+$/, "");
+  const filePath = path.join(input.agentDir, USABLE_MODELS_FILE);
+  const known = parseUsableModelsCache(
+    yield* fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => "")),
+    base,
+  );
+  const day = DateTime.formatIso(yield* DateTime.now).slice(0, 10);
+  const tested = yield* Effect.forEach(
+    input.ids.filter((id) => known[id]?.day !== day),
+    Effect.fnUntraced(function* (id) {
+      let usable: boolean | undefined;
+      // The relay moves on to the next key when one is refused, so any key will do.
+      for (const key of input.apiKeys) {
+        const answer = yield* testModel(base, key, id).pipe(Effect.orElseSucceed(() => undefined));
+        usable = answer ?? usable;
+        if (usable) break;
+      }
+      return { id, usable };
+    }),
+    { concurrency: 6 },
+  );
+  const models = { ...known };
+  for (const { id, usable } of tested) {
+    if (usable !== undefined) models[id] = { day, usable };
+  }
+  if (tested.some(({ usable }) => usable !== undefined)) {
+    const cache: UsableModelsCache = { baseUrl: base, models };
+    yield* fileSystem
+      .makeDirectory(input.agentDir, { recursive: true })
+      .pipe(
+        Effect.andThen(fileSystem.writeFileString(filePath, usableModelsFile(cache))),
+        Effect.ignore,
+      );
+  }
+  return input.ids.filter((id) => models[id]?.usable !== false);
 });
 
 /** Reasoning and context window per model id, from the listing's own fields where it has them. */
@@ -323,6 +480,13 @@ export function parseModelDetails(
     details.set(id, {
       reasoning: modelReasons(id, fields),
       ...(context === undefined ? {} : { contextWindow: context }),
+      ...(modelSeesImages(fields) ? { vision: true } : {}),
+      ...(Array.isArray(fields.reasoning_levels) && fields.reasoning_levels.length > 0
+        ? { thinkingLevels: fields.reasoning_levels.filter((level) => typeof level === "string") }
+        : {}),
+      ...(typeof fields.reasoning_default === "string"
+        ? { thinkingDefault: fields.reasoning_default }
+        : {}),
     });
   }
   return details;
@@ -370,6 +534,18 @@ export const syncCustomApiModels = Effect.fn("PiCustomApi.syncModels")(function*
     ),
     Effect.retry({ times: loopback ? 3 : 0, schedule: Schedule.spaced("1500 millis") }),
     Effect.map((result): CustomApiListing | undefined => result),
+    Effect.flatMap((result) => {
+      const baseUrl = input.config.customProviderBaseUrl;
+      const apiKeys = parseApiKeys(customApiApiKeys(input.config));
+      return result && apiKeys.length > 0 && cloudflareAccountBase(baseUrl.trim())
+        ? withoutRefusedModels({
+            agentDir: input.agentDir,
+            baseUrl,
+            apiKeys,
+            ids: result.ids,
+          }).pipe(Effect.map((ids): CustomApiListing | undefined => ({ ...result, ids })))
+        : Effect.succeed(result);
+    }),
     Effect.catch((cause) =>
       cause instanceof Error && cause.message === EMPTY_LOCAL_LISTING
         ? Effect.succeed<CustomApiListing | undefined>({ ids: [], details: new Map() })

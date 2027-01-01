@@ -1,12 +1,12 @@
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
-  ModelSelection,
   OrchestrationV2ModelSwitch,
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
-  ProviderInstanceId,
-  ServerProvider,
-  ServerProviderModel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
+import { isRoutingModelInstanceId, routingModelOf } from "@t3tools/shared/autoMode";
 import {
   DEFAULT_VARIANT_CHOICE_ID,
   getModelSelectionStringOptionValue,
@@ -60,6 +60,8 @@ export function resolvePendingHandoff(
       (run.startedAt !== null || (run.status === "starting" && run.contextHandoffId !== null)),
   )?.modelSelection;
   if (from === undefined || selection == null) return null;
+  // T5 Code: a routing model changes what it runs on by itself; to the user it stays one model.
+  if (sameRoutingModel(from, selection)) return null;
   const source = providers.find((provider) => provider.instanceId === from.instanceId);
   const target = providers.find((provider) => provider.instanceId === selection.instanceId);
   const needsHandoff =
@@ -68,6 +70,11 @@ export function resolvePendingHandoff(
       source.driver !== target?.driver ||
       source.continuation.groupKey !== target.continuation?.groupKey);
   return needsHandoff ? { from: [from], to: selection } : null;
+}
+
+function sameRoutingModel(left: ModelSelection, right: ModelSelection): boolean {
+  const routingModel = routingModelOf(left);
+  return routingModel !== undefined && routingModel === routingModelOf(right);
 }
 
 export function resolveHandoffEndpoints(
@@ -86,6 +93,8 @@ export function resolveHandoffEndpoints(
   const fromEndpoints: ReadonlyArray<{
     readonly instanceId: ProviderInstanceId;
     readonly model?: string | undefined;
+    /** T5 Code: the routing model this endpoint shows as. */
+    readonly routedBy?: ProviderInstanceId | undefined;
   }> =
     item.fromModelSelections !== undefined && item.fromModelSelections.length > 0
       ? item.fromModelSelections
@@ -93,7 +102,26 @@ export function resolveHandoffEndpoints(
           instanceId,
           model: latestRunModelBefore(runs, instanceId, handoffRun?.ordinal),
         }));
-  return { from: fromEndpoints, to: { instanceId: item.toProviderInstanceId, model: toModel } };
+  const toSelection =
+    handoffRun?.modelSelection.instanceId === item.toProviderInstanceId
+      ? handoffRun.modelSelection
+      : undefined;
+  const to: (typeof fromEndpoints)[number] = {
+    instanceId: item.toProviderInstanceId,
+    model: toModel,
+    ...(toSelection?.routedBy === undefined ? {} : { routedBy: toSelection.routedBy }),
+  };
+  return {
+    // Within one routing model only what it moved to is worth naming.
+    from: fromEndpoints.filter(
+      (from) =>
+        toSelection === undefined ||
+        routingModelOf(toSelection) === undefined ||
+        (isRoutingModelInstanceId(from.instanceId) ? from.instanceId : from.routedBy) !==
+          routingModelOf(toSelection),
+    ),
+    to,
+  };
 }
 
 function latestRunModelBefore(
@@ -148,9 +176,12 @@ export function resolveModelSwitchLabel(
     provider,
   ) => resolveModelShortName(model, provider?.driver) ?? model.name,
 ): string | null {
+  if (sameRoutingModel(modelSwitch.from, modelSwitch.to)) return null;
   const change = resolveModelSwitchChange(modelSwitch, providers);
   if (change === null) return null;
   const nameOf = (selection: ModelSelection) => {
+    const routing = providers.find((candidate) => candidate.instanceId === selection.routedBy);
+    if (routing?.displayName) return routing.displayName;
     const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
     const model = provider?.models.find((candidate) => candidate.slug === selection.model);
     return model ? displayModelName(model, provider) : selection.model;

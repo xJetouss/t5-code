@@ -4,6 +4,7 @@
 // records what the API reveals only on real traffic: request counts, token usage and rate-limit
 // headers. That gives every custom provider a usage bar, even when its API publishes no limits.
 import {
+  AUTO_MODE_INSTANCE_ID,
   AUTO_MODE_MODEL_ID,
   type AutoMember,
   isAutoModeBaseUrl,
@@ -64,8 +65,8 @@ interface Route {
   apiKeys: ReadonlyArray<string>;
   /** Google AI Studio's own format: no OpenAI-style fallback, quotas from its 429s. */
   google: boolean;
-  /** Auto: every call goes to one of the members chosen in Settings. */
-  auto?: boolean;
+  /** A routing model, by its name: every call goes to one of the members chosen in Settings. */
+  auto?: string;
 }
 
 const routes = new Map<string, Route>();
@@ -243,43 +244,47 @@ function record(id: string, headers: NodeHttp.IncomingHttpHeaders, tokens: numbe
   scheduleSave();
 }
 
-/** The "other" route of Settings → Routing, read from the settings file when a call fails. */
-interface FallbackTarget {
-  readonly id: string;
-  readonly model: string;
-}
-
 const SETTINGS_FILE = NodePath.join(
   process.env.T3CODE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".t3-fork"),
   "userdata",
   "settings.json",
 );
-let settingsCache: { mtimeMs: number; fallback: FallbackTarget | null } | undefined;
-let autoCache: { mtimeMs: number; members: ReadonlyArray<AutoMember> } | undefined;
+let autoCache: { mtimeMs: number; members: Map<string, ReadonlyArray<AutoMember>> } | undefined;
 
-/** The models Settings → Providers → Auto lists, in the user's order. */
-function readAutoMembers(): ReadonlyArray<AutoMember> {
+interface StoredSettings {
+  readonly autoMode?: { readonly members?: unknown; readonly models?: unknown };
+  readonly providerInstances?: Record<string, { readonly enabled?: unknown } | undefined>;
+}
+
+/** The models of routing model `id`, in the user's order. */
+function readAutoMembers(id: string): ReadonlyArray<AutoMember> {
   try {
     const { mtimeMs } = NodeFS.statSync(SETTINGS_FILE);
-    if (autoCache?.mtimeMs === mtimeMs) return autoCache.members;
-    const parsed = JSON.parse(NodeFS.readFileSync(SETTINGS_FILE, "utf8")) as {
-      autoMode?: { members?: unknown };
-      providerInstances?: Record<string, { enabled?: unknown } | undefined>;
-    } | null;
-    const listed: ReadonlyArray<unknown> = Array.isArray(parsed?.autoMode?.members)
-      ? parsed.autoMode.members
-      : [];
-    const members = listed.flatMap((entry): AutoMember[] => {
-      const { instanceId, model } = (entry ?? {}) as { instanceId?: unknown; model?: unknown };
-      // A provider switched off since keeps its relay route until the next start.
-      return typeof instanceId === "string" &&
-        typeof model === "string" &&
-        parsed?.providerInstances?.[instanceId]?.enabled !== false
-        ? [{ instanceId, model }]
-        : [];
-    });
-    autoCache = { mtimeMs, members };
-    return members;
+    if (autoCache?.mtimeMs !== mtimeMs) {
+      const parsed = JSON.parse(
+        NodeFS.readFileSync(SETTINGS_FILE, "utf8"),
+      ) as StoredSettings | null;
+      const membersOf = (listed: unknown) =>
+        (Array.isArray(listed) ? listed : []).flatMap((entry: unknown): AutoMember[] => {
+          const { instanceId, model } = (entry ?? {}) as { instanceId?: unknown; model?: unknown };
+          // A provider switched off since keeps its relay route until the next start.
+          return typeof instanceId === "string" &&
+            typeof model === "string" &&
+            parsed?.providerInstances?.[instanceId]?.enabled !== false
+            ? [{ instanceId, model }]
+            : [];
+        });
+      const members = new Map([[AUTO_MODE_INSTANCE_ID, membersOf(parsed?.autoMode?.members)]]);
+      const models = parsed?.autoMode?.models;
+      for (const entry of Array.isArray(models) ? (models as ReadonlyArray<unknown>) : []) {
+        const stored = (entry ?? {}) as { instanceId?: unknown; members?: unknown };
+        if (typeof stored.instanceId === "string") {
+          members.set(stored.instanceId, membersOf(stored.members));
+        }
+      }
+      autoCache = { mtimeMs, members };
+    }
+    return autoCache.members.get(id) ?? [];
   } catch {
     return [];
   }
@@ -302,49 +307,6 @@ function messagesOf(body: Buffer): unknown {
     return undefined;
   }
 }
-
-function readFallback(): FallbackTarget | null {
-  try {
-    const { mtimeMs } = NodeFS.statSync(SETTINGS_FILE);
-    if (settingsCache?.mtimeMs === mtimeMs) return settingsCache.fallback;
-    const parsed: unknown = JSON.parse(NodeFS.readFileSync(SETTINGS_FILE, "utf8"));
-    const routing =
-      parsed && typeof parsed === "object"
-        ? (parsed as { taskRouting?: unknown }).taskRouting
-        : undefined;
-    let fallback: FallbackTarget | null = null;
-    if (routing && typeof routing === "object") {
-      const { fallbackEnabled, routes: routeList } = routing as {
-        fallbackEnabled?: unknown;
-        routes?: unknown;
-      };
-      const other = Array.isArray(routeList)
-        ? routeList.find(
-            (route): route is { instanceId: string; model: string } =>
-              route !== null &&
-              typeof route === "object" &&
-              (route as { task?: unknown }).task === "other" &&
-              typeof (route as { instanceId?: unknown }).instanceId === "string" &&
-              typeof (route as { model?: unknown }).model === "string",
-          )
-        : undefined;
-      if (fallbackEnabled !== false && other) {
-        // Picker slugs carry OpenCode's provider prefix; the API wants the bare model id.
-        fallback = { id: other.instanceId, model: other.model.replace(/^t3custom\//, "") };
-      }
-    }
-    settingsCache = { mtimeMs, fallback };
-    return fallback;
-  } catch {
-    return null;
-  }
-}
-
-/** Status codes that mean "this API can't answer now", worth another model. */
-// 413: the request alone is over the provider's limit (Groq's free tier allows 8,000 tokens a
-// minute; OpenCode's prompt and tool list are about that size), so another model must take it.
-const FAILOVER_STATUS = (status: number) =>
-  status === 429 || status === 413 || status === 408 || status >= 500;
 
 function modelOf(body: Buffer): string | undefined {
   try {
@@ -378,6 +340,30 @@ export function bodyWithoutStore(body: Buffer): Buffer {
   }
 }
 
+/** Which member answered a routing model's call, by the answer's own id; the newest ones only. */
+const servedAnswers = new Map<string, AutoMember>();
+const lastServed = new Map<string, AutoMember>();
+const SERVED_ANSWERS_KEPT = 500;
+const answerKey = (routingId: string, answerId: string) => `${routingId}|${answerId}`;
+
+function rememberServed(routingId: string, answer: string, member: AutoMember): void {
+  lastServed.set(routingId, member);
+  const answerId = /"id"\s*:\s*"([^"]+)"/.exec(answer)?.[1];
+  if (!answerId) return;
+  servedAnswers.set(answerKey(routingId, answerId), member);
+  if (servedAnswers.size > SERVED_ANSWERS_KEPT) {
+    servedAnswers.delete(servedAnswers.keys().next().value!);
+  }
+}
+
+/** The model behind routing model `routingId` that gave an answer, else its newest one. */
+export function servedMember(routingId: string, answerId?: string): AutoMember | undefined {
+  return (
+    (answerId === undefined ? undefined : servedAnswers.get(answerKey(routingId, answerId))) ??
+    lastServed.get(routingId)
+  );
+}
+
 function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse): void {
   const url = new URL(request.url ?? "/", "http://relay.local");
   const [, rawId, ...rest] = url.pathname.split("/");
@@ -388,13 +374,13 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
     return;
   }
   const suffix = rest.join("/");
-  if (route.auto && request.method === "GET") {
+  if (route.auto !== undefined && request.method === "GET") {
     request.resume();
     response.writeHead(200, { "content-type": "application/json" });
     response.end(
       JSON.stringify({
         object: "list",
-        data: [{ id: AUTO_MODE_MODEL_ID, object: "model", name: "Auto", free: true }],
+        data: [{ id: AUTO_MODE_MODEL_ID, object: "model", name: route.auto, free: true }],
       }),
     );
     return;
@@ -414,24 +400,26 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
   };
 
   // The body is buffered (chat requests are small) so a call can be sent again: after a local
-  // server such as FreeLLMAPI or Ollama was started, or to the fallback model when the API fails.
+  // server such as FreeLLMAPI or Ollama was started, or to a routing model's next choice.
   const chunks: Buffer[] = [];
   request.on("data", (chunk: Buffer) => chunks.push(chunk));
   request.on("end", () => {
     const received = Buffer.concat(chunks);
     const original = route.google && isModelCall ? bodyWithoutStore(received) : received;
 
-    const autoMembers = route.auto
+    const isAuto = route.auto !== undefined;
+    const autoMembers = isAuto
       ? rankAutoMembers(
-          readAutoMembers().filter(
+          readAutoMembers(id).filter(
             (member) => autoOnlyRoutes.has(member.instanceId) || routes.has(member.instanceId),
           ),
           classifyTask(lastUserText(messagesOf(original))),
         )
       : [];
     const autoTried: AutoMember[] = [];
-    /** Auto's next model for this call, or null when each was tried. */
+    /** The routing model's next choice for this call, or null when each was tried. */
     const autoAttempt = (): (() => void) | null => {
+      if (!isAuto) return null;
       const current = autoTried.at(-1);
       if (current) autoFailures.set(autoFailureKey(current), Date.now());
       for (;;) {
@@ -440,40 +428,12 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
         autoTried.push(member);
         const target = autoOnlyRoutes.get(member.instanceId) ?? routes.get(member.instanceId);
         const body = bodyWithModel(original, upstreamCustomModelId(member.model));
-        if (!target || target.auto || target.google || !body) continue;
+        if (!target || target.auto !== undefined || target.google || !body) continue;
         const memberHeaders: NodeHttp.OutgoingHttpHeaders = { ...headers };
         // The key of another provider must never reach this one.
         delete memberHeaders.authorization;
-        return () =>
-          send(member.instanceId, target, body, memberHeaders, { local: false, fallback: false });
+        return () => send(member.instanceId, target, body, memberHeaders, { local: false });
       }
-    };
-
-    /** The fallback attempt, or null when there is none or it is this same call. */
-    const fallbackAttempt = (): (() => void) | null => {
-      if (route.auto) return autoAttempt();
-      if (!isModelCall || route.google) return null;
-      const fallback = readFallback();
-      if (!fallback) return null;
-      const fallbackRoute = routes.get(fallback.id);
-      // Google's format differs from the OpenAI one, so it neither takes nor hands over a call.
-      if (!fallbackRoute || fallbackRoute.google) return null;
-      const body = bodyWithModel(original, fallback.model);
-      if (!body) return null;
-      let currentModel: unknown;
-      try {
-        currentModel = (JSON.parse(original.toString("utf8")) as { model?: unknown }).model;
-      } catch {
-        currentModel = undefined;
-      }
-      if (fallback.id === id && currentModel === fallback.model) return null;
-      return () => {
-        const fallbackHeaders: NodeHttp.OutgoingHttpHeaders = { ...headers };
-        if (fallbackRoute.apiKeys[0])
-          fallbackHeaders.authorization = `Bearer ${fallbackRoute.apiKeys[0]}`;
-        else delete fallbackHeaders.authorization;
-        send(fallback.id, fallbackRoute, body, fallbackHeaders, { local: true, fallback: true });
-      };
     };
 
     const send = (
@@ -483,7 +443,6 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
       baseHeaders: NodeHttp.OutgoingHttpHeaders,
       tried: {
         readonly local: boolean;
-        readonly fallback: boolean;
         /** How far the request was already made smaller (see requestShrink.ts). */
         readonly shrink?: 1 | 2;
         /** Which of the route's keys this attempt uses. */
@@ -539,7 +498,7 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
                 });
                 return;
               }
-              const retry = nextKeyAttempt(status) ?? (!tried.fallback ? fallbackAttempt() : null);
+              const retry = nextKeyAttempt(status) ?? autoAttempt();
               if (retry) {
                 retry();
                 return;
@@ -552,11 +511,7 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
             });
             return;
           }
-          const retry =
-            nextKeyAttempt(status) ??
-            (!tried.fallback && (route.auto ? status >= 400 : FAILOVER_STATUS(status))
-              ? fallbackAttempt()
-              : null);
+          const retry = nextKeyAttempt(status) ?? (status >= 400 ? autoAttempt() : null);
           if (retry) {
             upstreamResponse.resume();
             retry();
@@ -564,8 +519,15 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
           }
           response.writeHead(status, upstreamResponse.headers);
           let tail = "";
+          // Known before the client reads the end of the answer, which is when it asks.
+          const member = isAuto && isModelCall && status < 400 ? autoTried.at(-1) : undefined;
+          let head = "";
           upstreamResponse.on("data", (chunk: Buffer) => {
             if (isModelCall) tail = (tail + chunk.toString("utf8")).slice(-16_384);
+            if (member && head.length < 4_096) {
+              head += chunk.toString("utf8");
+              rememberServed(id, head, member);
+            }
           });
           upstreamResponse.on("end", () => {
             if (!isModelCall) return;
@@ -589,21 +551,22 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
           upstreamResponse.pipe(response);
         },
       );
-      if (route.auto) {
+      if (isAuto) {
         const local = /^(?:127\.|localhost$|\[::1\]$)/.test(destination.hostname);
         answerTimer = setTimeout(
           () => upstream.destroy(new Error(`${statsId} did not answer in time.`)),
           local ? AUTO_LOCAL_ANSWER_TIMEOUT_MS : AUTO_ANSWER_TIMEOUT_MS,
         );
-        response.once("close", () => {
-          clearTimeout(answerTimer);
-          if (!response.writableFinished) upstream.destroy();
-        });
       }
+      // Stop reaches the API too: a local engine would go on computing an answer nobody reads.
+      response.once("close", () => {
+        clearTimeout(answerTimer);
+        if (!response.writableFinished) upstream.destroy();
+      });
       upstream.on("error", (error: NodeJS.ErrnoException) => {
         clearTimeout(answerTimer);
         // The answer already started, or the caller is gone: nothing can be sent again.
-        if (route.auto && (response.headersSent || response.destroyed)) {
+        if (response.destroyed || (isAuto && response.headersSent)) {
           response.destroy();
           return;
         }
@@ -613,26 +576,29 @@ function handle(request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResp
               send(statsId, target, body, sendHeaders, { ...tried, local: true });
               return;
             }
-            const retry = tried.fallback ? null : fallbackAttempt();
+            const retry = autoAttempt();
             if (retry) retry();
             else fail(error);
           });
           return;
         }
-        const retry = tried.fallback ? null : fallbackAttempt();
+        const retry = autoAttempt();
         if (retry) retry();
         else fail(error);
       });
       upstream.end(body);
     };
 
-    if (route.auto) {
+    if (isAuto) {
       const first = autoAttempt();
       if (first) first();
-      else fail(new Error("Auto has no usable model. Choose some under Settings, Providers."));
+      else
+        fail(
+          new Error(`${route.auto} has no usable model. Choose some under Settings, Providers.`),
+        );
       return;
     }
-    send(id, route, original, headers, { local: false, fallback: false });
+    send(id, route, original, headers, { local: false });
   });
 }
 
@@ -685,15 +651,21 @@ export function relayKeyStats(
   }));
 }
 
-/** Routes `id` to the API; `apiKey` may hold several keys, one per line. */
+/** Routes `id` to the API; `apiKey` may hold several keys, one per line. `name` is a routing model's. */
 export async function registerRelayRoute(
   id: string,
   targetBaseUrl: string,
   apiKey?: string,
+  name?: string,
 ): Promise<string> {
   const port = await listen();
   if (isAutoModeBaseUrl(targetBaseUrl)) {
-    routes.set(id, { target: new URL(targetBaseUrl), apiKeys: [], google: false, auto: true });
+    routes.set(id, {
+      target: new URL(targetBaseUrl),
+      apiKeys: [],
+      google: false,
+      auto: name?.trim() || "Auto",
+    });
     return `http://127.0.0.1:${port}/${encodeURIComponent(id)}`;
   }
   const google = isGoogleAiStudio(targetBaseUrl);

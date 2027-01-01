@@ -1,4 +1,4 @@
-import type { DesktopThemeSnapshot } from "@t3tools/contracts";
+import type { DesktopThemeSnapshot } from "@t3tools/contracts/settings";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { getThemeColorsForMode } from "@t3tools/shared/themeFile";
 

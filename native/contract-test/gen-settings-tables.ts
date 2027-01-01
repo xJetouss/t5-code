@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- a plain Node export script run by hand.
 // Exports the tables `server.getSettings` needs besides the schema, for t5-settings: which
 // fields of which settings groups hold secrets, the secret provider kinds this build knows, and
 // the provider defaults the text generation fallback reads.
@@ -28,7 +29,7 @@ const load = (specifier: string) => import(NodeURL.pathToFileURL(resolveImport(s
 const serverSource = (file: string) =>
   import(NodeURL.pathToFileURL(NodePath.join(server, "src", file)).href);
 
-const contracts = await load("@t3tools/contracts");
+const contracts = await load("@t3tools/contracts/settings");
 const clients = await Promise.all(
   [
     ["@t3tools/provider-cursor/client", "cursorClient"],

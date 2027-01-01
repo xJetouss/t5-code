@@ -1,4 +1,4 @@
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { upstreamCustomModelId } from "@t3tools/shared/customModelSlug";
 
 import { usePrimarySettings } from "../../hooks/useSettings";

@@ -1,11 +1,8 @@
 import { parseApiKeys } from "@t3tools/shared/apiKeys";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-import {
-  ProviderDriverKind,
-  settingsSecretLiteral,
-  type ServerProvider,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
+import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
 import { OpenCodeSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
@@ -51,10 +48,12 @@ import {
   CUSTOM_PROVIDER_KEY_ENV,
   cachedCustomProviderCheck,
   checkCustomProvider,
+  customModelKey,
   customProviderConfigContent,
   customProviderUsageLimits,
   customImageModelSlugs,
   usableModels,
+  withOwnThinkingLevels,
   type CustomProviderCheck,
 } from "./customProvider.ts";
 import { isGoogleAiStudio } from "./googleAiStudio.ts";
@@ -386,9 +385,23 @@ export const OpenCodeDriver: ProviderDriver<
     // T5 Code: a local server behind this provider (Bionic / LM Studio, FreeLLMAPI) starts with
     // T5, in parallel and without a window; nothing waits for it.
     if (customBaseUrl.length > 0 && enabled) startLocalServiceInBackground(customBaseUrl);
+    // Every list OpenCode reports passes here, or a later one would undo what the check knows.
+    const chatModels = (models: ReadonlyArray<ServerProviderModel>) =>
+      withOwnThinkingLevels(
+        withoutImageModels(
+          customBaseUrl.length > 0 &&
+            config.onlyUsableModels &&
+            customCheck !== undefined &&
+            !customCheck.error
+            ? onlyUsableCustomModels(models, customCheck)
+            : models,
+          customCheck,
+        ),
+        customCheck,
+      );
     let configModelsKey = customCheck
       ? usableModels(customCheck, config.onlyUsableModels, config.freeModelsOnly, customBaseUrl)
-          .map((model) => model.id)
+          .map(customModelKey)
           .join(",")
       : "";
     // Traffic goes through the loopback relay, which counts it and keeps the rate-limit headers.
@@ -754,7 +767,7 @@ export const OpenCodeDriver: ProviderDriver<
           config.freeModelsOnly,
           customBaseUrl,
         );
-        const freshKey = fresh.map((model) => model.id).join(",");
+        const freshKey = fresh.map(customModelKey).join(",");
         if (
           processEnv.OPENCODE_CONFIG_CONTENT !== undefined &&
           check.sleeping !== true &&
@@ -842,15 +855,7 @@ export const OpenCodeDriver: ProviderDriver<
     ).pipe(
       Effect.map(({ provider, usageLimits, installedVersion }) => ({
         ...provider,
-        models: withoutImageModels(
-          customBaseUrl.length > 0 &&
-            config.onlyUsableModels &&
-            customCheck !== undefined &&
-            !customCheck.error
-            ? onlyUsableCustomModels(provider.models, customCheck)
-            : provider.models,
-          customCheck,
-        ),
+        models: chatModels(provider.models),
         ...customListsNoModels(provider, customCheck, customBaseUrl, config),
         usageLimits,
         ...(installedVersion === undefined ? {} : { installedVersion }),
@@ -1006,13 +1011,11 @@ export const OpenCodeDriver: ProviderDriver<
         // Each publication replaces the whole snapshot, so both sources publish their combination.
         const publishing = Semaphore.makeUnsafe(1);
         const publish = publishing.withPermit(
-          Effect.suspend(() =>
-            publishSnapshot(
-              catalog === undefined
-                ? enriched
-                : withOpenCode2Catalog(enriched, effectiveConfig, catalog),
-            ),
-          ),
+          Effect.suspend(() => {
+            if (catalog === undefined) return publishSnapshot(enriched);
+            const listed = withOpenCode2Catalog(enriched, effectiveConfig, catalog);
+            return publishSnapshot({ ...listed, models: chatModels(listed.models) });
+          }),
         );
         return Effect.all(
           [
@@ -1109,7 +1112,7 @@ export const OpenCodeDriver: ProviderDriver<
                           Effect.orElseSucceed(() => Option.none<ReadonlyArray<OpenCode2Model>>()),
                           Effect.map(
                             Option.map((catalog) =>
-                              openCode2ProviderModels(effectiveConfig, catalog),
+                              chatModels(openCode2ProviderModels(effectiveConfig, catalog)),
                             ),
                           ),
                         ),
